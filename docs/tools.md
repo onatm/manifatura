@@ -40,6 +40,20 @@ let lookup = Tool::new("lookup_order", "Look up one order by id.")
 
 A finished `Tool` is a cheap handle: clone it into several agents.
 
+### Text tools
+
+Some input is text, not JSON: a patch, a script, a query. `run_text` makes a tool whose input the model writes as free text, and `grammar` can constrain it:
+
+```rust
+use manifatura::{Grammar, Tool};
+
+let sql = Tool::new("query", "Run one read-only SQL query.")
+    .grammar(Grammar::lark(r#"start: "SELECT " /[^;]+/"#))
+    .run_text(|sql: String, _cx| async move { run_query(&sql).await });
+```
+
+OpenAI's Responses API offers it as a free-form tool: the model writes the text raw, and follows the grammar while it writes. Other providers offer an object with one string field, `input`, so the tool works with any model. Either way, hooks see the call as `{"input": "…"}`, and the closure gets the text. The grammar shapes what the model writes but is not checked again: a tool still checks its input. `Grammar::regex` takes a regular expression instead of Lark.
+
 ### A tool from a program
 
 `ScriptTool` makes a tool of any executable and a JSON Schema. The input arrives on the program's stdin as JSON, its stdout is the result, and a non-zero exit is an error that includes stderr. It runs through the env, like `bash`:
@@ -120,6 +134,12 @@ let rt = Runtime::builder().provider(models::from_env()?).env(env).build();
 ```
 
 A sandbox, a container or a remote machine is another `Env` implementation; the tools do not change. Paths the model gives resolve against the env's working directory, and `Local` does not stop them leaving it: isolation belongs to the env.
+
+### What an env implements for commands
+
+- `exec(spec)` starts one, with its output going to the files `spec` names (`stdout` and `stderr` may be the same file, for both streams in order). `ExecSpec::tty` asks for a terminal of a given size; an env without terminals refuses it. `Local` has them with `manifatura-tools`' `pty` feature.
+- The returned `Process` waits, kills the command and everything it started, interrupts it (`SIGINT`; by default, a kill), and hands out its terminal's input once (`take_input`).
+- `read_range(path, offset, max)` and `read_tail(path, max)` read part of a file, so output is read where it is written, a piece at a time. The defaults read the whole file; an env on another machine implements them to send only the piece.
 
 ## MCP servers
 

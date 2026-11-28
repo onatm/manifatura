@@ -130,11 +130,11 @@ fn request() -> ModelRequest {
     ];
     ModelRequest::new("m", messages)
         .system("Be brief.")
-        .tools(vec![ToolSpec {
-            name: "lookup".into(),
-            description: "Look up.".into(),
-            input_schema: json!({"type": "object"}),
-        }])
+        .tools(vec![ToolSpec::new(
+            "lookup",
+            "Look up.",
+            json!({"type": "object"}),
+        )])
         .max_tokens(100)
 }
 
