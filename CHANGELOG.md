@@ -6,13 +6,19 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 
 - `manifatura-agent`: `Agent::with_instructions`, `with_tool` and `without_tool`, to rebuild an agent for the sessions opened after a change.
 - **Breaking:** `SessionStatus` is `#[non_exhaustive]` and gains `session_model` and `session_reasoning`, what the session itself recorded, apart from what it inherits from the agent.
+- `manifatura-auth`: `openai::Model::new`, a model known only by its id.
+- `manifatura-providers`: `Responses` reads the phase of each message item and sends it back, as OpenAI asks of the models that give one.
 - **Breaking:** `Content::Text` gains `phase: Option<Phase>`, what the text is for (`Commentary` while the model works, `FinalAnswer`), so patterns need `..` and new blocks `Content::text("…")`. `StreamEvent::MessageStarted` and `Event::MessageStarted` carry it as each message begins, so a client can show updates and the answer apart while they stream.
+- **Breaking:** `manifatura-models` is now `manifatura-providers`, re-exported as `manifatura::providers`; the facade feature `models-openai` is now `providers-openai` (still on by default). Types and functions keep their names (`Models`, `OpenAi`, `from_env`, `ProviderConfig`).
+- `manifatura-providers`: `responses::Responses` (`responses` feature; `providers-responses` in the facade), a provider for OpenAI's Responses API: stateless, with encrypted reasoning sent back, tools optionally grouped in a namespace, and its bearer token from a key or from `Credentials`, a trait for tokens that refresh. It sends the request's `tool_choice`.
 - **Breaking:** `ToolSpec` is `#[non_exhaustive]`: build one with `ToolSpec::new(name, description, input_schema)` or `ToolSpec::text(name, description, grammar)`.
 - `manifatura-agent`: text tools. `ToolBuilder::run_text` makes a tool whose input the model writes as free text, optionally constrained by `ToolBuilder::grammar` (`Grammar::lark`, `Grammar::regex`). `ToolSpec::format` says how input is written (`ToolFormat::Json` or `ToolFormat::Text`); a text tool's schema is an object with one string field, `input` (`TEXT_INPUT`, `text_input_schema`), and its calls reach hooks as `{"input": text}`, so providers without free-form tools run it too.
+- `manifatura-providers`: the Responses provider offers text tools as free-form `custom` tools with their grammar, at the top level beside a namespace, and reads and replays `custom_tool_call`s and their outputs.
 - `manifatura-agent`: more for commands in `Env`. `ExecSpec::tty` (a `TtySize`) runs a command in a terminal; `Process::take_input` hands out its input (`ProcessInput`) and `Process::interrupt` sends Ctrl-C (`SIGINT`; by default it kills). `Env::read_range` reads part of a file, so output is read a piece at a time where it is written. `ExecSpec::stderr` may name the same file as `stdout`. **Breaking** for code building `ExecSpec` without `..Default::default()`.
 - `manifatura-agent`: `ExecSpec::unsandboxed` asks an env with a sandbox to run the command outside it; an env without one ignores it.
 - `manifatura-agent`: `Effort` gains `XHigh`, `Max` and `Ultra` (the levels some OpenAI models have), `Effort::ALL` and `Effort::parse`.
 - `manifatura-agent`: `Session::path`, the entries of the current branch, and `Session::history_so_far`, the current branch's messages as recorded, read without waiting for a turn in progress.
+- `manifatura-auth`, new, as `manifatura::auth` behind the `auth` feature (off by default): signing in to model vendors. `openai::SignIn` is OpenAI's Sign in with ChatGPT: dynamic client registration, a loopback callback on `127.0.0.1`, tokens in an owner-only file refreshed across processes under a lock, the plan's models, and a `Responses` provider on the user's plan. Each `Model` carries the plan's catalog: its `context_window`, `default_effort` and the `efforts` it accepts, with their descriptions. `examples/sign-in.rs` shows it.
 
 ## 0.3.0
 

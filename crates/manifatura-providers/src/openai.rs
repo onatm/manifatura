@@ -292,6 +292,7 @@ impl OpenAi {
                             id,
                             name,
                             args: String::new(),
+                            text: false,
                         });
                         acc.blocks.len() - 1
                     });
