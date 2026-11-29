@@ -61,7 +61,7 @@ impl Acc {
             .blocks
             .into_iter()
             .filter_map(|b| match b {
-                Block::Text(text) if !text.is_empty() => Some(Content::Text { text }),
+                Block::Text(text) if !text.is_empty() => Some(Content::text(text)),
                 Block::Text(_) => None,
                 Block::Thinking { text, signature } => (!text.is_empty() || signature.is_some())
                     .then_some(Content::Thinking { text, signature }),
