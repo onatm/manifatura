@@ -2,7 +2,7 @@
 
 All notable changes are recorded here. The project follows [Semantic Versioning](https://semver.org); before 1.0, a minor version may change the API.
 
-## Unreleased
+## 0.4.0
 
 - `manifatura-skills`: `Visibility` (on, name-only, user-only, off) and `SkillSet::with_visibility`, `visibility`, `for_user` and `catalog_tokens`: the catalog lists a name-only skill by name alone and leaves out those the model may not load, and the skill tool offers only the ones it may.
 - `manifatura-agent`: `Agent::with_instructions`, `with_tool` and `without_tool`, to rebuild an agent for the sessions opened after a change.

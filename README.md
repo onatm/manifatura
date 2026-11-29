@@ -50,7 +50,7 @@ async fn ask(call: ToolCall) -> kit::Answer {
 - **`AGENTS.md` context.** `kit::context` finds `AGENTS.md` (or `CLAUDE.md`) files from the repository root down, and builds a system prompt from them and the tools' own guidelines.
 - **Skills.** `skills` loads [Agent Skills](https://agentskills.io) from `.agents/skills`, your own directories or the binary itself. The prompt lists them, the model loads one with the `skill` tool when a task calls for it, and your UI can start one with `/name`.
 - **Subagents.** `subagents` gives the model a `task` tool that hands a self-contained task to another agent, or to a copy of itself, in a child session, and returns only its report. A subagent can be limited to some tools and a number of steps, keeping its last step for the report; it can be written as Markdown, and your app can start one itself, as with a `/explore` command. Approvals are shared with the caller, and subagents nest as deep as you allow.
-- **Small.** About 11,000 lines across nine crates, a core that depends on `serde`, `tokio` and little else, and a facade that puts each block behind a feature.
+- **Small.** About 17,000 lines across fourteen crates, a core that depends on `serde`, `tokio` and little else, and a facade that puts each block behind a feature.
 
 ## Install
 
