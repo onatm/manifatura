@@ -1,3 +1,6 @@
+//! **Deprecated:** this crate is now [`manifatura-providers`](https://docs.rs/manifatura-providers), with the same
+//! types and functions. Depend on it and replace `manifatura_models` with `manifatura_providers`.
+//!
 //! Model providers behind one `provider/model-id` registry: llama.cpp, built in, and any other
 //! server speaking OpenAI-compatible Chat Completions, streamed over SSE.
 //!

@@ -1,5 +1,7 @@
 # manifatura-models
 
+> **Deprecated.** This crate is now [`manifatura-providers`](https://crates.io/crates/manifatura-providers). Types and functions keep their names (`Models`, `OpenAi`, `from_env`, `ProviderConfig`): depend on `manifatura-providers` and replace `manifatura_models` with `manifatura_providers`. Through the facade, `manifatura::models` is now `manifatura::providers` and the feature `models-openai` is now `providers-openai`. This crate gets no more releases.
+
 [![crates.io](https://img.shields.io/crates/v/manifatura-models.svg)](https://crates.io/crates/manifatura-models)
 [![docs.rs](https://img.shields.io/docsrs/manifatura-models)](https://docs.rs/manifatura-models)
 

@@ -1,7 +1,7 @@
 [package]
 name = "manifatura-models"
-description = "Model providers for manifatura: llama.cpp and other OpenAI-compatible servers."
-version.workspace = true
+description = "Deprecated: renamed to manifatura-providers. Model providers for manifatura: llama.cpp and other OpenAI-compatible servers."
+version = "0.3.1"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -26,6 +26,9 @@ tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros", "net", "io-util"] }
+
+[badges]
+maintenance = { status = "deprecated" }
 
 [package.metadata.docs.rs]
 all-features = true

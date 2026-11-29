@@ -791,7 +791,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-models"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "futures-util",
  "manifatura-agent",
