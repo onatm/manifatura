@@ -99,7 +99,7 @@ A tool returning `ToolResult::ok(text).terminate()` ends the turn after its batc
 
 ## The basic tools
 
-`manifatura::tools` has five tools, enough for a coding or operations agent:
+`manifatura::tools` has these tools, enough for a coding or operations agent:
 
 | Tool | What it does |
 | --- | --- |
@@ -107,14 +107,18 @@ A tool returning `ToolResult::ok(text).terminate()` ends the turn after its batc
 | `edit` | Exact text replacements in a file, or a new file from one edit with an empty `old_text`. |
 | `grep` | A regular expression across files, respecting `.gitignore`. |
 | `glob` | Files by pattern, newest first, respecting `.gitignore`. |
+| `apply_patch` | Adds, updates, moves and deletes files with one patch, in the format of OpenAI's Codex, which OpenAI's models are trained to write. Not in `tools::all()`: give it in place of `edit`. |
 | `bash` | A command in the workspace: builds, tests, git. One that runs longer than its wait (30 seconds by default) is left in the background, and its output goes to files the model can read. |
 
-`edit` refuses to change a file that changed since the model read it. Long output keeps its most useful part (the end of a command's output, the first matches of a search) and says where the rest is.
+`edit` refuses to change a file that changed since the model read it. `apply_patch` finds its place by the patch's context lines instead (exactly, then ignoring whitespace and typographic punctuation), checks the whole patch before writing any file, and writes nothing if any part fails. Long output keeps its most useful part (the end of a command's output, the first matches of a search) and says where the rest is.
 
 ```rust
 use manifatura::tools;
 
 let agent = Agent::new("You are a coding agent.").tools(tools::all()); // read, edit, grep, glob, bash
+
+let agent = Agent::new("You are a coding agent.") // for OpenAI's models
+    .tools(tools::by_name(&["read", "apply_patch", "grep", "glob", "bash"])?);
 
 let agent = Agent::new("You review code; you change nothing.")
     .tools(tools::by_name(&["read", "grep", "glob"])?);
