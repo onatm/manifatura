@@ -46,6 +46,7 @@ impl Acc {
 
     /// Starts a text block for a new message, with its phase, so text after it does not run on
     /// from an earlier message.
+    #[cfg(feature = "responses")]
     pub fn message(&mut self, phase: Option<Phase>) {
         self.blocks.push(Block::Text {
             text: String::new(),
