@@ -264,3 +264,25 @@ async fn apply_patch_adds_updates_moves_and_deletes_or_changes_nothing() {
         .await;
     assert!(r.is_error && r.output.contains("file not found: nope.rs"));
 }
+
+#[tokio::test]
+async fn a_spawned_program_talks_over_its_pipes() {
+    use manifatura_agent::{Env, SpawnSpec};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let dir = std::env::temp_dir().join(format!("mf-spawn-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let env = manifatura_tools::Local::new(&dir).unwrap();
+    let mut spawned = env
+        .spawn(
+            SpawnSpec::new(["/bin/sh", "-c", "read line; echo \"got $line $GREETING\""])
+                .env("GREETING", "hi"),
+        )
+        .await
+        .unwrap();
+    spawned.stdin.write_all(b"ping\n").await.unwrap();
+    let mut out = BufReader::new(spawned.stdout).lines();
+    let line = out.next_line().await.unwrap().unwrap();
+    assert_eq!(line, "got ping hi");
+    assert_eq!(spawned.process.wait().await.unwrap(), 0);
+    let _ = std::fs::remove_dir_all(dir);
+}

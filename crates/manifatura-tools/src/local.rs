@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use async_trait::async_trait;
-use manifatura_agent::{DirEntry, Env, ExecSpec, FileKind, Process, Stat};
+use manifatura_agent::{DirEntry, Env, ExecSpec, FileKind, Process, SpawnSpec, Spawned, Stat};
 use tokio::io::AsyncWriteExt;
 
 const ALLOWED_VARS: &[&str] = &["PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM"];
@@ -68,15 +68,24 @@ impl Local {
 
     /// Where a command runs.
     fn workdir(&self, spec: &ExecSpec) -> PathBuf {
-        spec.cwd
-            .as_ref()
-            .map(|c| self.resolve(c))
+        self.dir(spec.cwd.as_deref())
+    }
+
+    fn dir(&self, cwd: Option<&Path>) -> PathBuf {
+        cwd.map(|c| self.resolve(c))
             .unwrap_or_else(|| self.cwd.clone())
     }
 
-    /// A command's whole environment: the allowlist, the scratch `TMPDIR`, then what the env
-    /// and the spec set.
     fn vars(&self, spec: &ExecSpec) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+        self.environment(&spec.env)
+    }
+
+    /// A program's whole environment: the allowlist, the scratch `TMPDIR`, then what the env and
+    /// the program set.
+    fn environment(
+        &self,
+        extra: &[(String, String)],
+    ) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
         let mut vars = Vec::new();
         for k in ALLOWED_VARS
             .iter()
@@ -88,7 +97,7 @@ impl Local {
             }
         }
         vars.push(("TMPDIR".into(), self.temp.clone().into()));
-        for (k, v) in self.set.iter().chain(&spec.env) {
+        for (k, v) in self.set.iter().chain(extra) {
             vars.push((k.into(), v.into()));
         }
         vars
@@ -237,6 +246,36 @@ impl Env for Local {
         let (program, args) = split_argv(&spec)?;
         let cmd = self.command(program.as_ref(), &args, &spec);
         self.spawn(cmd, spec).await
+    }
+
+    async fn spawn(&self, spec: SpawnSpec) -> io::Result<Spawned> {
+        let (program, args) = spec
+            .argv
+            .split_first()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty argv"))?;
+        let mut cmd = tokio::process::Command::new(program);
+        cmd.args(args)
+            .current_dir(self.dir(spec.cwd.as_deref()))
+            .env_clear()
+            .envs(self.environment(&spec.env))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let mut child = cmd.spawn()?;
+        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let (Some(stdin), Some(stdout), Some(stderr)) = pipes else {
+            return Err(io::Error::other("the program's pipes were not opened"));
+        };
+        let pgid = child.id();
+        Ok(Spawned::new(
+            stdin,
+            stdout,
+            stderr,
+            Box::new(LocalProcess { child, pgid }),
+        ))
     }
 
     async fn read(&self, path: &Path) -> io::Result<Vec<u8>> {

@@ -17,9 +17,11 @@
 //! # Ok(()) }
 //! ```
 //!
-//! The protocol is [`rmcp`]'s, the official Rust SDK. Local servers run as the user, outside
-//! any [`Env`](manifatura_agent::Env) sandbox: they are programs the user configured. A
-//! server's process stops, or its HTTP session ends, when the last handle is dropped.
+//! The protocol is [`rmcp`]'s, the official Rust SDK. [`McpServer::start`] runs a local server as
+//! the user, with the user's environment. [`McpServer::start_in`] runs it through an
+//! [`Env`] instead, with that env's environment, so a sandbox confines it
+//! as it confines commands. A server's process stops, or its HTTP session ends, when the last
+//! handle is dropped.
 
 #![warn(missing_debug_implementations, missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -29,7 +31,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use manifatura_agent::{Tool, ToolCx, ToolHandler, ToolResult, ToolSpec, async_trait};
+use manifatura_agent::{
+    Env, Process, SpawnSpec, Tool, ToolCx, ToolHandler, ToolResult, ToolSpec, async_trait,
+};
 use rmcp::ServiceExt;
 use rmcp::model::{
     CallToolRequestParams, ClientCapabilities, ClientConfig, ErrorCode, Implementation,
@@ -205,6 +209,18 @@ pub struct McpServer {
     config: ServerConfig,
     client: RunningService<RoleClient, ClientConfig>,
     stderr: Arc<Mutex<Vec<String>>>,
+    /// A server started through an env, which stops with it.
+    process: Option<Mutex<Box<dyn Process>>>,
+}
+
+impl Drop for McpServer {
+    fn drop(&mut self) {
+        if let Some(process) = &self.process
+            && let Ok(mut process) = process.lock()
+        {
+            process.kill();
+        }
+    }
 }
 
 impl std::fmt::Debug for McpServer {
@@ -256,6 +272,65 @@ impl McpServer {
             None,
         )
         .await
+    }
+
+    /// Starts a local server through `env` ([`Env::spawn`]): with the env's environment and
+    /// the server's own `env`, in the env's sandbox if it has one. A server reached at a URL
+    /// starts as [`start`](Self::start) starts it.
+    pub async fn start_in(
+        name: impl Into<String>,
+        config: ServerConfig,
+        env: &dyn Env,
+    ) -> Result<Arc<Self>, StartError> {
+        let name = name.into();
+        let Some(command) = config.command.clone().filter(|_| config.url.is_none()) else {
+            return Self::start(name, config).await;
+        };
+        let mut spec = SpawnSpec::new(std::iter::once(command.clone()).chain(config.args.clone()));
+        if let Some(cwd) = &config.cwd {
+            spec = spec.cwd(cwd.clone());
+        }
+        for (key, value) in &config.env {
+            spec = spec.env(key.clone(), value.clone());
+        }
+        let spawned = env
+            .spawn(spec)
+            .await
+            .map_err(|e| StartError::new(format!("mcp {name}: cannot start `{command}`: {e}")))?;
+        let stderr: Arc<Mutex<Vec<String>>> = Arc::default();
+        let lines = stderr.clone();
+        let pipe = spawned.stderr;
+        tokio::spawn(async move {
+            let mut pipe = BufReader::new(pipe).lines();
+            while let Ok(Some(l)) = pipe.next_line().await {
+                let mut lines = lines.lock().unwrap();
+                if lines.len() == STDERR_LINES {
+                    lines.remove(0);
+                }
+                lines.push(l);
+            }
+        });
+        let mut process = spawned.process;
+        let client = match handshake(
+            &name,
+            client_config().serve((spawned.stdout, spawned.stdin)),
+            &stderr,
+        )
+        .await
+        {
+            Ok(client) => client,
+            Err(error) => {
+                process.kill();
+                return Err(error);
+            }
+        };
+        Ok(Arc::new(Self {
+            name,
+            config,
+            client,
+            stderr,
+            process: Some(Mutex::new(process)),
+        }))
     }
 
     /// Like [`start`](Self::start), with the tokens of a server signed in to with
@@ -323,6 +398,7 @@ impl McpServer {
                         config,
                         client,
                         stderr,
+                        process: None,
                     }));
                 }
                 handshake(
@@ -348,6 +424,7 @@ impl McpServer {
             config,
             client,
             stderr,
+            process: None,
         }))
     }
 
@@ -366,6 +443,7 @@ impl McpServer {
             config,
             client,
             stderr,
+            process: None,
         }))
     }
 
@@ -759,6 +837,94 @@ mod protocol {
             out.push(b'\n');
             writer.write_all(&out).await.unwrap();
         }
+    }
+
+    /// An env whose programs are the mock server above: it keeps what it was asked to run, and whether
+    /// the program was stopped.
+    #[derive(Default)]
+    struct MockEnv {
+        spawned: Mutex<Option<SpawnSpec>>,
+        killed: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    struct MockProcess(Arc<std::sync::atomic::AtomicBool>);
+
+    #[async_trait]
+    impl Process for MockProcess {
+        fn id(&self) -> Option<u32> {
+            None
+        }
+        async fn wait(&mut self) -> std::io::Result<i32> {
+            Ok(0)
+        }
+        fn kill(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait]
+    impl Env for MockEnv {
+        fn cwd(&self) -> &std::path::Path {
+            std::path::Path::new(".")
+        }
+        fn temp_dir(&self) -> &std::path::Path {
+            std::path::Path::new(".")
+        }
+        fn describe(&self) -> String {
+            "mock".into()
+        }
+        async fn exec(&self, _: manifatura_agent::ExecSpec) -> std::io::Result<Box<dyn Process>> {
+            Err(std::io::Error::other("no commands"))
+        }
+        async fn spawn(&self, spec: SpawnSpec) -> std::io::Result<manifatura_agent::Spawned> {
+            *self.spawned.lock().unwrap() = Some(spec);
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let (sr, sw) = tokio::io::split(server);
+            tokio::spawn(serve(sr, sw, Arc::default()));
+            let (cr, cw) = tokio::io::split(client);
+            Ok(manifatura_agent::Spawned::new(
+                cw,
+                cr,
+                tokio::io::empty(),
+                Box::new(MockProcess(self.killed.clone())),
+            ))
+        }
+        async fn read(&self, _: &std::path::Path) -> std::io::Result<Vec<u8>> {
+            Ok(Vec::new())
+        }
+        async fn write(&self, _: &std::path::Path, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn stat(
+            &self,
+            _: &std::path::Path,
+        ) -> std::io::Result<Option<manifatura_agent::Stat>> {
+            Ok(None)
+        }
+        async fn list(
+            &self,
+            _: &std::path::Path,
+        ) -> std::io::Result<Vec<manifatura_agent::DirEntry>> {
+            Ok(Vec::new())
+        }
+        async fn remove(&self, _: &std::path::Path, _: bool) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_server_starts_through_the_env_and_stops_with_its_handle() {
+        let env = MockEnv::default();
+        let mut config = ServerConfig::stdio("mock-server").args(["--fast"]);
+        config.env.insert("TOKEN".into(), "t".into());
+        let server = McpServer::start_in("demo", config, &env).await.unwrap();
+        let spec = env.spawned.lock().unwrap().clone().unwrap();
+        assert_eq!(spec.argv, ["mock-server", "--fast"]);
+        assert_eq!(spec.env, [("TOKEN".to_string(), "t".to_string())]);
+        assert_eq!(server.tools().await.unwrap().len(), 2);
+        assert!(!env.killed.load(std::sync::atomic::Ordering::SeqCst));
+        drop(server);
+        assert!(env.killed.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[tokio::test]

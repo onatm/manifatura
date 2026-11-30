@@ -225,6 +225,22 @@ let agent = Agent::new("You research.")
     .hooks(kit::catalog());
 ```
 
+`McpServer::start` runs a local server as the user, with the user's environment, outside any sandbox. `McpServer::start_in` runs it through an env instead (`Env::spawn`): with that env's allowlisted environment plus the server's `env`, and in its sandbox when the env is a `Sandbox`, which confines the server as it confines commands. A server that needs the network or a cache directory needs a sandbox that allows them:
+
+```rust
+use manifatura::sandbox::Sandbox;
+
+let jail = Sandbox::new(tools::Local::new(".")?)?
+    .network(true)
+    .writable(std::path::Path::new(&std::env::var("HOME")?).join(".npm"));
+let fs = McpServer::start_in(
+    "fs",
+    ServerConfig::stdio("npx").args(["-y", "@modelcontextprotocol/server-filesystem", "."]),
+    &jail,
+)
+.await?;
+```
+
 `ServerConfig` is `Deserialize`, so it can come from an app's config file:
 
 ```toml
