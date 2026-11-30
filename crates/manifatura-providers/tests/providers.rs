@@ -211,6 +211,50 @@ async fn openai_streams_text_and_split_tool_calls() {
     assert_eq!(body["messages"][3]["content"], "Error: nothing");
 }
 
+#[cfg(feature = "responses")]
+#[tokio::test]
+async fn responses_api_key_routes_a_qualified_model_and_streams_a_tool_call() {
+    use manifatura_providers::responses::Responses;
+    let chunks = [
+        json!({"type":"response.output_item.added","item":{"type":"function_call","id":"item","call_id":"call","name":"lookup"}}),
+        json!({"type":"response.function_call_arguments.delta","item_id":"item","delta":"{\"id\":42}"}),
+        json!({"type":"response.completed","response":{}}),
+    ].map(|event| format!("data: {event}\n\n"));
+    let (mock, url) = Mock::start(vec![sse(chunks.into())]).await;
+    let models = Models::new().with(
+        "openai",
+        Responses::new(format!("{url}/v1")).key("test-key"),
+    );
+    let mut req = request();
+    req.model = "openai/test-model".into();
+    let (events, response) = collect(&models, req).await;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::ToolCallStarted { name, .. } if name == "lookup"))
+    );
+    assert_eq!(response.stop, StopReason::ToolUse);
+    assert_eq!(
+        response.message.content[0],
+        Content::ToolCall {
+            id: "call".into(),
+            name: "lookup".into(),
+            input: json!({"id":42})
+        }
+    );
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 1);
+    let (headers, body) = &requests[0];
+    assert!(headers.starts_with("POST /v1/responses "));
+    assert!(
+        headers
+            .to_ascii_lowercase()
+            .contains("authorization: bearer test-key")
+    );
+    assert_eq!(body["model"], "test-model");
+    assert_eq!(body["tools"][0]["type"], "function");
+}
+
 #[tokio::test]
 async fn retries_429_then_succeeds() {
     let busy = Canned {
