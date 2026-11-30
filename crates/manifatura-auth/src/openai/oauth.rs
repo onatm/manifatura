@@ -110,63 +110,75 @@ pub(crate) struct Callback {
     pub scope: Option<String>,
 }
 
+/// What a callback's query says.
+pub(crate) enum Outcome {
+    /// The code, to exchange.
+    Code(Callback),
+    /// The sign-in was declined or failed.
+    Failed(Error),
+    /// Another sign-in's state, or no code: not this sign-in's answer.
+    NotOurs(&'static str),
+}
+
+/// Reads the query of a redirect to `/auth/callback`, for the sign-in with `state`.
+pub(crate) fn read_callback(query: &str, state: &str) -> Outcome {
+    let q: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
+        .into_owned()
+        .collect();
+    if q.get("state").map(String::as_str) != Some(state) {
+        return Outcome::NotOurs("This sign-in link has expired.");
+    }
+    if let Some(e) = q.get("error") {
+        return Outcome::Failed(if e == "access_denied" {
+            Error::new("sign-in was declined")
+        } else {
+            Error::new(format!(
+                "sign-in failed: {e}{}",
+                q.get("error_description")
+                    .map(|d| format!(" ({d})"))
+                    .unwrap_or_default()
+            ))
+        });
+    }
+    match q.get("code") {
+        Some(code) => Outcome::Code(Callback {
+            code: code.clone(),
+            client_id: q.get("client_id").cloned(),
+            scope: q.get("scope").cloned(),
+        }),
+        None => Outcome::NotOurs("The sign-in response had no code."),
+    }
+}
+
 /// Waits for `GET /auth/callback?…` with our `state`, answering other requests with 404.
-/// `done` writes the final page after the code has been used.
+/// The socket comes back with the code, for the final page once the code has been used.
 pub(crate) async fn wait_callback(
     listener: &TcpListener,
     state: &str,
-    timeout: Duration,
 ) -> Result<(Callback, TcpStream), Error> {
-    let wait = async {
-        loop {
-            let (mut sock, _) = listener.accept().await.map_err(Error::io)?;
-            let target = read_target(&mut sock).await;
-            let Some(q) = target.strip_prefix("/auth/callback?") else {
-                let _ = respond(&mut sock, 404, "Not found.").await;
-                continue;
-            };
-            let q: HashMap<String, String> = url::form_urlencoded::parse(q.as_bytes())
-                .into_owned()
-                .collect();
-            if q.get("state").map(String::as_str) != Some(state) {
-                let _ = respond(&mut sock, 400, "This sign-in link has expired.").await;
-                continue;
-            }
-            if let Some(e) = q.get("error") {
+    loop {
+        let (mut sock, _) = listener.accept().await.map_err(Error::io)?;
+        let target = read_target(&mut sock).await;
+        let Some(q) = target.strip_prefix("/auth/callback?") else {
+            let _ = respond(&mut sock, 404, "Not found.").await;
+            continue;
+        };
+        match read_callback(q, state) {
+            Outcome::Code(cb) => return Ok((cb, sock)),
+            Outcome::Failed(e) => {
                 let _ = respond(
                     &mut sock,
                     400,
                     "Sign-in was cancelled. You can close this tab.",
                 )
                 .await;
-                return Err(if e == "access_denied" {
-                    Error::new("sign-in was declined")
-                } else {
-                    Error::new(format!(
-                        "sign-in failed: {e}{}",
-                        q.get("error_description")
-                            .map(|d| format!(" ({d})"))
-                            .unwrap_or_default()
-                    ))
-                });
+                return Err(e);
             }
-            let Some(code) = q.get("code").cloned() else {
-                let _ = respond(&mut sock, 400, "The sign-in response had no code.").await;
-                continue;
-            };
-            return Ok((
-                Callback {
-                    code,
-                    client_id: q.get("client_id").cloned(),
-                    scope: q.get("scope").cloned(),
-                },
-                sock,
-            ));
+            Outcome::NotOurs(page) => {
+                let _ = respond(&mut sock, 400, page).await;
+            }
         }
-    };
-    tokio::time::timeout(timeout, wait)
-        .await
-        .map_err(|_| Error::new("sign-in timed out"))?
+    }
 }
 
 async fn read_target(sock: &mut TcpStream) -> String {

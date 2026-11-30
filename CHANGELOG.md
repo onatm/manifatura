@@ -19,6 +19,9 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 - `file_tools()` replaces `all()` and offers `read`, `grep`, `glob` and `apply_patch`. `apply_patch` replaces the `edit` tool; updates match the current file by context rather than checking the time of the last read. `read()` and `apply_patch()` no longer take a `FileTracker`.
 - The `bash` tool and its default policy entry are removed. Register `exec::Exec::tools()` on a shared `Exec` handle for `exec_command` and `write_stdin`.
+### manifatura-auth
+
+- `Login::paste` and `Paste::submit`: a sign-in can finish with the address the browser ended on, pasted by the user, for when the browser runs on another machine and cannot reach the loopback callback. An address from another sign-in is refused, so the user can paste again.
 
 ## 0.4.0
 

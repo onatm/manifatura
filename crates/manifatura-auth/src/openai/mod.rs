@@ -135,6 +135,49 @@ impl Model {
     }
 }
 
+/// Lists the inventory visible to an OpenAI API key. An ID being listed does not imply
+/// that it supports Responses or tool calls.
+pub async fn api_models(key: &str) -> Result<Vec<String>, Error> {
+    api_model_ids(API_BASE, key).await
+}
+
+async fn api_model_ids(base: &str, key: &str) -> Result<Vec<String>, Error> {
+    let inventory = model_inventory(base, key).await?;
+    let data = inventory["data"]
+        .as_array()
+        .ok_or_else(|| Error::new("model inventory is missing data"))?;
+    let mut models = data
+        .iter()
+        .map(|item| {
+            item["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| Error::new("model inventory contains an entry without an id"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    models.sort_unstable();
+    Ok(models)
+}
+
+async fn model_inventory(base: &str, bearer: &str) -> Result<Value, Error> {
+    let response = client()
+        .get(format!("{base}/models"))
+        .bearer_auth(bearer)
+        .send()
+        .await
+        .map_err(|e| Error::new(format!("listing models: {}", e.without_url())))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(Error::new(format!("listing models failed (HTTP {status})")));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| Error::new(e.to_string()))?;
+    serde_json::from_slice(&bytes).map_err(|e| Error::new(format!("reading model inventory: {e}")))
+}
+
 /// Sign in with ChatGPT for one app. Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct SignIn {
@@ -250,10 +293,13 @@ impl SignIn {
             &params,
         )
         .map_err(|e| Error::new(e.to_string()))?;
+        let (paste, pasted) = tokio::sync::mpsc::unbounded_channel();
         Ok(Login {
             sign_in: self.clone(),
             url: url.to_string(),
             listener,
+            paste,
+            pasted,
             state,
             nonce,
             verifier: pkce.verifier,
@@ -297,20 +343,7 @@ impl SignIn {
             .access(false)
             .await
             .map_err(|e| Error::new(e.message))?;
-        let resp = client()
-            .get(format!("{}/models", self.inner.api))
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(|e| Error::new(format!("listing models: {}", e.without_url())))?;
-        let status = resp.status();
-        let bytes = resp.bytes().await.unwrap_or_default();
-        let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        if !status.is_success() {
-            return Err(Error::new(format!(
-                "listing models failed (HTTP {status}): {v}"
-            )));
-        }
+        let v = model_inventory(&self.inner.api, &token).await?;
         let mut out = Vec::new();
         for m in v["models"].as_array().into_iter().flatten() {
             if m["visibility"] == "list"
@@ -504,11 +537,15 @@ fn scopes(v: &Value) -> Option<Vec<String>> {
 }
 
 /// A sign-in in progress: open [`url`](Self::url) in the browser, then [`finish`](Self::finish).
+/// When the browser runs on another machine and cannot reach this one, pass the address it ends
+/// on to [`Paste::submit`] instead.
 #[derive(Debug)]
 pub struct Login {
     sign_in: SignIn,
     url: String,
     listener: TcpListener,
+    paste: tokio::sync::mpsc::UnboundedSender<Result<oauth::Callback, Error>>,
+    pasted: tokio::sync::mpsc::UnboundedReceiver<Result<oauth::Callback, Error>>,
     state: String,
     nonce: String,
     verifier: String,
@@ -522,20 +559,39 @@ impl Login {
         &self.url
     }
 
-    /// Waits (up to 10 minutes) for the browser to come back, exchanges the code, checks the
-    /// ID token and saves the session.
-    pub async fn finish(self) -> Result<Account, Error> {
-        let (cb, mut sock) =
-            oauth::wait_callback(&self.listener, &self.state, LOGIN_TIMEOUT).await?;
-        let r = self.complete(cb).await;
-        let page = match &r {
-            Ok(a) if a.plan_usage => "Signed in. You can close this tab and return to your editor.",
-            Ok(_) => {
-                "Signed in, but plan usage was not allowed. Return to your editor to try again."
+    /// Where to hand in the URL the browser was sent to, when it cannot reach this machine.
+    pub fn paste(&self) -> Paste {
+        Paste {
+            state: self.state.clone(),
+            send: self.paste.clone(),
+        }
+    }
+
+    /// Waits (up to 10 minutes) for the browser to come back, or for a pasted URL, exchanges
+    /// the code, checks the ID token and saves the session.
+    pub async fn finish(mut self) -> Result<Account, Error> {
+        let back = tokio::time::timeout(LOGIN_TIMEOUT, async {
+            tokio::select! {
+                r = oauth::wait_callback(&self.listener, &self.state) => r.map(|(cb, sock)| (cb, Some(sock))),
+                Some(r) = self.pasted.recv() => r.map(|cb| (cb, None)),
             }
-            Err(_) => "Sign-in failed. Return to your editor for details.",
-        };
-        let _ = oauth::respond(&mut sock, if r.is_ok() { 200 } else { 500 }, page).await;
+        })
+        .await
+        .map_err(|_| Error::new("sign-in timed out"))?;
+        let (cb, sock) = back?;
+        let r = self.complete(cb).await;
+        if let Some(mut sock) = sock {
+            let page = match &r {
+                Ok(a) if a.plan_usage => {
+                    "Signed in. You can close this tab and return to your editor."
+                }
+                Ok(_) => {
+                    "Signed in, but plan usage was not allowed. Return to your editor to try again."
+                }
+                Err(_) => "Sign-in failed. Return to your editor for details.",
+            };
+            let _ = oauth::respond(&mut sock, if r.is_ok() { 200 } else { 500 }, page).await;
+        }
         r
     }
 
@@ -608,10 +664,75 @@ impl Login {
     }
 }
 
+/// Hands a sign-in the URL the browser was sent to, from [`Login::paste`]. Clone it freely.
+#[derive(Clone, Debug)]
+pub struct Paste {
+    state: String,
+    send: tokio::sync::mpsc::UnboundedSender<Result<oauth::Callback, Error>>,
+}
+
+impl Paste {
+    /// Finishes the sign-in with `url`, the address the browser ended on (it starts
+    /// `http://127.0.0.1:…/auth/callback?`). An error means it is not this sign-in's answer, so
+    /// the user can paste again; a declined sign-in is passed on, and [`Login::finish`] returns it.
+    pub fn submit(&self, url: &str) -> Result<(), Error> {
+        let parsed = url::Url::parse(url.trim())
+            .ok()
+            .filter(|u| u.path() == "/auth/callback");
+        let query = parsed.as_ref().and_then(|u| u.query()).ok_or_else(|| {
+            Error::new("that is not the address the browser was sent to after signing in")
+        })?;
+        let outcome = match oauth::read_callback(query, &self.state) {
+            oauth::Outcome::Code(cb) => Ok(cb),
+            oauth::Outcome::Failed(e) => Err(e),
+            oauth::Outcome::NotOurs(_) => {
+                return Err(Error::new(
+                    "that address is from another sign-in, or has no code",
+                ));
+            }
+        };
+        self.send
+            .send(outcome)
+            .map_err(|_| Error::new("the sign-in has already finished"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn api_key_lists_the_authenticated_inventory_including_unfamiliar_ids() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(&mut socket).lines();
+            assert_eq!(
+                lines.next_line().await.unwrap().unwrap(),
+                "GET /v1/models HTTP/1.1"
+            );
+            let mut headers = Vec::new();
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.is_empty() {
+                    break;
+                }
+                headers.push(line.to_ascii_lowercase());
+            }
+            assert!(headers.contains(&"authorization: bearer dummy-key".to_owned()));
+            let body = r#"{"data":[{"id":"new-model"},{"id":"ft:custom"},{"id":"gpt-5.1"}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let ids = api_model_ids(&base, "dummy-key").await.unwrap();
+        server.await.unwrap();
+        assert_eq!(ids, ["ft:custom", "gpt-5.1", "new-model"]);
+    }
 
     #[test]
     fn token_responses_update_the_session() {
