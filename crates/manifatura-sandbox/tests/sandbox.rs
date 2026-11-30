@@ -64,6 +64,68 @@ async fn run(env: &dyn Env, script: &str, unsandboxed: bool) -> (i32, String) {
     )
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn read_only_commands_inspect_nested_worktrees_without_changing_them() {
+    let ws = Ws::new("inspection");
+    let env = ws.sandbox();
+    let (code, out) = run(&env, "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; for repo in one two; do git init -q \"$repo\" && echo before > \"$repo/file\" && git -C \"$repo\" add file && git -C \"$repo\" -c user.name=test -c user.email=test@example.org commit -qm initial || exit 1; done", false).await;
+    assert_eq!(code, 0, "{out}");
+    let index = std::fs::read(ws.dir.join("two/.git/index")).unwrap();
+    let env = env.read_only().unwrap();
+    let (code, out) = run(
+        &env,
+        "git -C one diff --name-status HEAD && git -C two show HEAD:file",
+        false,
+    )
+    .await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out.lines().last(), Some("before"));
+    for cmd in [
+        "echo after > two/file",
+        "git -C two show HEAD:file > two/.git/index",
+        "touch new-file",
+    ] {
+        assert_ne!(run(&env, cmd, false).await.0, 0);
+    }
+    assert!(env.write(Path::new("two/file"), b"after").await.is_err());
+    assert_eq!(std::fs::read(ws.dir.join("two/file")).unwrap(), b"before\n");
+    assert_eq!(std::fs::read(ws.dir.join("two/.git/index")).unwrap(), index);
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    assert_ne!(
+        run(
+            &env,
+            &format!("echo ping > /dev/tcp/127.0.0.1/{port}"),
+            false
+        )
+        .await
+        .0,
+        0
+    );
+    assert!(
+        env.exec(ExecSpec {
+            unsandboxed: true,
+            ..Default::default()
+        })
+        .await
+        .is_err()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn read_only_fails_closed_without_socket_isolation() {
+    assert_eq!(
+        Ws::new("unsupported")
+            .sandbox()
+            .read_only()
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::Unsupported
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn commands_write_to_the_workspace_only() {
     let ws = Ws::new("write");

@@ -100,6 +100,18 @@ pub(crate) fn check() -> io::Result<()> {
 
 /// The Seatbelt policy and its parameters (`-D` definitions).
 fn policy(s: &Settings<'_>) -> (String, Vec<(String, PathBuf)>) {
+    if s.read_only {
+        // No writable roots, service lookups, localhost, Unix sockets or host terminals.
+        let policy = format!(
+            r#"(version 1)
+(deny default)
+(allow process-exec process-fork file-read* sysctl-read)
+(allow signal process-info* (target same-sandbox))
+(allow file-write-data (require-all (path "/dev/null") (vnode-type CHARACTER-DEVICE)))
+{CLOSING_POLICY}"#
+        );
+        return (policy, Vec::new());
+    }
     let mut policy = String::from(BASE_POLICY);
     let mut params = Vec::new();
     let mut allow = Vec::new();

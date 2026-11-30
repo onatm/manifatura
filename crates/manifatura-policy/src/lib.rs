@@ -324,12 +324,24 @@ impl Policy {
 
     /// Decides `call`, made in `session`.
     pub fn decide(&self, call: &ToolCall, session: &SessionId) -> Verdict {
+        self.decide_with_alias(call, session, None)
+    }
+
+    /// Evaluate rules against the model-facing name and an optional registered selector together.
+    pub fn decide_with_alias(
+        &self,
+        call: &ToolCall,
+        session: &SessionId,
+        alias: Option<&str>,
+    ) -> Verdict {
         let line = self.command_line(call);
         let inner = self.0.read().unwrap();
         let rules: Vec<&(Rule, Decision)> = inner
             .rules
             .iter()
-            .filter(|(r, _)| r.matches_tool(&call.name))
+            .filter(|(r, _)| {
+                r.matches_tool(&call.name) || alias.is_some_and(|name| r.matches_tool(name))
+            })
             .collect();
         let tool_rule = |d: Decision| {
             rules
@@ -419,10 +431,23 @@ impl Policy {
     /// `exec_command` asking to leave the sandbox does). Answers are recorded in the session
     /// (custom `approval` records).
     pub fn hooks(&self, approvals: &Approvals) -> Hooks {
+        self.hooks_when(approvals, |_| true)
+    }
+
+    /// Apply the policy only to selected tools, e.g. when remote calls use a separate approval UI.
+    pub fn hooks_when(
+        &self,
+        approvals: &Approvals,
+        when: impl Fn(Option<&manifatura_agent::Tool>) -> bool + Send + Sync + 'static,
+    ) -> Hooks {
         let (policy, approvals) = (self.clone(), approvals.clone());
         Hooks::new().on(move |e: hook::ToolCall, cx| {
+            let applies = when(cx.tool(&e.call.name));
             let (policy, approvals) = (policy.clone(), approvals.clone());
             async move {
+                if !applies {
+                    return hook::Decision::Run(e);
+                }
                 let v = policy.decide(&e.call, cx.session_id());
                 match v.decision {
                     Decision::Allow => return hook::Decision::Run(e),
