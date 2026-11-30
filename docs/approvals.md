@@ -7,12 +7,14 @@ An approval is a question to a person before a tool call runs. `kit::approve` as
 `Approvals` keeps each question as a request with an id. A hook asks and waits; clients see requests as they come and answer them by id. The first answer wins, so several clients (a terminal, a web page, a second person) can show the same question.
 
 ```rust
-use manifatura::kit::{Answer, ApprovalEvent, Approvals};
+use manifatura::kit::{self, Answer, ApprovalEvent, Approvals};
 
 let approvals = Approvals::new();
+let exec = tools::exec::Exec::new();
 let agent = Agent::new("…")
-    .tools(tools::all())
-    .hooks(approvals.gate(|call| call.name == "bash", |call| call.name.clone()));
+    .tools(exec.tools())
+    .hooks(exec.hooks())
+    .hooks(approvals.gate(|_| true, kit::call_scope));
 
 // In a client:
 let mut events = approvals.subscribe();
@@ -48,7 +50,7 @@ ask = ["mcp__github__*"]
 deny = ["exec_command(git push --force)", "exec_command(rm -rf)"]
 ```
 
-A rule names a tool (`*` matches any run of characters) and, for a tool that runs shell commands, a command prefix in parentheses. `bash` and `exec_command` are known command tools (`Policy::command_tool` adds others). A command line is split with tree-sitter-bash into the simple commands it runs, through `&&`, pipes, subshells, conditionals and loops, without wrappers such as `timeout` or `VAR=value`, and each is checked:
+A rule names a tool (`*` matches any run of characters) and, for a tool that runs shell commands, a command prefix in parentheses. `exec_command` is the built-in command tool (`Policy::command_tool` adds others). A command line is split with tree-sitter-bash into the simple commands it runs, through `&&`, pipes, subshells, conditionals and loops, without wrappers such as `timeout` or `VAR=value`, and each is checked:
 
 1. A `deny` rule matching the tool or any of the commands, even one inside `$(…)`, denies.
 2. Otherwise an `ask` rule asks.
@@ -61,7 +63,7 @@ use manifatura::policy::{Decision, Policy, Rules};
 let rules: Rules = toml::from_str(&std::fs::read_to_string(".myapp/rules.toml")?)?;
 let policy = Policy::new()
     .rules(&rules)?
-    .when(|call, _| manifatura::exec::is_escalation(call), Decision::Ask)
+    .when(|call, _| manifatura::tools::exec::is_escalation(call), Decision::Ask)
     .tool_default("exec_command", Decision::Allow)   // sandboxed: no need to ask
     .tool_default("read", Decision::Allow)
     .default(Decision::Ask)

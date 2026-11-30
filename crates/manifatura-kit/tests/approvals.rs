@@ -7,8 +7,8 @@ fn request() -> Request {
         SessionId::from("s"),
         ToolCall {
             id: "c1".into(),
-            name: "bash".into(),
-            input: json!({"command": "make"}),
+            name: "exec_command".into(),
+            input: json!({"cmd": "make"}),
         },
     )
     .reason("why")
@@ -26,7 +26,7 @@ async fn a_request_waits_until_any_client_answers_it() {
         panic!("expected a request")
     };
     assert_eq!(r.reason.as_deref(), Some("why"));
-    assert_eq!(r.scope, "bash {\"command\":\"make\"}");
+    assert_eq!(r.scope, "exec_command {\"cmd\":\"make\"}");
     assert_eq!(approvals.pending(), vec![r.clone()]);
 
     assert!(approvals.answer(&r.id, Answer::AllowAlways));

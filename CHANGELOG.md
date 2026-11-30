@@ -4,6 +4,22 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
+
+## Unreleased
+
+### manifatura
+
+#### Breaking
+
+- `manifatura::exec` and the standalone `manifatura-exec` crate move to `manifatura::tools::exec` (`manifatura_tools::exec` for direct imports). Use the `tools` feature instead of `exec`, and enable `pty` when `Local` needs interactive terminals.
+
+### manifatura-tools
+
+#### Breaking
+
+- `file_tools()` replaces `all()` and offers `read`, `grep`, `glob` and `apply_patch`. `apply_patch` replaces the `edit` tool; updates match the current file by context rather than checking the time of the last read. `read()` and `apply_patch()` no longer take a `FileTracker`.
+- The `bash` tool and its default policy entry are removed. Register `exec::Exec::tools()` on a shared `Exec` handle for `exec_command` and `write_stdin`.
+
 ## 0.4.0
 
 ### manifatura

@@ -25,7 +25,7 @@
 //!
 //! let agent = Agent::new("You help.")
 //!     .hooks(kit::catalog())
-//!     .hooks(kit::approve(["bash"], |_call| async { kit::Answer::Allow }))
+//!     .hooks(kit::approve(["exec_command"], |_call| async { kit::Answer::Allow }))
 //!     .hooks(kit::system_delta());
 //! ```
 

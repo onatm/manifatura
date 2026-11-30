@@ -57,7 +57,7 @@ where
     )
 }
 
-/// Asks `asker` before calls for which `when` is true (e.g. a `bash` command matching a
+/// Asks `asker` before calls for which `when` is true (e.g. a shell command matching a
 /// pattern). "Always" allows only the same call again: the same tool with the same input.
 pub fn approve_when<P, F, Fut>(when: P, asker: F) -> Hooks
 where
@@ -75,7 +75,7 @@ where
 /// # use manifatura_agent::ToolCall;
 /// // Edits are allowed per tool, commands one at a time.
 /// let scope = |call: &ToolCall| match call.name.as_str() {
-///     "bash" => manifatura_kit::call_scope(call),
+///     "exec_command" => manifatura_kit::call_scope(call),
 ///     tool => tool.to_string(),
 /// };
 /// # let _ = scope;
@@ -221,7 +221,7 @@ pub enum ApprovalEvent {
 /// use manifatura_kit::{Answer, ApprovalEvent, Approvals};
 ///
 /// let approvals = Approvals::new();
-/// let agent = Agent::new("…").hooks(approvals.gate(|call: &ToolCall| call.name == "bash", |c: &ToolCall| c.name.clone()));
+/// let agent = Agent::new("…").hooks(approvals.gate(|call: &ToolCall| call.name == "exec_command", manifatura_kit::call_scope));
 ///
 /// let mut events = approvals.subscribe();
 /// # async {

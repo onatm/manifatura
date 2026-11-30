@@ -6,8 +6,8 @@ The loop runs the model and the tools and records what happens; everything else 
 use manifatura::{Agent, hook};
 
 let agent = Agent::new("You are a coding agent.").on(|e: hook::ToolCall, _cx| async move {
-    let command = e.call.input["command"].as_str().unwrap_or_default();
-    if e.call.name == "bash" && command.contains("rm -rf") {
+    let command = e.call.input["cmd"].as_str().unwrap_or_default();
+    if e.call.name == "exec_command" && command.contains("rm -rf") {
         return hook::Decision::Deny("not here: delete files one at a time".into());
     }
     hook::Decision::Run(e)
@@ -102,8 +102,8 @@ Order matters where bundles look at the same calls. Add `catalog` before bundles
 use manifatura::{ToolCall, kit};
 
 let agent = Agent::new("…")
-    .tools(tools::all())
-    .hooks(kit::approve(["edit", "bash"], |call: ToolCall| async move {
+    .tools(tools::file_tools())
+    .hooks(kit::approve(["apply_patch"], |call: ToolCall| async move {
         match my_ui::confirm(&call.name, &call.input).await {
             my_ui::Choice::Yes => kit::Answer::Allow,
             my_ui::Choice::Always => kit::Answer::AllowAlways,

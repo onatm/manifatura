@@ -13,7 +13,7 @@
 //! use manifatura_agent::Agent;
 //! use manifatura_kit::context::{ContextFiles, SystemPrompt};
 //!
-//! // e.g. manifatura_tools::by_name(&["read", "edit", "bash"]), plus tools of the agent's own
+//! // e.g. manifatura_tools::file_tools(), plus tools of the agent's own
 //! let files = ContextFiles::new()
 //!     .user_file("/home/me/.config/myagent/AGENTS.md")
 //!     .home("/home/me")

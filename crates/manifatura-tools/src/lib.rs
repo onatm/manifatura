@@ -1,5 +1,5 @@
-//! The basic tools: `read`, `edit`, `grep`, `glob` and `bash`, and `apply_patch`, which edits
-//! with a patch instead of `edit`'s replacements. Each acts through the session's [`Env`], so
+//! File tools (`read`, `grep`, `glob`, `apply_patch`) and managed commands ([`exec`]).
+//! Each acts through the session's [`Env`], so
 //! the same tools run wherever the env points: locally, in a sandbox, or on a host that
 //! implements it. [`Local`] (`local` feature, on by default) is the env on this machine.
 //!
@@ -8,13 +8,13 @@
 //!
 //! ```no_run
 //! let agent = manifatura_agent::Agent::new("You are a coding agent.")
-//!     .tools(manifatura_tools::all());
+//!     .tools(manifatura_tools::file_tools());
 //! ```
 
 #![warn(missing_debug_implementations, missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-mod bash;
+pub mod exec;
 mod files;
 #[cfg(feature = "local")]
 mod local;
@@ -26,44 +26,36 @@ mod search;
 pub mod truncate;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use manifatura_agent::{Env, Tool};
 
-pub use bash::bash;
-pub use files::{FileTracker, edit, read};
+pub use files::read;
 #[cfg(feature = "local")]
 pub use local::Local;
 pub use patch::{GRAMMAR as PATCH_GRAMMAR, apply_patch};
 pub use script::ScriptTool;
 pub use search::{glob, grep};
 
-/// Every built-in tool name: those [`all`] gives, in its order, then `apply_patch`.
-pub const NAMES: &[&str] = &["read", "edit", "grep", "glob", "bash", "apply_patch"];
+/// Names accepted by [`by_name`], in the order returned by [`file_tools`].
+pub const NAMES: &[&str] = &["read", "grep", "glob", "apply_patch"];
 
-/// `read`, `edit`, `grep`, `glob` and `bash`, with `read` and `edit` sharing one
-/// [`FileTracker`].
-pub fn all() -> Vec<Tool> {
-    let t = Arc::new(FileTracker::default());
-    vec![read(t.clone()), edit(t), grep(), glob(), bash()]
+/// `read`, `grep`, `glob` and `apply_patch`.
+pub fn file_tools() -> Vec<Tool> {
+    vec![read(), grep(), glob(), apply_patch()]
 }
 
-/// The named built-in tools, sharing one [`FileTracker`]. Unknown names are an error.
+/// The named file tools. For command tools, use [`exec::Exec::tools`].
 pub fn by_name<S: AsRef<str>>(names: &[S]) -> Result<Vec<Tool>, String> {
-    let t = Arc::new(FileTracker::default());
+    let tools = file_tools();
     names
         .iter()
-        .map(|n| match n.as_ref() {
-            "read" => Ok(read(t.clone())),
-            "edit" => Ok(edit(t.clone())),
-            "grep" => Ok(grep()),
-            "glob" => Ok(glob()),
-            "bash" => Ok(bash()),
-            "apply_patch" => Ok(apply_patch(t.clone())),
-            other => Err(format!(
-                "unknown tool `{other}` (built-in tools: {})",
-                NAMES.join(", ")
-            )),
+        .map(|n| {
+            let name = n.as_ref();
+            tools
+                .iter()
+                .find(|tool| tool.name() == name)
+                .cloned()
+                .ok_or_else(|| format!("unknown tool `{name}` (file tools: {})", NAMES.join(", ")))
         })
         .collect()
 }

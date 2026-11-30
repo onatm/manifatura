@@ -23,7 +23,7 @@ mcp = ["dep:manifatura-mcp"]
 skills = ["dep:manifatura-skills"]
 subagents = ["dep:manifatura-subagents"]
 auth = ["dep:manifatura-auth", "providers-responses"]
-exec = ["dep:manifatura-exec", "manifatura-tools?/pty"]
+pty = ["tools", "manifatura-tools/pty"]
 sandbox = ["dep:manifatura-sandbox"]
 policy = ["dep:manifatura-policy", "kit"]
 snapshots = ["dep:manifatura-snapshots"]
@@ -32,7 +32,6 @@ testing = ["manifatura-agent/testing"]
 [dependencies]
 manifatura-agent.workspace = true
 manifatura-auth = { workspace = true, optional = true }
-manifatura-exec = { workspace = true, optional = true }
 manifatura-kit = { workspace = true, optional = true }
 manifatura-mcp = { workspace = true, optional = true }
 manifatura-policy = { workspace = true, optional = true }

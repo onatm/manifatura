@@ -6,7 +6,7 @@
 //!
 //! ```no_run
 //! use manifatura_agent::Agent;
-//! use manifatura_exec::Exec;
+//! use manifatura_tools::exec::Exec;
 //!
 //! let exec = Exec::new();
 //! let agent = Agent::new("You are a coding agent.")
@@ -20,9 +20,6 @@
 //! is read from there in bounded pieces. [`Exec::subscribe`], [`Exec::processes`] and
 //! [`Exec::kill`] let an app show and stop what is running. Dropping the last handle to an
 //! [`Exec`] kills every command it started.
-
-#![warn(missing_debug_implementations, missing_docs)]
-#![cfg_attr(docsrs, feature(doc_cfg))]
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;

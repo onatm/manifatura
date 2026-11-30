@@ -468,8 +468,8 @@ mod tests {
                 Role::Assistant,
                 vec![Content::ToolCall {
                     id: "1".into(),
-                    name: "bash".into(),
-                    input: json!({"command": "ls"}),
+                    name: "exec_command".into(),
+                    input: json!({"cmd": "ls"}),
                 }],
             ),
             Message::new(
@@ -484,6 +484,6 @@ mod tests {
         let t = transcript(&msgs, 1_500);
         assert!(t.len() <= 1_500);
         assert!(t.starts_with("[user]\nhi"));
-        assert!(t.contains("[bash result]"));
+        assert!(t.contains("[exec_command result]"));
     }
 }

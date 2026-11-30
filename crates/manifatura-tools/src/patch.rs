@@ -5,11 +5,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use manifatura_agent::{Env, Grammar, Tool, ToolCx, ToolError};
 
-use crate::files::{FileTracker, display, not_found, stat_file};
+use crate::files::{display, not_found, stat_file};
 
 /// The patch format as a Lark grammar, for providers that constrain the model's output.
 pub const GRAMMAR: &str = r#"start: begin_patch hunk+ end_patch
@@ -53,9 +53,11 @@ comes before it) and shows about 3 lines of unchanged context above and below th
 changes. Paths are relative to the workspace. Add File replaces a file that exists. The whole \
 patch is checked before any file changes: if one part fails, nothing is written.";
 
-/// `apply_patch`: edits files with a patch in Codex's format (see [`GRAMMAR`]). It shares a
-/// [`FileTracker`] with `read` and `edit`, so a file it changes counts as seen.
-pub fn apply_patch(tracker: Arc<FileTracker>) -> Tool {
+type PathLocks = Mutex<BTreeMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>;
+
+/// `apply_patch`: edits files with a patch in Codex's format (see [`GRAMMAR`]).
+pub fn apply_patch() -> Tool {
+    let locks = Arc::new(PathLocks::default());
     Tool::new("apply_patch", DESCRIPTION)
         .guideline(
             "Change files with `apply_patch`: one patch can add, update, move and delete \
@@ -65,14 +67,13 @@ pub fn apply_patch(tracker: Arc<FileTracker>) -> Tool {
         .sequential()
         .grammar(Grammar::lark(GRAMMAR))
         .run_text(move |text: String, cx: ToolCx| {
-            let tracker = tracker.clone();
-            async move { run(&text, &tracker, &cx).await }
+            let locks = locks.clone();
+            async move { run(&text, &locks, cx.env().as_ref()).await }
         })
 }
 
-async fn run(text: &str, tracker: &FileTracker, cx: &ToolCx) -> Result<String, ToolError> {
+async fn run(text: &str, path_locks: &PathLocks, env: &dyn Env) -> Result<String, ToolError> {
     let hunks = parse(text).map_err(ToolError::msg)?;
-    let env = cx.env().as_ref();
 
     // Every path the patch touches, locked in a fixed order.
     let mut paths = BTreeSet::new();
@@ -85,7 +86,13 @@ async fn run(text: &str, tracker: &FileTracker, cx: &ToolCx) -> Result<String, T
             paths.insert(crate::resolve(env, to));
         }
     }
-    let locks: Vec<_> = paths.iter().map(|p| tracker.lock(p)).collect();
+    let locks: Vec<_> = {
+        let mut locks = path_locks.lock().unwrap();
+        paths
+            .into_iter()
+            .map(|p| locks.entry(p).or_default().clone())
+            .collect()
+    };
     let mut guards = Vec::with_capacity(locks.len());
     for l in &locks {
         guards.push(l.lock().await);
@@ -134,12 +141,7 @@ async fn run(text: &str, tracker: &FileTracker, cx: &ToolCx) -> Result<String, T
 
     for (path, contents) in &files {
         match contents {
-            Some(text) => {
-                env.write(path, text.as_bytes()).await?;
-                if let Some(stat) = env.stat(path).await? {
-                    tracker.record(cx.session_id(), path, &stat);
-                }
-            }
+            Some(text) => env.write(path, text.as_bytes()).await?,
             None => {
                 if env.stat(path).await?.is_some() {
                     env.remove(path, false).await?;

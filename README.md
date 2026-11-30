@@ -13,9 +13,12 @@ use manifatura::{Agent, Event, Runtime, SessionId, ToolCall, kit, providers, too
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let exec = tools::exec::Exec::new();
     let agent = Agent::new("You are a careful coding assistant.")
-        .tools(tools::all()) // read, edit, grep, glob, bash
-        .hooks(kit::approve(["edit", "bash"], ask));
+        .tools(tools::file_tools()) // read, grep, glob, apply_patch
+        .tools(exec.tools())        // exec_command, write_stdin
+        .hooks(exec.hooks())
+        .hooks(kit::approve(["apply_patch", "exec_command", "write_stdin"], ask));
     let rt = Runtime::builder()
         .provider(providers::from_env()?) // e.g. MANIFATURA_MODEL=llamacpp/qwen3.5-9b
         .env(tools::Local::new(".")?)
@@ -45,7 +48,7 @@ async fn ask(call: ToolCall) -> kit::Answer {
 - **Sessions as a tree.** Every message, state change and compaction is an entry with a parent, appended to a store. Resume a session, branch from any entry, or read the file with `jq`.
 - **Compaction when you ask.** Nothing summarises by itself. Call `Session::compact`, or add `kit::compaction::on_overflow` to compact when the model reports a full context, or `kit::compaction::auto` past a share of the window.
 - **Any model.** `providers` speaks to llama.cpp's server, and to any other OpenAI-compatible server you register. Any other model is a `Provider`: one function that streams a reply, which is enough to run a model in your own process.
-- **Tools.** Your own tools from a closure and a `JsonSchema` input, or from a program; the basic `read`, `edit`, `grep`, `glob` and `bash`; MCP servers' tools, over stdio or HTTP. Tools act through an `Env`, so the same tools run locally, in a sandbox or on another machine.
+- **Tools.** Read, edit and search files; run and manage shell commands; or add tools from a closure, a program or an MCP server. File and command tools act through an `Env`, so the same tools run locally, in a sandbox or on another machine.
 - **Deferred tools.** Tools marked deferred stay out of the prompt, and `kit::catalog` lets the model search for them and run them. Useful with MCP servers that bring dozens of tools.
 - **`AGENTS.md` context.** `kit::context` finds `AGENTS.md` (or `CLAUDE.md`) files from the repository root down, and builds a system prompt from them and the tools' own guidelines.
 - **Skills.** `skills` loads [Agent Skills](https://agentskills.io) from `.agents/skills`, your own directories or the binary itself. The prompt lists them, the model loads one with the `skill` tool when a task calls for it, and your UI can start one with `/name`.
@@ -59,7 +62,7 @@ cargo add manifatura
 cargo add tokio --features rt-multi-thread,macros
 ```
 
-manifatura needs Rust 1.91 or newer. `Local` and the `bash` tool run on Unix: Linux and macOS.
+manifatura needs Rust 1.91 or newer. `Local` runs commands on Unix: Linux and macOS.
 
 | Feature | Default | What it adds |
 | --- | --- | --- |
@@ -69,12 +72,12 @@ manifatura needs Rust 1.91 or newer. `Local` and the `bash` tool run on Unix: Li
 | `auth` | no | `manifatura::auth`: signing in to a model vendor, such as OpenAI's Sign in with ChatGPT |
 | `skills` | yes | `manifatura::skills`: Agent Skills, a catalog for the prompt and the `skill` tool |
 | `store-jsonl` | yes | `manifatura::store`: sessions as JSON lines |
-| `tools` | yes | `manifatura::tools`: `read`, `edit`, `apply_patch`, `grep`, `glob`, `bash` and `Local` |
+| `tools` | yes | `manifatura::tools`: file tools, `exec_command`, `write_stdin` and `Local` |
 | `subagents` | no | `manifatura::subagents`: the `task` tool and child sessions |
 | `snapshots` | no | `manifatura::snapshots`: the files as each turn found them, to restore later |
 | `policy` | no | `manifatura::policy`: allow, ask and deny rules for tools and shell command prefixes |
 | `sandbox` | no | `manifatura::sandbox`: an env whose commands run in a sandbox (macOS Seatbelt, Linux bubblewrap), writing only to the workspace, without the network |
-| `exec` | no | `manifatura::exec`: `exec_command` and `write_stdin`, commands that keep running, and terminals for `Local` |
+| `pty` | no | Terminals for `Local`; managed commands in `tools::exec` also run without a terminal |
 | `mcp` | no | `manifatura::mcp`: MCP servers' tools, over stdio or HTTP |
 | `testing` | no | `manifatura::testing`: a scripted provider for tests |
 
@@ -131,11 +134,10 @@ Hooks registered on the runtime run before the agent's own, each in the order ad
 | [`manifatura-providers`](https://docs.rs/manifatura-providers) | llama.cpp and other OpenAI-compatible providers, and OpenAI's Responses API, streamed over SSE |
 | [`manifatura-auth`](https://docs.rs/manifatura-auth) | Signing in to a model vendor: OpenAI's Sign in with ChatGPT |
 | [`manifatura-store`](https://docs.rs/manifatura-store) | Sessions as JSON lines |
-| [`manifatura-exec`](https://docs.rs/manifatura-exec) | `exec_command` and `write_stdin`: commands that keep running in the background |
 | [`manifatura-snapshots`](https://docs.rs/manifatura-snapshots) | Workspace snapshots per turn, in a git repository of their own |
 | [`manifatura-policy`](https://docs.rs/manifatura-policy) | Approval rules for tools and shell commands, split with tree-sitter-bash |
 | [`manifatura-sandbox`](https://docs.rs/manifatura-sandbox) | A sandboxed env: commands under macOS Seatbelt or Linux bubblewrap |
-| [`manifatura-tools`](https://docs.rs/manifatura-tools) | `read`, `edit`, `apply_patch`, `grep`, `glob`, `bash`, script tools and `Local` |
+| [`manifatura-tools`](https://docs.rs/manifatura-tools) | File tools, managed shell commands, script tools and `Local` |
 | [`manifatura-mcp`](https://docs.rs/manifatura-mcp) | MCP servers' tools, over stdio or streamable HTTP |
 
 ## Documentation
