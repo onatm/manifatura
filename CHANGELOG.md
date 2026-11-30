@@ -5,7 +5,17 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
-## Unreleased
+## 0.5.0
+
+### manifatura
+
+#### Breaking
+
+- `manifatura::exec` and the standalone `manifatura-exec` crate move to `manifatura::tools::exec` (`manifatura_tools::exec` for direct imports). Use the `tools` feature instead of `exec`, and enable `pty` when `Local` needs interactive terminals.
+
+#### Changes
+
+- New feature `mcp-oauth`, for `manifatura::mcp::oauth`.
 
 ### manifatura-agent
 
@@ -18,59 +28,15 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `Env::spawn` starts a program that keeps running, with its standard input, output and error as pipes (`SpawnSpec`, `Spawned`), for servers spoken to over stdio. The default refuses, so envs that don't need it need no change; `Arc<E>` passes it through.
 - `session_meta` reads the last `Record::Label` from the entries it is given, and `MemoryStore::list` lists it.
 - `Store::delete` removes a session; its default refuses, so stores that keep sessions for good need no change. `MemoryStore` deletes.
+- `Tool::with_remote_origin` and `Tool::remote_origin`: a remote tool keeps its server and original name, whatever name the model sees it under.
 
-### manifatura-tools
-
-#### Changes
-
-- `Local::spawn` runs the program with `Local`'s allowlisted environment, in its own process group, stopped when its handle is dropped or killed.
-
-### manifatura-sandbox
-
-#### Changes
-
-- `Sandbox::read_only` confines commands to inspection: no writes, no network, no terminals and no asking to leave the sandbox. On macOS Seatbelt enforces it.
-- `Sandbox::spawn` runs the program in the sandbox, as `exec` runs a command: writes, network and read-only as the sandbox is set up.
-
-### manifatura-subagents
-
-#### Changes
-
-- `Access` and `Definition::access` (`access: read_only` in Markdown): a ceiling on a subagent's tools that its descendants inherit. `Subagents::with_read_only` installs the host's read-only env and tool policy; without it, a read-only subagent cannot start.
-- A subagent's `tools` grant matches an MCP tool by its server and original name, `mcp__<server>__<tool>`, whatever name the model sees it under.
-- `Progress::status`: the child session's own status, with its resolved model and effort.
-
-### manifatura-policy
-
-#### Changes
-
-- `Policy::decide_with_alias` matches rules against a second name for the call, such as an MCP tool's `mcp__<server>__<tool>`.
-- `Policy::hooks_when` applies the policy only to the tools it selects, for hosts that ask about some calls another way.
-
-### manifatura
-
-#### Breaking
-
-- `manifatura::exec` and the standalone `manifatura-exec` crate move to `manifatura::tools::exec` (`manifatura_tools::exec` for direct imports). Use the `tools` feature instead of `exec`, and enable `pty` when `Local` needs interactive terminals.
-
-### manifatura-tools
-
-#### Breaking
-
-- `file_tools()` replaces `all()` and offers `read`, `grep`, `glob` and `apply_patch`. `apply_patch` replaces the `edit` tool; updates match the current file by context rather than checking the time of the last read. `read()` and `apply_patch()` no longer take a `FileTracker`.
-- The `bash` tool and its default policy entry are removed. Register `exec::Exec::tools()` on a shared `Exec` handle for `exec_command` and `write_stdin`.
 ### manifatura-auth
 
 - `Login::paste` and `Paste::submit`: a sign-in can finish with the address the browser ended on, pasted by the user, for when the browser runs on another machine and cannot reach the loopback callback. An address from another sign-in is refused, so the user can paste again.
-#### Changes
 
-- New feature `mcp-oauth`, for `manifatura::mcp::oauth`.
+### manifatura-kit
 
-### manifatura-agent
-
-#### Changes
-
-- `Tool::with_remote_origin` and `Tool::remote_origin`: a remote tool keeps its server and original name, whatever name the model sees it under.
+- `Titler` and the `title` module: a model names a session from its first request (at most 36 characters unless `max_chars` says otherwise, low effort, Codex's instructions, `title::title_prompt`), kept as its label; when the model fails, the request's first line (`title::first_line`) is. `Titler::label` returns a `Title`, `Generated` or `FirstLine` with why the model's was not used.
 
 ### manifatura-mcp
 
@@ -86,14 +52,37 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - HTTP servers negotiate the protocol version they answer with.
 - `McpServer::start_in` starts a local server through an `Env`, in its sandbox if it has one, with the env's environment and the server's `env`; the process stops when the last handle is dropped.
 
-### manifatura-kit
+### manifatura-policy
 
-- `Titler` and the `title` module: a model names a session from its first request (at most 36 characters unless `max_chars` says otherwise, low effort, Codex's instructions, `title::title_prompt`), kept as its label; when the model fails, the request's first line (`title::first_line`) is. `Titler::label` returns a `Title`, `Generated` or `FirstLine` with why the model's was not used.
+- `Policy::decide_with_alias` matches rules against a second name for the call, such as an MCP tool's `mcp__<server>__<tool>`.
+- `Policy::hooks_when` applies the policy only to the tools it selects, for hosts that ask about some calls another way.
+
+### manifatura-sandbox
+
+- `Sandbox::read_only` confines commands to inspection: no writes, no network, no terminals and no asking to leave the sandbox. On macOS Seatbelt enforces it.
+- `Sandbox::spawn` runs the program in the sandbox, as `exec` runs a command: writes, network and read-only as the sandbox is set up.
 
 ### manifatura-store
 
 - `JsonlStore::delete` removes a session's file and its label.
 - `JsonlStore` keeps a session's latest label in `<id>.label` beside its file, and `list` reports it as `SessionMeta::label` without reading the session; `JsonlStore::label_path` names the file.
+
+### manifatura-subagents
+
+- `Access` and `Definition::access` (`access: read_only` in Markdown): a ceiling on a subagent's tools that its descendants inherit. `Subagents::with_read_only` installs the host's read-only env and tool policy; without it, a read-only subagent cannot start.
+- A subagent's `tools` grant matches an MCP tool by its server and original name, `mcp__<server>__<tool>`, whatever name the model sees it under.
+- `Progress::status`: the child session's own status, with its resolved model and effort.
+
+### manifatura-tools
+
+#### Breaking
+
+- `file_tools()` replaces `all()` and offers `read`, `grep`, `glob` and `apply_patch`. `apply_patch` replaces the `edit` tool; updates match the current file by context rather than checking the time of the last read. `read()` and `apply_patch()` no longer take a `FileTracker`.
+- The `bash` tool and its default policy entry are removed. Register `exec::Exec::tools()` on a shared `Exec` handle for `exec_command` and `write_stdin`.
+
+#### Changes
+
+- `Local::spawn` runs the program with `Local`'s allowlisted environment, in its own process group, stopped when its handle is dropped or killed.
 
 ## 0.4.0
 

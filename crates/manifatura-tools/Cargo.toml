@@ -34,7 +34,8 @@ tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 
 [dev-dependencies]
 manifatura-agent = { workspace = true, features = ["testing"] }
-manifatura-sandbox.workspace = true
+# Path-only, so packaging drops it: sandbox depends on tools.
+manifatura-sandbox = { path = "../manifatura-sandbox" }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
 
 [package.metadata.docs.rs]
