@@ -1,9 +1,10 @@
 //! Session stores: append-only JSONL and in-memory.
 //!
 //! [`JsonlStore`] keeps one file per session, `<dir>/<session-id>.jsonl`, one [`Entry`] per
-//! line, starting with the header. Every append is handed to the OS, so it survives a killed
-//! process; nothing calls `fsync` unless [`JsonlStore::sync`] asks for it, so sessions do not
-//! wear flash storage.
+//! line, starting with the header, and a session's latest label beside it in
+//! `<session-id>.label`, so listing reads no more than each file's first line. Every append is
+//! handed to the OS, so it survives a killed process; nothing calls `fsync` unless
+//! [`JsonlStore::sync`] asks for it, so sessions do not wear flash storage.
 //!
 //! ```sh
 //! jq -c 'select(.type == "message") | .message' ~/.local/share/app/sessions/<id>.jsonl
@@ -69,6 +70,11 @@ impl JsonlStore {
         self.dir.join(format!("{session}.jsonl"))
     }
 
+    /// The file holding `session`'s latest label, which [`list`](Store::list) reads.
+    pub fn label_path(&self, session: &SessionId) -> PathBuf {
+        self.dir.join(format!("{session}.label"))
+    }
+
     fn checked_path(&self, session: &SessionId) -> Result<PathBuf, StoreError> {
         if !session.is_path_safe() {
             return Err(StoreError::new(format!(
@@ -100,6 +106,11 @@ impl Store for JsonlStore {
             serde_json::to_writer(&mut buf, e)?;
             buf.push(b'\n');
         }
+        let label = entries.iter().rev().find_map(|e| match &e.record {
+            Record::Label { name } => Some(name.clone()),
+            _ => None,
+        });
+        let label_path = self.label_path(session);
         let session = session.clone();
         let sync = self.sync;
         self.blocking(move |open| {
@@ -121,6 +132,12 @@ impl Store for JsonlStore {
             if sync {
                 w.get_ref().sync_data()?;
             }
+            if let Some(label) = label {
+                // Whole or not at all: a reader never sees half a label.
+                let tmp = label_path.with_extension("label.tmp");
+                std::fs::write(&tmp, label)?;
+                std::fs::rename(&tmp, &label_path)?;
+            }
             Ok(())
         })
         .await
@@ -134,6 +151,23 @@ impl Store for JsonlStore {
                 w.flush()?;
             }
             read_entries(&path)
+        })
+        .await
+    }
+
+    async fn delete(&self, session: &SessionId) -> Result<bool, StoreError> {
+        let path = self.checked_path(session)?;
+        let label = self.label_path(session);
+        let session = session.clone();
+        self.blocking(move |open| {
+            // A handle kept open would write the file back on the next append.
+            open.remove(&session);
+            let _ = std::fs::remove_file(&label);
+            match std::fs::remove_file(&path) {
+                Ok(()) => Ok(true),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(e.into()),
+            }
         })
         .await
     }
@@ -157,6 +191,7 @@ impl Store for JsonlStore {
                 let mut meta =
                     manifatura_agent::session_meta(SessionId::from(id), &read_header(&path)?);
                 meta.updated = modified_ms(&path).unwrap_or(0);
+                meta.label = std::fs::read_to_string(path.with_extension("label")).ok();
                 out.push(meta);
             }
             out.sort_by(|a, b| a.id.cmp(&b.id));
@@ -304,10 +339,22 @@ mod tests {
         let list = again.list().await.unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].agent.as_deref(), Some("a"));
+        // The label comes from the file beside the session's, not from reading it all.
+        assert_eq!(list[0].label.as_deref(), Some("named"));
+        let memory = MemoryStore::new();
+        memory.append(&id, &e).await.unwrap();
+        assert_eq!(
+            memory.list().await.unwrap()[0].label.as_deref(),
+            Some("named")
+        );
 
         let text = std::fs::read_to_string(store.path(&id)).unwrap();
         let first: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
         assert_eq!(first["type"], "header");
+        // Deleting takes the label with it.
+        assert!(again.delete(&id).await.unwrap());
+        assert!(!store.label_path(&id).exists() && again.list().await.unwrap().is_empty());
+        assert!(!again.delete(&id).await.unwrap());
         let _ = std::fs::remove_dir_all(dir);
     }
 

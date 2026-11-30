@@ -620,3 +620,41 @@ async fn system_delta_keeps_the_prompt_and_notes_changes() {
     assert_eq!(p2.requests()[0].system, "Support.");
     assert_eq!(notes(&p2.requests()[0]), 1);
 }
+
+#[tokio::test]
+async fn a_session_is_named_by_a_model_or_by_its_first_line() {
+    let p = ScriptedProvider::new().text("\"Fix the login redirect.\"");
+    let rt = runtime(&p);
+    let session = rt.session(&Agent::new("You help."), SessionId::from("titled"));
+    let titler = kit::Titler::new().model("small");
+    let title = titler
+        .label(&session, "the login page sends me back to /home, fix it")
+        .await
+        .unwrap();
+    assert_eq!(
+        title,
+        kit::Title::Generated("Fix the login redirect".into())
+    );
+    assert_eq!(session.status().label.as_deref(), Some(title.text()));
+    let request = &p.requests()[0];
+    assert_eq!(request.model, "small");
+    assert_eq!(request.system, kit::title::title_prompt(36));
+    assert!(request.system.contains("at most 36 characters"));
+    let listed = rt.store().list().await.unwrap();
+    assert_eq!(listed[0].label.as_deref(), Some("Fix the login redirect"));
+
+    // A model that fails leaves the request's first line.
+    let p = ScriptedProvider::new().respond(reply(Vec::new(), StopReason::Stop));
+    let rt = runtime(&p);
+    let session = rt.session(&Agent::new("You help."), SessionId::from("untitled"));
+    let title = kit::Titler::new()
+        .max_chars(20)
+        .label(&session, "\n why is CI red?\nlogs follow")
+        .await
+        .unwrap();
+    assert!(
+        matches!(&title, kit::Title::FirstLine { title, .. } if title == "why is CI red?"),
+        "{title:?}"
+    );
+    assert!(p.requests()[0].system.contains("at most 20 characters"));
+}

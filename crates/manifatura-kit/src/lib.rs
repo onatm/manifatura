@@ -14,6 +14,7 @@
 //! | [`catalog`] | Deferred tools behind `find_tools` and `run_tool` |
 //! | [`repair`] | Coerces tool inputs to the schema |
 //! | [`system_delta`] | Keeps the first system prompt; later changes become notes |
+//! | [`Titler`] | Asks a model for a session's title from its first request, kept as its label |
 //!
 //! Order matters where bundles look at the same calls: add [`catalog`] before bundles that look
 //! at tool names, such as [`approve`], so they see the real tool rather than `run_tool`; add
@@ -38,6 +39,7 @@ pub mod compaction;
 pub mod context;
 mod repair;
 mod system_delta;
+pub mod title;
 
 pub use approve::{
     Answer, ApprovalEvent, Approvals, Request, approval_key, approve, approve_by, approve_when,
@@ -47,3 +49,4 @@ pub use catalog::{CALL_TOOL, SEARCH_TOOL, catalog, unwrap_call};
 pub use compaction::Summarizer;
 pub use repair::{repair, repair_input};
 pub use system_delta::system_delta;
+pub use title::{Title, Titler};

@@ -8,7 +8,7 @@
 //!
 //! | Feature | Module |
 //! | --- | --- |
-//! | `kit` (default) | [`kit`]: hook bundles (compaction, approvals, catalog, input repair, system delta) |
+//! | `kit` (default) | [`kit`]: hook bundles (compaction, approvals, catalog, input repair, system delta) and session titles |
 //! | `providers-openai` (default) | [`providers`]: llama.cpp and other OpenAI-compatible servers (Chat Completions) |
 //! | `providers-responses` | [`providers::responses`]: OpenAI's Responses API, with pluggable credentials |
 //! | `store-jsonl` (default) | [`store`] |

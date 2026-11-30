@@ -9,9 +9,15 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 ### manifatura-agent
 
+#### Breaking
+
+- `SessionMeta` gains `label`, the session's last label, and is `#[non_exhaustive]`, so later fields break nothing: build one with `SessionMeta::new(id)` and set its fields, or with `session_meta`.
+
 #### Changes
 
 - `Env::spawn` starts a program that keeps running, with its standard input, output and error as pipes (`SpawnSpec`, `Spawned`), for servers spoken to over stdio. The default refuses, so envs that don't need it need no change; `Arc<E>` passes it through.
+- `session_meta` reads the last `Record::Label` from the entries it is given, and `MemoryStore::list` lists it.
+- `Store::delete` removes a session; its default refuses, so stores that keep sessions for good need no change. `MemoryStore` deletes.
 
 ### manifatura-tools
 
@@ -79,6 +85,15 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `OAuthConfig::client_metadata_url` signs in with a published Client ID Metadata Document, and `OAuthConfig::redirect_path` sets the loopback callback's path (`oauth::validate_redirect_path` checks one).
 - HTTP servers negotiate the protocol version they answer with.
 - `McpServer::start_in` starts a local server through an `Env`, in its sandbox if it has one, with the env's environment and the server's `env`; the process stops when the last handle is dropped.
+
+### manifatura-kit
+
+- `Titler` and the `title` module: a model names a session from its first request (at most 36 characters unless `max_chars` says otherwise, low effort, Codex's instructions, `title::title_prompt`), kept as its label; when the model fails, the request's first line (`title::first_line`) is. `Titler::label` returns a `Title`, `Generated` or `FirstLine` with why the model's was not used.
+
+### manifatura-store
+
+- `JsonlStore::delete` removes a session's file and its label.
+- `JsonlStore` keeps a session's latest label in `<id>.label` beside its file, and `list` reports it as `SessionMeta::label` without reading the session; `JsonlStore::label_path` names the file.
 
 ## 0.4.0
 
