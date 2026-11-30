@@ -20,6 +20,7 @@ providers-responses = ["dep:manifatura-providers", "manifatura-providers/respons
 store-jsonl = ["dep:manifatura-store"]
 tools = ["dep:manifatura-tools"]
 mcp = ["dep:manifatura-mcp"]
+mcp-oauth = ["mcp", "manifatura-mcp/oauth"]
 skills = ["dep:manifatura-skills"]
 subagents = ["dep:manifatura-subagents"]
 auth = ["dep:manifatura-auth", "providers-responses"]

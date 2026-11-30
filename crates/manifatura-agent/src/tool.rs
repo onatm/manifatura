@@ -146,6 +146,7 @@ struct ToolInner {
 
 #[derive(Clone, Debug, Default)]
 struct Flags {
+    remote: Option<(String, String)>,
     sequential: bool,
     deferred: bool,
     /// Results stay relevant for the rest of the task, so compaction keeps them whole.
@@ -155,6 +156,20 @@ struct Flags {
 }
 
 impl Tool {
+    /// Attach the registered server and original tool name, independent of the model-facing alias.
+    pub fn with_remote_origin(&self, server: &str, tool: &str) -> Tool {
+        self.with_flags(|flags| flags.remote = Some((server.into(), tool.into())))
+    }
+
+    /// The registered server and original name of a remote tool.
+    pub fn remote_origin(&self) -> Option<(&str, &str)> {
+        self.0
+            .flags
+            .remote
+            .as_ref()
+            .map(|(s, t)| (s.as_str(), t.as_str()))
+    }
+
     /// Starts a tool definition; finish it with [`ToolBuilder::run`], [`ToolBuilder::run_json`]
     /// or [`ToolBuilder::run_text`].
     #[allow(clippy::new_ret_no_self)]

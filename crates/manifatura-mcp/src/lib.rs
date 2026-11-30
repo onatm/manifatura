@@ -31,15 +31,24 @@ use std::time::Duration;
 
 use manifatura_agent::{Tool, ToolCx, ToolHandler, ToolResult, ToolSpec, async_trait};
 use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation};
-use rmcp::service::{RoleClient, RunningService};
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::model::{
+    CallToolRequestParams, ClientCapabilities, ClientConfig, ErrorCode, Implementation,
+    ProtocolVersion,
+};
+use rmcp::service::{ClientInitializeError, RoleClient, RunningService};
+use rmcp::transport::streamable_http_client::{
+    StreamableHttpClient, StreamableHttpClientTransportConfig,
+};
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
 use tokio::process::Command;
 
 pub use rmcp;
+
+#[cfg(feature = "oauth")]
+#[cfg_attr(docsrs, doc(cfg(feature = "oauth")))]
+pub mod oauth;
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const STDERR_LINES: usize = 20;
@@ -56,7 +65,7 @@ const STDERR_LINES: usize = 20;
 /// command = "npx"
 /// args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
 /// ```
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     /// The program to run, found on `PATH` unless it is a path. Spoken to over stdio.
@@ -87,6 +96,65 @@ pub struct ServerConfig {
     pub eager: bool,
     /// Seconds a call may take (default 120).
     pub timeout: Option<u64>,
+    /// How to sign in to a server that asks for OAuth (the `oauth` feature).
+    #[serde(default)]
+    pub oauth: OAuthConfig,
+}
+
+/// How to sign in to a server that asks for OAuth. Most servers need none of it: the app
+/// registers itself with the server's authorization server and asks for the scopes it offers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthConfig {
+    /// A client registered ahead with the authorization server, for servers that do not take
+    /// registrations (`client_id` in the config).
+    pub client_id: Option<String>,
+    /// HTTPS URL of this application's published OAuth Client ID Metadata Document.
+    pub client_metadata_url: Option<String>,
+    /// The scopes to ask for; those the server advertises when empty.
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// The loopback port the browser comes back to; any free port when `None`. Set it when the
+    /// pre-registered client allows only one redirect address.
+    pub callback_port: Option<u16>,
+    /// The registered path on the loopback listener (default `/callback`).
+    pub redirect_path: Option<String>,
+}
+
+/// Why a server did not start. [`needs_sign_in`](Self::needs_sign_in) tells a server that
+/// asks for OAuth apart from one that failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartError {
+    message: String,
+    sign_in: bool,
+}
+
+impl StartError {
+    fn new(message: String) -> Self {
+        Self {
+            message,
+            sign_in: false,
+        }
+    }
+
+    /// The server answered that it needs a sign-in (HTTP 401 or 403).
+    pub fn needs_sign_in(&self) -> bool {
+        self.sign_in
+    }
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for StartError {}
+
+impl From<StartError> for String {
+    fn from(e: StartError) -> Self {
+        e.message
+    }
 }
 
 impl ServerConfig {
@@ -156,11 +224,16 @@ fn client_config() -> ClientConfig {
     )
 }
 
+/// Installs rustls' crypto provider, which every HTTP client here needs, rmcp's own included.
+pub(crate) fn install_tls() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 fn http_client() -> reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            install_tls();
             reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(15))
                 .build()
@@ -170,9 +243,43 @@ fn http_client() -> reqwest::Client {
 }
 
 impl McpServer {
-    /// Starts the server, or connects to its URL, and completes the `initialize` handshake.
-    pub async fn start(name: impl Into<String>, config: ServerConfig) -> Result<Arc<Self>, String> {
+    /// Starts the server, or connects to its URL, and completes the `initialize` handshake. The
+    /// error says when the server needs a sign-in ([`StartError::needs_sign_in`]).
+    pub async fn start(
+        name: impl Into<String>,
+        config: ServerConfig,
+    ) -> Result<Arc<Self>, StartError> {
+        Self::launch(
+            name.into(),
+            config,
+            #[cfg(feature = "oauth")]
+            None,
+        )
+        .await
+    }
+
+    /// Like [`start`](Self::start), with the tokens of a server signed in to with
+    /// [`oauth::login`], from any [`oauth::TokenStore`]; a server without tokens there starts as
+    /// `start` starts it.
+    #[cfg(feature = "oauth")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "oauth")))]
+    pub async fn start_signed_in<S: oauth::TokenStore + Clone + 'static>(
+        name: impl Into<String>,
+        config: ServerConfig,
+        tokens: &S,
+    ) -> Result<Arc<Self>, StartError> {
         let name = name.into();
+        let manager = oauth::manager(&name, &config, tokens)
+            .await
+            .map_err(|e| StartError::new(e.to_string()))?;
+        Self::launch(name, config, manager).await
+    }
+
+    async fn launch(
+        name: String,
+        config: ServerConfig,
+        #[cfg(feature = "oauth")] auth: Option<rmcp::transport::auth::AuthorizationManager>,
+    ) -> Result<Arc<Self>, StartError> {
         let stderr: Arc<Mutex<Vec<String>>> = Arc::default();
         let client = match (&config.command, &config.url) {
             (Some(command), None) => {
@@ -184,7 +291,9 @@ impl McpServer {
                 let (proc, pipe) = TokioChildProcess::builder(cmd)
                     .stderr(std::process::Stdio::piped())
                     .spawn()
-                    .map_err(|e| format!("mcp {name}: cannot start `{command}`: {e}"))?;
+                    .map_err(|e| {
+                        StartError::new(format!("mcp {name}: cannot start `{command}`: {e}"))
+                    })?;
                 if let Some(pipe) = pipe {
                     let lines = stderr.clone();
                     tokio::spawn(async move {
@@ -201,18 +310,38 @@ impl McpServer {
                 handshake(&name, client_config().serve(proc), &stderr).await?
             }
             (None, Some(url)) => {
-                let headers = headers(&name, &config)?;
-                let transport = StreamableHttpClientTransport::with_client(
-                    http_client(),
-                    StreamableHttpClientTransportConfig::with_uri(url.as_str())
-                        .custom_headers(headers),
-                );
-                handshake(&name, client_config().serve(transport), &stderr).await?
+                let headers = headers(&name, &config).map_err(StartError::new)?;
+                let transport_config = StreamableHttpClientTransportConfig::with_uri(url.as_str())
+                    .custom_headers(headers);
+                #[cfg(feature = "oauth")]
+                if let Some(manager) = auth {
+                    let client = rmcp::transport::auth::AuthClient::new(http_client(), manager);
+                    let client =
+                        handshake(&name, http_session(client, transport_config), &stderr).await?;
+                    return Ok(Arc::new(Self {
+                        name,
+                        config,
+                        client,
+                        stderr,
+                    }));
+                }
+                handshake(
+                    &name,
+                    http_session(http_client(), transport_config),
+                    &stderr,
+                )
+                .await?
             }
             (Some(_), Some(_)) => {
-                return Err(format!("mcp {name}: give a command or a url, not both"));
+                return Err(StartError::new(format!(
+                    "mcp {name}: give a command or a url, not both"
+                )));
             }
-            (None, None) => return Err(format!("mcp {name}: give a command or a url")),
+            (None, None) => {
+                return Err(StartError::new(format!(
+                    "mcp {name}: give a command or a url"
+                )));
+            }
         };
         Ok(Arc::new(Self {
             name,
@@ -294,6 +423,7 @@ impl McpServer {
                         tool: t.name.to_string(),
                     },
                 )
+                .with_remote_origin(&self.name, &t.name)
                 .with_deferred(!self.config.eager)
             })
             .collect())
@@ -329,16 +459,74 @@ impl McpServer {
     }
 }
 
-async fn handshake<E: std::fmt::Display>(
+/// Keep the normal handshake for existing servers. On an explicit version rejection,
+/// retry once on a fresh transport with the newest mutually supported initialize revision.
+#[expect(
+    clippy::result_large_err,
+    reason = "keep rmcp's typed initialization error for handshake, as with stdio"
+)]
+async fn http_session<C: StreamableHttpClient + Sync>(
+    client: C,
+    config: StreamableHttpClientTransportConfig,
+) -> Result<RunningService<RoleClient, ClientConfig>, ClientInitializeError> {
+    let transport = || StreamableHttpClientTransport::with_client(client.clone(), config.clone());
+    let first = client_config();
+    let requested = first.protocol_version.clone();
+    let result = first.serve(transport()).await;
+    if let Err(ClientInitializeError::JsonRpcError(e)) = &result
+        && e.code == ErrorCode::UNSUPPORTED_PROTOCOL_VERSION
+        && let Some(supported) = e.data.as_ref().and_then(|d| d["supported"].as_array())
+        && let Some(version) = ProtocolVersion::KNOWN_VERSIONS.iter().rev().find(|v| {
+            v.has_initialize()
+                && **v != requested
+                && supported.iter().any(|s| s.as_str() == Some(v.as_str()))
+        })
+    {
+        return client_config()
+            .with_protocol_version(version.clone())
+            .serve(transport())
+            .await;
+    }
+    result
+}
+
+async fn handshake(
     name: &str,
-    serve: impl Future<Output = Result<RunningService<RoleClient, ClientConfig>, E>>,
+    serve: impl Future<Output = Result<RunningService<RoleClient, ClientConfig>, ClientInitializeError>>,
     stderr: &Mutex<Vec<String>>,
-) -> Result<RunningService<RoleClient, ClientConfig>, String> {
+) -> Result<RunningService<RoleClient, ClientConfig>, StartError> {
     match tokio::time::timeout(START_TIMEOUT, serve).await {
         Ok(Ok(client)) => Ok(client),
-        Ok(Err(e)) => Err(fail(name, &format!("initialize: {e}"), stderr)),
-        Err(_) => Err(fail(name, "did not answer initialize within 30 s", stderr)),
+        Ok(Err(e)) => {
+            let sign_in = asks_for_sign_in(&e);
+            let what = if sign_in {
+                "needs a sign-in".to_owned()
+            } else {
+                format!("initialize: {e}")
+            };
+            Err(StartError {
+                message: fail(name, &what, stderr),
+                sign_in,
+            })
+        }
+        Err(_) => Err(StartError::new(fail(
+            name,
+            "did not answer initialize within 30 s",
+            stderr,
+        ))),
     }
+}
+
+/// Whether the server turned the client away for want of a sign-in.
+fn asks_for_sign_in(e: &ClientInitializeError) -> bool {
+    use rmcp::transport::streamable_http_client::StreamableHttpError;
+    if e.is_authorization_required() {
+        return true;
+    }
+    // Without WWW-Authenticate rmcp puts the HTTP status in UnexpectedServerResponse.
+    matches!(e, ClientInitializeError::TransportError { error, .. }
+        if matches!(error.error.downcast_ref::<StreamableHttpError<reqwest::Error>>(),
+            Some(StreamableHttpError::UnexpectedServerResponse(message)) if message.starts_with("HTTP 401 ")))
 }
 
 fn headers(
@@ -493,7 +681,8 @@ mod tests {
         let e = McpServer::start("x", ServerConfig::default())
             .await
             .unwrap_err();
-        assert_eq!(e, "mcp x: give a command or a url");
+        assert_eq!(e.to_string(), "mcp x: give a command or a url");
+        assert!(!e.needs_sign_in());
         let e = McpServer::start(
             "x",
             ServerConfig::http("http://localhost:1").env_header("k", "MANIFATURA_TEST_UNSET"),
@@ -501,7 +690,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(
-            e,
+            e.to_string(),
             "mcp x: environment variable MANIFATURA_TEST_UNSET is not set"
         );
     }
