@@ -17,6 +17,7 @@
 //! | `subagents` | [`subagents`]: a `task` tool that hands a self-contained task to a subagent |
 //! | `mcp` | [`mcp`]: MCP servers' tools, over stdio or HTTP |
 //! | `pty` | Terminal support for [`tools::Local`]. [`tools::exec`] runs commands without a terminal with just `tools`. |
+//! | `mcp-oauth` | `mcp::oauth`: signing in to MCP servers that ask for OAuth |
 //! | `policy` | [`policy`]: allow, ask and deny rules for tools and shell command prefixes, asking through [`kit::Approvals`] |
 //! | `snapshots` | [`snapshots`]: the files as each turn found them, in a git repository of their own, to restore later |
 //! | `sandbox` | [`sandbox`]: an env whose commands run in a sandbox (macOS Seatbelt, Linux bubblewrap), writing only to the workspace, without the network |

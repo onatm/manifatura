@@ -22,6 +22,28 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 ### manifatura-auth
 
 - `Login::paste` and `Paste::submit`: a sign-in can finish with the address the browser ended on, pasted by the user, for when the browser runs on another machine and cannot reach the loopback callback. An address from another sign-in is refused, so the user can paste again.
+#### Changes
+
+- New feature `mcp-oauth`, for `manifatura::mcp::oauth`.
+
+### manifatura-agent
+
+#### Changes
+
+- `Tool::with_remote_origin` and `Tool::remote_origin`: a remote tool keeps its server and original name, whatever name the model sees it under.
+
+### manifatura-mcp
+
+#### Breaking
+
+- `ServerConfig` gains `oauth`, so code building it without `..Default::default()` must add it.
+- `McpServer::start` fails with a `StartError` instead of a `String`; its `needs_sign_in` tells a server that asks for a sign-in (HTTP 401 or 403) apart from one that failed. It converts into a `String`, so `?` in a function returning `Result<_, String>` still works.
+
+#### Changes
+
+- `oauth`, behind the new `oauth` feature: signing in to servers that ask for OAuth, as the MCP specification describes. `oauth::login` discovers the authorization server, registers the app (or uses `OAuthConfig::client_id`) and waits for the browser at a loopback port, or for the address the browser ended on through `Login::paste`. The tokens go to a `TokenStore`, refreshed as they expire: `Tokens` keeps each server's with its URL in one owner-only file, and apps can implement the trait for their own storage. `McpServer::start_signed_in` starts a server with them, and `TokenStore::remove` signs out. Its functions fail with `oauth::Error`.
+- `OAuthConfig::client_metadata_url` signs in with a published Client ID Metadata Document, and `OAuthConfig::redirect_path` sets the loopback callback's path (`oauth::validate_redirect_path` checks one).
+- HTTP servers negotiate the protocol version they answer with.
 
 ## 0.4.0
 

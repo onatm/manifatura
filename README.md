@@ -79,6 +79,7 @@ manifatura needs Rust 1.91 or newer. `Local` runs commands on Unix: Linux and ma
 | `sandbox` | no | `manifatura::sandbox`: an env whose commands run in a sandbox (macOS Seatbelt, Linux bubblewrap), writing only to the workspace, without the network |
 | `pty` | no | Terminals for `Local`; managed commands in `tools::exec` also run without a terminal |
 | `mcp` | no | `manifatura::mcp`: MCP servers' tools, over stdio or HTTP |
+| `mcp-oauth` | no | `manifatura::mcp::oauth`: signing in to MCP servers that ask for OAuth |
 | `testing` | no | `manifatura::testing`: a scripted provider for tests |
 
 `manifatura::prelude` brings in the names most programs use, and follows the features: with `skills`, `SystemPrompt` gains `skills(&set)`.
