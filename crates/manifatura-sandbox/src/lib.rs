@@ -21,7 +21,7 @@
 //!
 //! A command whose [`ExecSpec::unsandboxed`] is set runs outside the sandbox, on the wrapped
 //! env, only with [`Sandbox::allow_unsandboxed`]; it is refused otherwise. An app that allows
-//! it should ask the user before such a command runs (`manifatura-exec` marks those calls).
+//! it should ask the user before such a command runs (`manifatura_tools::exec` marks those calls).
 //!
 //! On macOS the Seatbelt policy follows those of Chromium and OpenAI's Codex. On Linux the
 //! command runs in its own network and process namespaces, so "`localhost`" is the sandbox's
