@@ -37,7 +37,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use async_trait::async_trait;
-use manifatura_agent::{DirEntry, Env, ExecSpec, Process, Stat};
+use manifatura_agent::{DirEntry, Env, ExecSpec, Process, SpawnSpec, Spawned, Stat};
 
 #[cfg(target_os = "linux")]
 #[path = "bwrap.rs"]
@@ -311,6 +311,46 @@ impl<E: Env> Env for Sandbox<E> {
             };
             spec.argv = backend::wrap(&settings, &spec);
             self.inner.exec(spec).await
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no sandbox here",
+        ))
+    }
+
+    /// Runs the program in the sandbox, as [`exec`](Env::exec) runs a command: writes only where the
+    /// sandbox allows, the network only when it is on, read-only when the sandbox is.
+    async fn spawn(&self, mut spec: SpawnSpec) -> io::Result<Spawned> {
+        if spec.argv.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty argv"));
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let settings = Settings {
+                #[cfg(target_os = "macos")]
+                read_only: self.read_only,
+                writable: &self.writable,
+                protected: &self.protected,
+                network: self.network,
+                cwd: spec
+                    .cwd
+                    .as_ref()
+                    .map(|c| self.inner.resolve(c))
+                    .unwrap_or_else(|| self.inner.cwd().to_path_buf()),
+            };
+            let command = ExecSpec {
+                argv: std::mem::take(&mut spec.argv),
+                cwd: spec.cwd.clone(),
+                env: Vec::new(),
+                stdin: None,
+                stdout: PathBuf::new(),
+                stderr: PathBuf::new(),
+                tty: None,
+                unsandboxed: false,
+            };
+            spec.argv = backend::wrap(&settings, &command);
+            self.inner.spawn(spec).await
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         Err(io::Error::new(

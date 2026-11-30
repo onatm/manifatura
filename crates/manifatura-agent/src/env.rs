@@ -35,6 +35,80 @@ pub struct ExecSpec {
     pub unsandboxed: bool,
 }
 
+/// A program that keeps running and is spoken to over its standard input and output, such as an MCP
+/// server: what to run, where, and with which variables.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SpawnSpec {
+    /// Program and arguments; no shell unless the program is one.
+    pub argv: Vec<String>,
+    /// Defaults to the env's working directory.
+    pub cwd: Option<PathBuf>,
+    /// Variables added to the env's allowlisted environment.
+    pub env: Vec<(String, String)>,
+}
+
+impl SpawnSpec {
+    /// Runs `argv`, in the env's working directory, with its allowlisted environment.
+    pub fn new<S: Into<String>>(argv: impl IntoIterator<Item = S>) -> Self {
+        Self {
+            argv: argv.into_iter().map(Into::into).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Runs it in `cwd`, resolved against the env's working directory.
+    pub fn cwd(mut self, cwd: impl Into<PathBuf>) -> Self {
+        self.cwd = Some(cwd.into());
+        self
+    }
+
+    /// Adds `name=value` to its environment.
+    pub fn env(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env.push((name.into(), value.into()));
+        self
+    }
+}
+
+/// A program started with [`Env::spawn`]: its standard input, output and error as pipes, and the
+/// process, which stops it.
+#[non_exhaustive]
+pub struct Spawned {
+    /// What is written here reaches its standard input.
+    pub stdin: std::pin::Pin<Box<dyn tokio::io::AsyncWrite + Send>>,
+    /// Its standard output.
+    pub stdout: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+    /// Its standard error.
+    pub stderr: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+    /// The running program: [`Process::kill`] stops it.
+    pub process: Box<dyn Process>,
+}
+
+impl Spawned {
+    /// A spawned program, from its pipes and its process.
+    pub fn new(
+        stdin: impl tokio::io::AsyncWrite + Send + 'static,
+        stdout: impl tokio::io::AsyncRead + Send + 'static,
+        stderr: impl tokio::io::AsyncRead + Send + 'static,
+        process: Box<dyn Process>,
+    ) -> Self {
+        Self {
+            stdin: Box::pin(stdin),
+            stdout: Box::pin(stdout),
+            stderr: Box::pin(stderr),
+            process,
+        }
+    }
+}
+
+impl std::fmt::Debug for Spawned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Spawned")
+            .field("pid", &self.process.id())
+            .finish_non_exhaustive()
+    }
+}
+
 /// The size of a terminal, in character cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TtySize {
@@ -133,6 +207,17 @@ pub trait Env: Send + Sync {
 
     /// Starts a command; its output goes to the files `spec` names.
     async fn exec(&self, spec: ExecSpec) -> io::Result<Box<dyn Process>>;
+
+    /// Starts a program that keeps running, with its standard input, output and error as pipes: an
+    /// MCP server spoken to over stdio. An env with a sandbox runs it in the sandbox. The default
+    /// refuses with [`io::ErrorKind::Unsupported`].
+    async fn spawn(&self, spec: SpawnSpec) -> io::Result<Spawned> {
+        let _ = spec;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this env cannot start a program over pipes",
+        ))
+    }
     /// The whole file.
     async fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
     /// The last `max` bytes of a file, and the file's length. The default reads the whole file;
@@ -191,6 +276,9 @@ impl<E: Env + ?Sized> Env for Arc<E> {
     }
     async fn exec(&self, spec: ExecSpec) -> io::Result<Box<dyn Process>> {
         (**self).exec(spec).await
+    }
+    async fn spawn(&self, spec: SpawnSpec) -> io::Result<Spawned> {
+        (**self).spawn(spec).await
     }
     async fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         (**self).read(path).await

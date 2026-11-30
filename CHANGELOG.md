@@ -7,11 +7,24 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 ## Unreleased
 
+### manifatura-agent
+
+#### Changes
+
+- `Env::spawn` starts a program that keeps running, with its standard input, output and error as pipes (`SpawnSpec`, `Spawned`), for servers spoken to over stdio. The default refuses, so envs that don't need it need no change; `Arc<E>` passes it through.
+
+### manifatura-tools
+
+#### Changes
+
+- `Local::spawn` runs the program with `Local`'s allowlisted environment, in its own process group, stopped when its handle is dropped or killed.
+
 ### manifatura-sandbox
 
 #### Changes
 
 - `Sandbox::read_only` confines commands to inspection: no writes, no network, no terminals and no asking to leave the sandbox. On macOS Seatbelt enforces it.
+- `Sandbox::spawn` runs the program in the sandbox, as `exec` runs a command: writes, network and read-only as the sandbox is set up.
 
 ### manifatura-subagents
 
@@ -65,6 +78,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `oauth`, behind the new `oauth` feature: signing in to servers that ask for OAuth, as the MCP specification describes. `oauth::login` discovers the authorization server, registers the app (or uses `OAuthConfig::client_id`) and waits for the browser at a loopback port, or for the address the browser ended on through `Login::paste`. The tokens go to a `TokenStore`, refreshed as they expire: `Tokens` keeps each server's with its URL in one owner-only file, and apps can implement the trait for their own storage. `McpServer::start_signed_in` starts a server with them, and `TokenStore::remove` signs out. Its functions fail with `oauth::Error`.
 - `OAuthConfig::client_metadata_url` signs in with a published Client ID Metadata Document, and `OAuthConfig::redirect_path` sets the loopback callback's path (`oauth::validate_redirect_path` checks one).
 - HTTP servers negotiate the protocol version they answer with.
+- `McpServer::start_in` starts a local server through an `Env`, in its sandbox if it has one, with the env's environment and the server's `env`; the process stops when the last handle is dropped.
 
 ## 0.4.0
 

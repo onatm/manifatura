@@ -269,3 +269,29 @@ async fn terminals_work_in_the_sandbox() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn a_spawned_program_runs_in_the_sandbox() {
+    use manifatura_agent::SpawnSpec;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let ws = Ws::new("spawn");
+    let env = ws.sandbox();
+    let script = format!(
+        "echo yes > in.txt && echo inside ok; echo no > {}/x.txt 2>/dev/null || echo outside refused",
+        ws.outside.display()
+    );
+    let spawned = env
+        .spawn(SpawnSpec::new(["/bin/bash", "-c", script.as_str()]))
+        .await
+        .unwrap();
+    let mut process = spawned.process;
+    let mut out = BufReader::new(spawned.stdout).lines();
+    let mut lines = Vec::new();
+    while let Some(line) = out.next_line().await.unwrap() {
+        lines.push(line);
+    }
+    let _ = process.wait().await;
+    assert_eq!(lines, ["inside ok", "outside refused"]);
+    assert!(ws.dir.join("in.txt").exists());
+    assert!(!ws.outside.join("x.txt").exists());
+}
