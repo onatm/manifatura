@@ -46,15 +46,10 @@ impl Drop for Ws {
     }
 }
 
-fn tools() -> (Tool, Tool) {
-    let t = Arc::new(FileTracker::default());
-    (read(t.clone()), edit(t))
-}
-
 #[tokio::test]
 async fn read_numbers_lines_and_pages() {
     let ws = Ws::new("read");
-    let (read, _) = tools();
+    let read = read();
     let body: String = (1..=5).map(|i| format!("l{i}\n")).collect();
     ws.file("a.txt", &body);
     let r = ws
@@ -80,180 +75,6 @@ async fn read_numbers_lines_and_pages() {
     assert!(r.is_error && r.output.contains("not found"));
     let r = ws.call(&read, json!({"path": "."})).await;
     assert!(r.is_error && r.output.contains("directory"));
-}
-
-#[tokio::test]
-async fn edit_creates_files_and_refuses_stale_ones() {
-    let ws = Ws::new("create");
-    let (read, edit) = tools();
-    let create = |path: &str, text: &str| json!({"path": path, "edits": [{"old_text": "", "new_text": text}]});
-    let r = ws.call(&edit, create("new/dir/f.txt", "one")).await;
-    assert!(
-        !r.is_error && r.output.starts_with("Created"),
-        "{}",
-        r.output
-    );
-    assert_eq!(ws.text("new/dir/f.txt"), "one");
-    // Our own edit counts as seen, so the next one needs no read.
-    let r = ws
-        .call(
-            &edit,
-            json!({"path": "new/dir/f.txt", "edits": [{"old_text": "one", "new_text": "two"}]}),
-        )
-        .await;
-    assert!(!r.is_error, "{}", r.output);
-    let r = ws.call(&edit, create("new/dir/f.txt", "x")).await;
-    assert!(
-        r.is_error && r.output.contains("already exists"),
-        "{}",
-        r.output
-    );
-    let r = ws
-        .call(
-            &edit,
-            json!({"path": "missing.txt", "edits": [{"old_text": "a", "new_text": "b"}]}),
-        )
-        .await;
-    assert!(
-        r.is_error && r.output.contains("empty old_text"),
-        "{}",
-        r.output
-    );
-
-    ws.file("old.txt", "original");
-    ws.call(&read, json!({"path": "old.txt"})).await;
-    std::thread::sleep(Duration::from_millis(20));
-    ws.file("old.txt", "changed by someone else");
-    let r = ws
-        .call(
-            &edit,
-            json!({"path": "old.txt", "edits": [{"old_text": "changed", "new_text": "x"}]}),
-        )
-        .await;
-    assert!(
-        r.is_error && r.output.contains("changed since"),
-        "{}",
-        r.output
-    );
-}
-
-#[tokio::test]
-async fn edit_applies_unique_non_overlapping_replacements() {
-    let ws = Ws::new("edit");
-    let (_, edit) = tools();
-    ws.file("m.rs", "fn a() {}\nfn b() {}\nfn a2() {}\n");
-    let r = ws
-        .call(
-            &edit,
-            json!({"path": "m.rs", "edits": [
-                {"old_text": "fn b() {}", "new_text": "fn b() { 1 }"},
-                {"old_text": "fn a2", "new_text": "fn c"}
-            ]}),
-        )
-        .await;
-    assert!(!r.is_error, "{}", r.output);
-    assert_eq!(ws.text("m.rs"), "fn a() {}\nfn b() { 1 }\nfn c() {}\n");
-    assert!(r.output.contains("@@ line 2"));
-
-    let r = ws
-        .call(
-            &edit,
-            json!({"path": "m.rs", "edits": [{"old_text": "fn ", "new_text": "pub fn "}]}),
-        )
-        .await;
-    assert!(r.is_error && r.output.contains("matches 3 times"));
-    let r = ws
-        .call(
-            &edit,
-            json!({"path": "m.rs", "edits": [{"old_text": "nope", "new_text": ""}]}),
-        )
-        .await;
-    assert!(r.is_error && r.output.contains("not found"));
-    let r = ws
-        .call(
-            &edit,
-            json!({"path": "m.rs", "edits": [
-                {"old_text": "fn b() { 1 }", "new_text": ""},
-                {"old_text": "{ 1 }\nfn c", "new_text": ""}
-            ]}),
-        )
-        .await;
-    assert!(r.is_error && r.output.contains("overlap"), "{}", r.output);
-    assert_eq!(ws.text("m.rs"), "fn a() {}\nfn b() { 1 }\nfn c() {}\n");
-}
-
-#[tokio::test]
-async fn bash_reports_exit_code_and_output() {
-    let ws = Ws::new("bash");
-    let r = ws
-        .call(
-            &bash(),
-            json!({"command": "echo out; echo err >&2; exit 2"}),
-        )
-        .await;
-    assert!(r.is_error);
-    assert_eq!(r.output, "out\n[stderr]\nerr\n[exit code 2]");
-    let r = ws.call(&bash(), json!({"command": "pwd"})).await;
-    assert!(!r.is_error);
-    assert!(
-        r.output.starts_with(ws.dir.to_str().unwrap()),
-        "{}",
-        r.output
-    );
-}
-
-#[tokio::test]
-async fn bash_keeps_the_end_of_long_output() {
-    let ws = Ws::new("bash-long");
-    let r = ws.call(&bash(), json!({"command": "seq 1 200000"})).await;
-    assert!(!r.is_error);
-    let first = r.output.lines().next().unwrap();
-    assert!(
-        first.starts_with(
-            "[stdout truncated: showing its last 2000 lines, of 1.2 MB; full output in "
-        ),
-        "{first}"
-    );
-    assert!(
-        r.output.ends_with("199999\n200000\n[exit code 0]"),
-        "{}",
-        r.output
-    );
-    assert_eq!(r.output.lines().nth(1), Some("198001"));
-}
-
-#[tokio::test]
-async fn bash_backgrounds_long_commands() {
-    let ws = Ws::new("bg");
-    let r = ws
-        .call(
-            &bash(),
-            json!({"command": "echo started; sleep 2; echo done", "wait_seconds": 1}),
-        )
-        .await;
-    assert!(!r.is_error);
-    assert!(
-        r.output.contains("Still running") && r.output.contains("started"),
-        "{}",
-        r.output
-    );
-    let job = r
-        .output
-        .lines()
-        .find_map(|l| l.strip_prefix("job_dir: "))
-        .unwrap();
-    let exit = Path::new(job).join("exit");
-    for _ in 0..50 {
-        if exit.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(std::fs::read_to_string(exit).unwrap(), "0");
-    assert_eq!(
-        std::fs::read_to_string(Path::new(job).join("stdout")).unwrap(),
-        "started\ndone\n"
-    );
 }
 
 #[tokio::test]
@@ -311,9 +132,16 @@ async fn script_tool_gets_json_on_stdin() {
 }
 
 #[test]
-fn by_name_rejects_unknown_tools() {
-    assert_eq!(by_name(&["read", "bash"]).unwrap().len(), 2);
-    assert!(by_name(&["rm"]).unwrap_err().contains("unknown tool `rm`"));
+fn file_tools_offer_one_writer_and_no_shell() {
+    let defaults = file_tools();
+    assert_eq!(
+        defaults.iter().map(Tool::name).collect::<Vec<_>>(),
+        ["read", "grep", "glob", "apply_patch"]
+    );
+    assert_eq!(by_name(&["read", "apply_patch"]).unwrap().len(), 2);
+    for name in ["edit", "bash", "exec_command", "write_stdin"] {
+        assert!(by_name(&[name]).is_err());
+    }
 }
 
 /// `Local`, but reporting itself as remote, so tools take their `Env`-only paths.
@@ -386,8 +214,7 @@ async fn remote_glob_counts_every_match() {
 #[tokio::test]
 async fn apply_patch_adds_updates_moves_and_deletes_or_changes_nothing() {
     let ws = Ws::new("patch");
-    let t = Arc::new(FileTracker::default());
-    let (read, edit, patch) = (read(t.clone()), edit(t.clone()), apply_patch(t));
+    let patch = apply_patch();
     assert!(patch.spec().format.is_text());
     ws.file("src/a.rs", "fn a() {\n    old();\n}\n");
     ws.file("gone.txt", "bye\n");
@@ -436,21 +263,4 @@ async fn apply_patch_adds_updates_moves_and_deletes_or_changes_nothing() {
         )
         .await;
     assert!(r.is_error && r.output.contains("file not found: nope.rs"));
-
-    // A file the patch changed counts as seen: `edit` may change it without reading again.
-    ws.call(&read, json!({"path": "src/b.rs"})).await;
-    let r = ws
-        .call(
-            &patch,
-            json!({ "input": "*** Begin Patch\n*** Update File: src/b.rs\n@@\n-    new();\n+    newer();\n*** End Patch" }),
-        )
-        .await;
-    assert!(!r.is_error, "{}", r.output);
-    let r = ws
-        .call(
-            &edit,
-            json!({"path": "src/b.rs", "edits": [{"old_text": "newer", "new_text": "newest"}]}),
-        )
-        .await;
-    assert!(!r.is_error, "{}", r.output);
 }

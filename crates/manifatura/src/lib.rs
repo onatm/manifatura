@@ -12,11 +12,11 @@
 //! | `providers-openai` (default) | [`providers`]: llama.cpp and other OpenAI-compatible servers (Chat Completions) |
 //! | `providers-responses` | [`providers::responses`]: OpenAI's Responses API, with pluggable credentials |
 //! | `store-jsonl` (default) | [`store`] |
-//! | `tools` (default) | [`tools`]: `read`, `edit`, `grep`, `glob`, `bash` and [`tools::Local`], the env on this machine |
+//! | `tools` (default) | [`tools`]: file tools, managed shell commands and [`tools::Local`], the env on this machine |
 //! | `skills` (default) | [`skills`]: [Agent Skills](https://agentskills.io), a catalog for the prompt and a `skill` tool |
 //! | `subagents` | [`subagents`]: a `task` tool that hands a self-contained task to a subagent |
 //! | `mcp` | [`mcp`]: MCP servers' tools, over stdio or HTTP |
-//! | `exec` | [`exec`]: `exec_command` and `write_stdin`, commands that keep running in the background (with `tools`, terminals for `tools::Local`) |
+//! | `pty` | Terminal support for [`tools::Local`]. [`tools::exec`] runs commands without a terminal with just `tools`. |
 //! | `policy` | [`policy`]: allow, ask and deny rules for tools and shell command prefixes, asking through [`kit::Approvals`] |
 //! | `snapshots` | [`snapshots`]: the files as each turn found them, in a git repository of their own, to restore later |
 //! | `sandbox` | [`sandbox`]: an env whose commands run in a sandbox (macOS Seatbelt, Linux bubblewrap), writing only to the workspace, without the network |
@@ -53,9 +53,6 @@ pub use manifatura_subagents as subagents;
 
 #[cfg(feature = "auth")]
 pub use manifatura_auth as auth;
-
-#[cfg(feature = "exec")]
-pub use manifatura_exec as exec;
 
 #[cfg(feature = "sandbox")]
 pub use manifatura_sandbox as sandbox;

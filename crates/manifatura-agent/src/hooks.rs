@@ -30,7 +30,7 @@ type HookFn<E> = Arc<dyn Fn(E, HookCx) -> BoxFuture<'static, <E as HookEvent>::O
 /// fn no_shell() -> Hooks {
 ///     Hooks::new().on(|e: hook::ToolCall, _cx| async move {
 ///         match e.call.name.as_str() {
-///             "bash" => hook::Decision::Deny("no shell here".into()),
+///             "exec_command" => hook::Decision::Deny("no shell here".into()),
 ///             _ => hook::Decision::Run(e),
 ///         }
 ///     })

@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use manifatura_agent::testing::ScriptedProvider;
 use manifatura_agent::{Agent, Env, Message, Runtime, SessionId, Tool, ToolCx, ToolResult};
-use manifatura_exec::{Exec, ExecEvent};
 use manifatura_tools::Local;
+use manifatura_tools::exec::{Exec, ExecEvent, is_escalation};
 use serde_json::{Value, json};
 
 struct Ws {
@@ -112,6 +112,7 @@ async fn ctrl_c_interrupts_and_other_input_needs_a_terminal() {
     );
 }
 
+#[cfg(feature = "pty")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_terminal_takes_input() {
     let ws = Ws::new();
@@ -225,10 +226,10 @@ fn escalation_adds_its_fields_only_when_on() {
         name: "exec_command".into(),
         input,
     };
-    assert!(manifatura_exec::is_escalation(&call(
+    assert!(is_escalation(&call(
         json!({"cmd": "npm i", "sandbox_permissions": "require_escalated"})
     )));
-    assert!(!manifatura_exec::is_escalation(&call(json!({"cmd": "ls"}))));
+    assert!(!is_escalation(&call(json!({"cmd": "ls"}))));
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

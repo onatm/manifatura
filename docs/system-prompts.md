@@ -28,7 +28,7 @@ Outside a repository the search starts at the home directory the app gives, when
 ```rust
 use manifatura::kit::context::SystemPrompt;
 
-let tools = tools::by_name(&["read", "edit", "bash"])?;
+let tools = tools::file_tools();
 let instructions = SystemPrompt::new("You are a coding agent in a terminal.")
     .tools(&tools)                                   // their guidelines
     .guideline("When the task is done, say briefly what you changed.")

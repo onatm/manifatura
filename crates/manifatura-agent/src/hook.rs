@@ -8,7 +8,7 @@
 //! use manifatura_agent::{Agent, hook};
 //!
 //! let agent = Agent::new("…").on(|e: hook::ToolCall, _cx| async move {
-//!     if e.call.name == "bash" {
+//!     if e.call.name == "exec_command" {
 //!         return hook::Decision::Deny("no shell here".into());
 //!     }
 //!     hook::Decision::Run(e)

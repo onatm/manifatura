@@ -56,7 +56,7 @@ OpenAI's Responses API offers it as a free-form tool: the model writes the text 
 
 ### A tool from a program
 
-`ScriptTool` makes a tool of any executable and a JSON Schema. The input arrives on the program's stdin as JSON, its stdout is the result, and a non-zero exit is an error that includes stderr. It runs through the env, like `bash`:
+`ScriptTool` makes a tool of any executable and a JSON Schema. The input arrives on the program's stdin as JSON, its stdout is the result, and a non-zero exit is an error that includes stderr. It runs through the env, like `exec_command`:
 
 ```rust
 use manifatura::tools::ScriptTool;
@@ -97,28 +97,23 @@ A tool that needs a person (a confirmation, a choice) gets a handle to the app's
 
 A tool returning `ToolResult::ok(text).terminate()` ends the turn after its batch, without another model call.
 
-## The basic tools
+## File tools
 
-`manifatura::tools` has these tools, enough for a coding or operations agent:
+Use `tools::file_tools()` for the default set or `tools::by_name` to select individual file tools. Register [command tools](#commands-that-keep-running) separately.
 
 | Tool | What it does |
 | --- | --- |
 | `read` | A text file, line-numbered, a page at a time. |
-| `edit` | Exact text replacements in a file, or a new file from one edit with an empty `old_text`. |
 | `grep` | A regular expression across files, respecting `.gitignore`. |
 | `glob` | Files by pattern, newest first, respecting `.gitignore`. |
-| `apply_patch` | Adds, updates, moves and deletes files with one patch, in the format of OpenAI's Codex, which OpenAI's models are trained to write. Not in `tools::all()`: give it in place of `edit`. |
-| `bash` | A command in the workspace: builds, tests, git. One that runs longer than its wait (30 seconds by default) is left in the background, and its output goes to files the model can read. |
+| `apply_patch` | Adds, updates, moves and deletes files with one patch in Codex format. |
 
-`edit` refuses to change a file that changed since the model read it. `apply_patch` finds its place by the patch's context lines instead (exactly, then ignoring whitespace and typographic punctuation), checks the whole patch before writing any file, and writes nothing if any part fails. Long output keeps its most useful part (the end of a command's output, the first matches of a search) and says where the rest is.
+`apply_patch` matches updates against the current file using the patch's context lines (exactly, then ignoring whitespace and typographic punctuation). It validates every hunk before writing any file. A context mismatch leaves all files unchanged.
 
 ```rust
 use manifatura::tools;
 
-let agent = Agent::new("You are a coding agent.").tools(tools::all()); // read, edit, grep, glob, bash
-
-let agent = Agent::new("You are a coding agent.") // for OpenAI's models
-    .tools(tools::by_name(&["read", "apply_patch", "grep", "glob", "bash"])?);
+let agent = Agent::new("You are a coding agent.").tools(tools::file_tools());
 
 let agent = Agent::new("You review code; you change nothing.")
     .tools(tools::by_name(&["read", "grep", "glob"])?);
@@ -172,14 +167,14 @@ A command whose `ExecSpec::unsandboxed` is set runs on the wrapped env, outside 
 
 ## Commands that keep running
 
-`bash` waits for a command, and leaves one that takes too long in a job directory the model has to inspect itself. The `exec` feature (the `manifatura-exec` crate) has tools for commands that keep running, in the shapes OpenAI's models are trained on (those of OpenAI's Codex):
+Use one `Exec` handle for the command tools, background exit notifications, and process control. The `tools` feature includes it. Enable `pty` as well if commands need a local terminal.
 
 ```rust
-use manifatura::exec::Exec;
+use manifatura::tools::exec::Exec;
 
 let exec = Exec::new();
 let agent = Agent::new("You are a coding agent.")
-    .tools(tools::by_name(&["read", "apply_patch", "grep", "glob"])?)
+    .tools(tools::file_tools())
     .tools(exec.tools())  // exec_command, write_stdin
     .hooks(exec.hooks()); // tells the model when a background command exits
 ```
@@ -193,14 +188,14 @@ Each result says how long the call took, whether the command exited (with its co
 
 Sessions belong to the manifatura session that started them. A command whose exit the model has read is forgotten; one that exits while the model is busy elsewhere is reported in a note before its next model call, by the `Step` hook from `Exec::hooks`. Each session keeps 64 commands at most (`Exec::max_processes`); starting another drops the least recently used, finished ones first, and kills it if it still runs. An abort during `exec_command` kills that command; dropping the last handle to the `Exec` kills them all.
 
-In a sandbox, `Exec::escalation(true)` lets the model ask to run a command outside it, as OpenAI's models are trained to: `exec_command` gets `sandbox_permissions` (`"use_default"` or `"require_escalated"`) and a `justification`, which an escalated call must give. Such a call runs with `ExecSpec::unsandboxed`, so put an approval hook in front of it; `manifatura::exec::is_escalation` picks those calls out:
+In a sandbox, `Exec::escalation(true)` lets the model ask to run a command outside it: `exec_command` gets `sandbox_permissions` (`"use_default"` or `"require_escalated"`) and a `justification`, which an escalated call must give. Such a call runs with `ExecSpec::unsandboxed`, so put an approval hook in front of it; `tools::exec::is_escalation` picks those calls out:
 
 ```rust
 let exec = Exec::new().escalation(true);
 let agent = Agent::new("…")
     .tools(exec.tools())
     .hooks(exec.hooks())
-    .hooks(kit::approve_when(manifatura::exec::is_escalation, ask_the_user));
+    .hooks(kit::approve_when(tools::exec::is_escalation, ask_the_user));
 ```
 
 A sandboxed command that fails the way a sandbox makes commands fail ("Operation not permitted", no route to a host) ends with a hint saying how to ask.
@@ -244,6 +239,23 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
 ```
 
 An HTTP server takes `headers` and `env_headers`; a program takes `args`, `env` and `cwd`. Both take a `timeout` in seconds, `eager` and `approve`. Programs run as the user, outside any `Env`: they are programs you chose to run. A program stops, and an HTTP session ends, when the last handle to its server is dropped. The protocol is that of [`rmcp`](https://docs.rs/rmcp), the official Rust SDK, and `McpServer::peer` reaches the rest of it: resources, prompts.
+
+### Servers that ask for a sign-in
+
+Some hosted servers ask for OAuth rather than a key. With the `mcp-oauth` feature, `mcp::oauth::login` signs in to one: it finds the server's authorization server, registers the app with it (or uses `oauth.client_id` from the config), and waits for the browser to come back to a loopback port. The tokens go to a `TokenStore`, refreshed as they expire: `Tokens` keeps every server's in one owner-only file, and an app can implement the trait to keep them in a keychain or a database. `McpServer::start_signed_in` starts a server with them.
+
+```rust
+use manifatura::mcp::oauth::{self, Tokens};
+
+let tokens = Tokens::new(data_dir.join("mcp-tokens.json"));
+let linear = ServerConfig::http("https://mcp.linear.app/mcp");
+let login = oauth::login("linear", &linear, &tokens, "my app").await?;
+println!("Sign in at {}", login.url());
+login.finish().await?;
+let server = McpServer::start_signed_in("linear", linear, &tokens).await?;
+```
+
+When the browser runs on another machine and cannot reach the loopback port, `Login::paste` takes the address the browser ended on instead. `McpServer::start` and `start_signed_in` return a `StartError`, whose `needs_sign_in` tells a server waiting for a sign-in apart from one that failed; `TokenStore::remove` signs out. The module's functions fail with `oauth::Error`. For a pre-registered client, set `oauth.client_id`. To match a fixed redirect URI, set `oauth.callback_port` and `oauth.redirect_path` (default `/callback`); the listener stays on `127.0.0.1`. `oauth.scopes` picks the scopes, otherwise those the server offers.
 
 ## Deferred tools and the catalog
 

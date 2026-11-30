@@ -4,7 +4,6 @@ members = [
     "crates/manifatura",
     "crates/manifatura-agent",
     "crates/manifatura-auth",
-    "crates/manifatura-exec",
     "crates/manifatura-kit",
     "crates/manifatura-mcp",
     "crates/manifatura-policy",
@@ -32,7 +31,6 @@ categories = ["asynchronous", "development-tools"]
 manifatura = { version = "0.4.0", path = "crates/manifatura" }
 manifatura-agent = { version = "0.4.0", path = "crates/manifatura-agent" }
 manifatura-auth = { version = "0.4.0", path = "crates/manifatura-auth" }
-manifatura-exec = { version = "0.4.0", path = "crates/manifatura-exec" }
 manifatura-kit = { version = "0.4.0", path = "crates/manifatura-kit" }
 manifatura-mcp = { version = "0.4.0", path = "crates/manifatura-mcp" }
 manifatura-policy = { version = "0.4.0", path = "crates/manifatura-policy" }

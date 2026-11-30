@@ -226,14 +226,14 @@ impl Default for Policy {
 }
 
 impl Policy {
-    /// No rules; every call asks. `bash` (`command`) and `exec_command` (`cmd`) are known as
-    /// command tools, and read-only commands are allowed.
+    /// No rules; every call asks. `exec_command` (`cmd`) is known as a
+    /// command tool, and read-only commands are allowed.
     pub fn new() -> Self {
         Self(Arc::new(RwLock::new(Inner {
             rules: Vec::new(),
             defaults: Vec::new(),
             default: Decision::Ask,
-            command_fields: [("bash", "command"), ("exec_command", "cmd")]
+            command_fields: [("exec_command", "cmd")]
                 .into_iter()
                 .map(|(t, f)| (t.to_string(), f.to_string()))
                 .collect(),

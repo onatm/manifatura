@@ -3,7 +3,7 @@
 [![crates.io](https://img.shields.io/crates/v/manifatura-tools.svg)](https://crates.io/crates/manifatura-tools)
 [![docs.rs](https://img.shields.io/docsrs/manifatura-tools)](https://docs.rs/manifatura-tools)
 
-The basic tools for [manifatura](https://crates.io/crates/manifatura) (`read`, `edit`, `grep`, `glob` and `bash`), script tools made from any program, and `Local`, the env on this machine. The tools act through an `Env`, so they run wherever the env points.
+File tools, managed shell commands (`exec_command` and `write_stdin`), and script tools for [manifatura](https://crates.io/crates/manifatura). Each uses the session's `Env`. `Local` runs tools on this machine; enable `pty` for interactive terminals.
 
 Most programs depend on [`manifatura`](https://crates.io/crates/manifatura) instead, which re-exports this crate as `manifatura::tools` (`tools` feature, on by default).
 
