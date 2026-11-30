@@ -66,7 +66,7 @@ manifatura needs Rust 1.91 or newer. `Local` runs commands on Unix: Linux and ma
 
 | Feature | Default | What it adds |
 | --- | --- | --- |
-| `kit` | yes | `manifatura::kit`: approvals, compaction, the catalog, input repair, `AGENTS.md` context |
+| `kit` | yes | `manifatura::kit`: approvals, compaction, the catalog, input repair, `AGENTS.md` context, session titles |
 | `providers-openai` | yes | `manifatura::providers`: llama.cpp and other OpenAI-compatible servers |
 | `providers-responses` | no | `manifatura::providers::responses`: OpenAI's Responses API, with pluggable credentials |
 | `auth` | no | `manifatura::auth`: signing in to a model vendor, such as OpenAI's Sign in with ChatGPT |
@@ -129,7 +129,7 @@ Hooks registered on the runtime run before the agent's own, each in the order ad
 | --- | --- |
 | [`manifatura`](https://docs.rs/manifatura) | The facade: the core, with each block behind a feature |
 | [`manifatura-agent`](https://docs.rs/manifatura-agent) | The loop, typed hooks, sessions, and the `Provider`, `Env` and `Store` traits |
-| [`manifatura-kit`](https://docs.rs/manifatura-kit) | Hook bundles and `AGENTS.md` context |
+| [`manifatura-kit`](https://docs.rs/manifatura-kit) | Hook bundles, `AGENTS.md` context and session titles |
 | [`manifatura-skills`](https://docs.rs/manifatura-skills) | Agent Skills: discovery, the prompt catalog and the `skill` tool |
 | [`manifatura-subagents`](https://docs.rs/manifatura-subagents) | Subagents: the `task` tool and child sessions |
 | [`manifatura-providers`](https://docs.rs/manifatura-providers) | llama.cpp and other OpenAI-compatible providers, and OpenAI's Responses API, streamed over SSE |

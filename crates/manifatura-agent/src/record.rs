@@ -166,6 +166,7 @@ impl Record {
 
 /// What a store lists about a session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SessionMeta {
     /// The session's id.
     pub id: SessionId,
@@ -173,6 +174,9 @@ pub struct SessionMeta {
     pub agent: Option<String>,
     /// Milliseconds since the Unix epoch.
     pub updated: u64,
+    /// Its name, from the last [`Record::Label`] ([`Session::set_label`](crate::Session::set_label)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// A store failed. Keeps the error that caused it, when there is one, as its
@@ -253,6 +257,13 @@ pub trait Store: Send + Sync {
     async fn load(&self, session: &SessionId) -> Result<Vec<Entry>, StoreError>;
     /// Every session in the store.
     async fn list(&self) -> Result<Vec<SessionMeta>, StoreError>;
+    /// Removes a session and everything kept with it; `false` when there was none. Stores that
+    /// keep sessions for good leave this as it is, which refuses.
+    async fn delete(&self, session: &SessionId) -> Result<bool, StoreError> {
+        Err(StoreError::new(format!(
+            "this store cannot delete sessions ({session})"
+        )))
+    }
 }
 
 #[async_trait]
@@ -265,6 +276,9 @@ impl<S: Store + ?Sized> Store for Arc<S> {
     }
     async fn list(&self) -> Result<Vec<SessionMeta>, StoreError> {
         (**self).list().await
+    }
+    async fn delete(&self, session: &SessionId) -> Result<bool, StoreError> {
+        (**self).delete(session).await
     }
 }
 
@@ -310,6 +324,10 @@ impl Store for MemoryStore {
             .unwrap_or_default())
     }
 
+    async fn delete(&self, session: &SessionId) -> Result<bool, StoreError> {
+        Ok(self.sessions.lock().unwrap().remove(session).is_some())
+    }
+
     async fn list(&self) -> Result<Vec<SessionMeta>, StoreError> {
         let map = self.sessions.lock().unwrap();
         let mut out: Vec<SessionMeta> = map
@@ -321,16 +339,35 @@ impl Store for MemoryStore {
     }
 }
 
-/// Builds [`SessionMeta`] from a session's header and last entry.
+impl SessionMeta {
+    /// What is known of session `id` with nothing read yet: no agent, no label, updated at 0.
+    /// Stores fill it in from the session, or use [`session_meta`].
+    pub fn new(id: SessionId) -> Self {
+        Self {
+            id,
+            agent: None,
+            updated: 0,
+            label: None,
+        }
+    }
+}
+
+/// Builds [`SessionMeta`] from a session's entries: the agent from its header, the time of its
+/// last entry, and its last label. Given only the header, the label is left out.
 pub fn session_meta(id: SessionId, log: &[Entry]) -> SessionMeta {
     let agent = match log.first().map(|e| &e.record) {
         Some(Record::Header { agent, .. }) => Some(agent.clone()),
         _ => None,
     };
+    let label = log.iter().rev().find_map(|e| match &e.record {
+        Record::Label { name } => Some(name.clone()),
+        _ => None,
+    });
     SessionMeta {
         id,
         agent,
         updated: log.last().map(|e| e.ts).unwrap_or(0),
+        label,
     }
 }
 
