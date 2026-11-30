@@ -7,6 +7,27 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 ## Unreleased
 
+### manifatura-sandbox
+
+#### Changes
+
+- `Sandbox::read_only` confines commands to inspection: no writes, no network, no terminals and no asking to leave the sandbox. On macOS Seatbelt enforces it.
+
+### manifatura-subagents
+
+#### Changes
+
+- `Access` and `Definition::access` (`access: read_only` in Markdown): a ceiling on a subagent's tools that its descendants inherit. `Subagents::with_read_only` installs the host's read-only env and tool policy; without it, a read-only subagent cannot start.
+- A subagent's `tools` grant matches an MCP tool by its server and original name, `mcp__<server>__<tool>`, whatever name the model sees it under.
+- `Progress::status`: the child session's own status, with its resolved model and effort.
+
+### manifatura-policy
+
+#### Changes
+
+- `Policy::decide_with_alias` matches rules against a second name for the call, such as an MCP tool's `mcp__<server>__<tool>`.
+- `Policy::hooks_when` applies the policy only to the tools it selects, for hosts that ask about some calls another way.
+
 ### manifatura
 
 #### Breaking

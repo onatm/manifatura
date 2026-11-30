@@ -26,7 +26,7 @@ tools.push(Subagents::new([reviewer, worker]).tool());
 
 `Subagent::like_parent` runs the session's own agent: the same instructions, tools, model settings and hooks. Its requests then start with the same system prompt and tool declarations as the parent's, so a provider that caches processed prompts serves the child from the parent's cache, and the child's approvals, compaction and other hooks work as they do for the parent. The brief tells it what its role is; it goes before the task in the child's first message.
 
-A subagent can also be written as Markdown, the same way as a [skill](skills.md): frontmatter with a `name`, a `description` and optionally `tools`, `model`, `effort` and `max_steps`, then the brief.
+A subagent can also be written as Markdown, the same way as a [skill](skills.md): frontmatter with a `name`, a `description` and optionally `tools`, `access`, `model`, `effort` and `max_steps`, then the brief. Set `access: read_only` to require the host's read-only environment and tool restrictions. The host supplies them with `Subagents::with_read_only`; without it the child cannot start. Nested subagents inherit the restriction.
 
 ```markdown
 ---

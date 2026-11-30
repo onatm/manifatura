@@ -117,6 +117,46 @@ async fn a_child_like_its_parent_sends_the_same_prompt_and_reports_back() {
 }
 
 #[tokio::test]
+async fn read_only_is_required_for_explicit_and_inherited_children() {
+    let definition = "---\nname: reviewer\ndescription: Review\naccess: read_only\n---\n";
+    assert!(Definition::parse(&definition.replace("read_only", "readonly")).is_err());
+    assert!(Definition::parse(&definition.replace("read_only", "")).is_err());
+    let reviewer = Subagent::from_definition(Definition::parse(definition).unwrap());
+    let provider = ScriptedProvider::new()
+        .call("task", json!({"agent":"reviewer","prompt":"Review"}))
+        .call("task", json!({"agent":"worker","prompt":"Check"}))
+        .call("grant", json!({}))
+        .text("Checked.")
+        .text("Reviewed.")
+        .text("Done.");
+    // An explicit worker agent would normally expose the mutating tool afresh.
+    let worker = Subagent::new("worker", "Check", Agent::new("worker").tool(grant()));
+    let subs = Subagents::new([reviewer.clone(), worker])
+        .max_depth(2)
+        .with_read_only(|agent| Ok(agent.without_tool("grant")));
+    let rt = Runtime::builder().provider(provider.clone()).build();
+    let agent = Agent::new("parent").tools([grant(), subs.tool()]);
+    let parent = rt.session(&agent, SessionId::new());
+    parent.prompt("Go").await.unwrap().wait().await.unwrap();
+    let requests = provider.requests();
+    assert!(requests[0].tools.iter().any(|t| t.name == "grant"));
+    assert!(
+        requests[1..=2]
+            .iter()
+            .all(|r| r.tools.iter().all(|t| t.name != "grant"))
+    );
+    assert_ne!(
+        parent.state::<bool>("approval.grep").await.unwrap(),
+        Some(true)
+    );
+
+    let result = Subagents::new([reviewer])
+        .run(&parent, "reviewer", "Check", &Abort::new(), |_| {})
+        .await;
+    assert!(result.is_error && result.output.contains("not supported"));
+}
+
+#[tokio::test]
 async fn a_child_cannot_start_a_subagent_past_the_depth_limit() {
     let provider = ScriptedProvider::new()
         .call(
@@ -525,9 +565,12 @@ async fn a_child_runs_on_its_parents_model_or_its_own_and_stops_at_the_default_l
         .text("Found it.")
         .text("Done.");
     let sub = explore().model("small").effort(Effort::Low);
-    let agent = Agent::new("x")
-        .model("base")
-        .tools([Subagents::new([sub]).tool()]);
+    let agent = Agent::new("x").model("base").tools([Subagents::new([sub])
+        .on_event(|progress| {
+            assert_eq!(progress.status.model.as_deref(), Some("small"));
+            assert_eq!(progress.status.reasoning, Some(Effort::Low));
+        })
+        .tool()]);
     let rt = Runtime::builder().provider(provider.clone()).build();
     let session = rt.session(&agent, SessionId::from("top"));
     session.prompt("Go").await.unwrap().wait().await.unwrap();
@@ -540,41 +583,52 @@ async fn a_child_runs_on_its_parents_model_or_its_own_and_stops_at_the_default_l
 
 #[tokio::test]
 async fn tool_patterns_allow_mcp_tools_and_deferred_ones_run_through_run_tool() {
-    let provider = ScriptedProvider::new()
-        .call(TASK_TOOL, json!({"agent": "explore", "prompt": "Look"}))
-        .calls(&[
-            ("mcp__exa__search", json!({})),
-            ("run_tool", json!({"name": "mcp__exa__fetch", "input": {}})),
-            ("run_tool", json!({"name": "mcp__gh__issue", "input": {}})),
-            ("find_tools", json!({"query": "exa"})),
-            ("grant", json!({})),
-        ])
-        .text("Looked.")
-        .text("Done.");
-    let echo = |name: &str| {
-        Tool::new(name, "Echoes.").run_json(
-            json!({"type": "object"}),
-            |_i: Value, _cx: ToolCx| async move { Ok::<_, ToolError>("ok".to_string()) },
-        )
-    };
-    let sub = explore().tools(["read", "mcp__exa__*"]);
-    let agent = Agent::new("x").tools([
-        grant(),
-        echo("mcp__exa__search"),
-        echo("run_tool"),
-        echo("find_tools"),
-        Subagents::new([sub]).tool(),
-    ]);
-    let rt = Runtime::builder().provider(provider.clone()).build();
-    let session = rt.session(&agent, SessionId::from("top"));
-    session.prompt("Go").await.unwrap().wait().await.unwrap();
-    let out = results(&provider.requests()[2].messages);
-    let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines[0], "ok", "an MCP tool the pattern names: {out}");
-    assert_eq!(lines[1], "ok", "the same, deferred");
-    assert!(lines[2].contains("may use only"), "another server's: {out}");
-    assert_eq!(lines[3], "ok", "find_tools comes with MCP patterns");
-    assert!(lines[4].contains("may use only"), "{out}");
+    for (pattern, other_server, local_tool) in [
+        ("mcp__exa__*", false, false),
+        ("mcp__*__*", true, false),
+        ("*", true, true),
+    ] {
+        let provider = ScriptedProvider::new()
+            .call(TASK_TOOL, json!({"agent": "explore", "prompt": "Look"}))
+            .calls(&[
+                ("exa__search", json!({})),
+                ("run_tool", json!({"name": "exa__fetch", "input": {}})),
+                ("run_tool", json!({"name": "mcp__gh__issue", "input": {}})),
+                ("find_tools", json!({"query": "exa"})),
+                ("grant", json!({})),
+            ])
+            .text("Looked.")
+            .text("Done.");
+        let echo = |name: &str| {
+            Tool::new(name, "Echoes.").run_json(
+                json!({"type": "object"}),
+                |_i: Value, _cx: ToolCx| async move { Ok::<_, ToolError>("ok".to_string()) },
+            )
+        };
+        let sub = explore().tools(["read", pattern]);
+        let agent = Agent::new("x").tools([
+            grant(),
+            echo("exa__search").with_remote_origin("exa", "search"),
+            echo("exa__fetch").with_remote_origin("exa", "fetch"),
+            echo("run_tool"),
+            echo("find_tools"),
+            Subagents::new([sub]).tool(),
+        ]);
+        let rt = Runtime::builder().provider(provider.clone()).build();
+        let session = rt.session(&agent, SessionId::from("top"));
+        session.prompt("Go").await.unwrap().wait().await.unwrap();
+        let out = results(&provider.requests()[2].messages);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], "ok", "an MCP tool the pattern names: {out}");
+        assert_eq!(lines[1], "ok", "the same, deferred");
+        assert_eq!(lines[2] == "ok", other_server, "{pattern}: {out}");
+        assert_eq!(lines[3], "ok", "find_tools comes with MCP patterns");
+        assert_eq!(
+            !lines[4].contains("may use only"),
+            local_tool,
+            "{pattern}: {out}"
+        );
+    }
 }
 
 #[test]

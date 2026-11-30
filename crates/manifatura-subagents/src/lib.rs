@@ -46,7 +46,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use manifatura_agent::{
     Abort, Agent, Effort, Entry, Error, Event, Hooks, Message, Record, Role, Runtime, Session,
-    SessionId, Tool, ToolChoice, ToolCx, ToolHandler, ToolResult, ToolSpec, hook, new_id,
+    SessionId, SessionStatus, Tool, ToolChoice, ToolCx, ToolHandler, ToolResult, ToolSpec, hook,
+    new_id,
 };
 use manifatura_kit::{CALL_TOOL, SEARCH_TOOL};
 use serde::Deserialize;
@@ -66,6 +67,16 @@ pub const DEPTH_KEY: &str = "subagents.depth";
 /// which subagent they run in (e.g. to allow it only some tools).
 pub const AGENT_KEY: &str = "subagents.agent";
 
+const READ_ONLY_KEY: &str = "subagents.read_only";
+
+/// An optional ceiling on a subagent's tools; descendants inherit it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    /// Require the host's read-only execution environment and tool restrictions.
+    ReadOnly,
+}
+
 /// The most model calls a subagent makes when it sets no limit of its own: enough for a
 /// thorough search or a focused change, and a bound on a child that loses its way.
 pub const DEFAULT_MAX_STEPS: usize = 50;
@@ -76,6 +87,7 @@ pub const DEFAULT_MAX_RESULT_BYTES: usize = 16 * 1024;
 /// An agent offered through the [`TASK_TOOL`] tool.
 #[derive(Clone, Debug)]
 pub struct Subagent {
+    access: Option<Access>,
     name: String,
     description: String,
     agent: Option<Agent>,
@@ -101,6 +113,7 @@ impl Subagent {
     pub fn like_parent(name: impl Into<String>, description: impl Into<String>) -> Self {
         Self {
             name: name.into(),
+            access: None,
             description: description.into(),
             agent: None,
             brief: None,
@@ -163,6 +176,7 @@ impl Subagent {
             sub = sub.max_steps(n);
         }
         sub.tools = def.tools;
+        sub.access = def.access;
         sub.model = def.model;
         sub.effort = def.effort;
         sub
@@ -219,6 +233,8 @@ impl Subagent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Definition {
+    /// Required restrictions; omitted to inherit the parent's access.
+    pub access: Option<Access>,
     /// Lowercase letters, digits and single hyphens.
     pub name: String,
     /// What it is for.
@@ -237,6 +253,8 @@ pub struct Definition {
 
 #[derive(Deserialize)]
 struct Frontmatter {
+    #[serde(default, deserialize_with = "required_access")]
+    access: Option<Access>,
     name: Option<String>,
     #[serde(default)]
     description: String,
@@ -244,6 +262,11 @@ struct Frontmatter {
     tools: Option<Names>,
     model: Option<String>,
     effort: Option<String>,
+}
+
+// Only omission means inherit. An empty `access:` is a configuration error.
+fn required_access<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Access>, D::Error> {
+    Access::deserialize(d).map(Some)
 }
 
 /// Tool names as a YAML list or as one string, separated by commas or spaces.
@@ -301,6 +324,7 @@ impl Definition {
             None => None,
         };
         Ok(Definition {
+            access: front.access,
             name,
             description: front.description.trim().to_string(),
             max_steps: front.max_steps,
@@ -324,15 +348,19 @@ pub struct Progress {
     pub agent: String,
     /// The child session.
     pub child: SessionId,
+    /// Status from the child session itself, including its resolved model and reasoning effort.
+    pub status: SessionStatus,
     /// The child's event.
     pub event: Event,
 }
 
 type Observer = Arc<dyn Fn(&Progress) + Send + Sync>;
+type RestrictAgent = Arc<dyn Fn(Agent) -> Result<Agent, String> + Send + Sync>;
 
 /// The subagents a session can start, and how; [`tool`](Self::tool) makes the task tool.
 #[derive(Clone)]
 pub struct Subagents {
+    read_only: Option<RestrictAgent>,
     list: Vec<Subagent>,
     max_depth: usize,
     max_result_bytes: usize,
@@ -359,6 +387,7 @@ impl Subagents {
     pub fn new(list: impl IntoIterator<Item = Subagent>) -> Self {
         Self {
             list: list.into_iter().collect(),
+            read_only: None,
             max_depth: 1,
             max_result_bytes: DEFAULT_MAX_RESULT_BYTES,
             share: vec![manifatura_kit::approval_key("")],
@@ -371,6 +400,16 @@ impl Subagents {
     /// The most model calls of a subagent that sets no limit (default [`DEFAULT_MAX_STEPS`]).
     pub fn default_max_steps(mut self, n: usize) -> Self {
         self.default_max_steps = n.max(1);
+        self
+    }
+
+    /// Install the host's read-only environment and tool policy. Without this, a
+    /// child requiring read-only access cannot start.
+    pub fn with_read_only(
+        mut self,
+        restrict: impl Fn(Agent) -> Result<Agent, String> + Send + Sync + 'static,
+    ) -> Self {
+        self.read_only = Some(Arc::new(restrict));
         self
     }
 
@@ -597,6 +636,17 @@ impl Subagents {
             }
         };
         agent = agent.name(sub.name.clone());
+        let read_only = sub.access == Some(Access::ReadOnly)
+            || origin.state.get(READ_ONLY_KEY) == Some(&Value::Bool(true));
+        if read_only {
+            let Some(restrict) = &self.read_only else {
+                return fail("read-only subagents are not supported by this host".into());
+            };
+            agent = match restrict(agent) {
+                Ok(agent) => agent,
+                Err(error) => return fail(format!("cannot start read-only subagent: {error}")),
+            };
+        }
         if let Some(model) = &sub.model {
             agent = agent.model(model.clone());
         }
@@ -630,6 +680,9 @@ impl Subagents {
                 if self.shares(key) {
                     child.set_state(key.clone(), value.clone()).await?;
                 }
+            }
+            if read_only {
+                child.set_state(READ_ONLY_KEY, true).await?;
             }
             Ok::<_, Error>(())
         };
@@ -666,6 +719,7 @@ impl Subagents {
                     call_id: origin.call_id.clone(),
                     agent: sub.name.clone(),
                     child: child_id.clone(),
+                    status: child.status(),
                     event,
                 });
             }
@@ -712,7 +766,7 @@ impl Subagents {
     }
 
     fn shares(&self, key: &str) -> bool {
-        self.share.iter().any(|p| key.starts_with(p.as_str()))
+        key != READ_ONLY_KEY && self.share.iter().any(|p| key.starts_with(p.as_str()))
     }
 }
 
@@ -749,15 +803,21 @@ fn only(name: &str, allowed: &[String]) -> Hooks {
         allowed.join(", ")
     );
     let allowed = allowed.to_vec();
-    let mcp = allowed.iter().any(|p| p.starts_with("mcp__"));
-    Hooks::new().on(move |e: hook::ToolCall, _cx| {
+    let mcp = allowed.iter().any(|p| p.contains("__"));
+    Hooks::new().on(move |e: hook::ToolCall, cx| {
         let name = e.call.name.as_str();
         // A deferred tool runs through `run_tool`; it counts as the tool it runs.
         let target = match name {
             CALL_TOOL => e.call.input["name"].as_str().unwrap_or_default(),
             _ => name,
         };
-        let ok = allowed.iter().any(|p| matches_pattern(p, target)) || (mcp && name == SEARCH_TOOL);
+        let selector = cx
+            .tool(target)
+            .and_then(Tool::remote_origin)
+            .map(|(server, tool)| format!("mcp__{server}__{tool}"));
+        let ok = allowed.iter().any(|p| {
+            matches_pattern(p, target) || selector.as_deref().is_some_and(|s| matches_pattern(p, s))
+        }) || (mcp && name == SEARCH_TOOL);
         let decision = match ok {
             true => hook::Decision::Run(e),
             false => hook::Decision::Deny(refusal.clone()),
