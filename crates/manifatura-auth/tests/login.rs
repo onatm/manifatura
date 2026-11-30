@@ -275,3 +275,37 @@ async fn signs_in_refreshes_and_lists_models() {
     assert!(chatgpt.bearer(false).await.is_err());
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+#[tokio::test]
+async fn a_pasted_address_finishes_the_sign_in() {
+    let issuer = start_issuer().await;
+    let url = issuer.lock().unwrap().url.clone();
+    let path = temp_path();
+    let chatgpt = SignIn::with_endpoints("bottega-test", &path, &url, format!("{url}/v1"));
+    let login = chatgpt.login().await.unwrap();
+    let q: HashMap<String, String> = url::Url::parse(login.url())
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect();
+    issuer.lock().unwrap().nonce = q["nonce"].clone();
+    let paste = login.paste();
+
+    // Not the callback, and another sign-in's: refused, so the user can paste again.
+    assert!(paste.submit("https://example.com/").is_err());
+    let other = format!("{}?code=c-1&state=other", q["redirect_uri"]);
+    assert!(paste.submit(&other).is_err());
+
+    // The browser could not reach this machine; its address is pasted instead.
+    let back = format!(
+        "  {}?code=c-1&state={}&client_id=oaiapp_1&scope=chatgpt.tokens.use.direct+openid\n",
+        q["redirect_uri"].replace("127.0.0.1", "localhost"),
+        q["state"]
+    );
+    paste.submit(&back).unwrap();
+    let account = login.finish().await.unwrap();
+    assert_eq!(account.email.as_deref(), Some("a@example.com"));
+    assert_eq!(issuer.lock().unwrap().forms[0]["code"], "c-1");
+    assert!(paste.submit(&back).is_err(), "the sign-in is over");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
