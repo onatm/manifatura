@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use manifatura_agent::{Env, Grammar, Tool, ToolCx, ToolError, ToolResult};
 use serde::{Deserialize, Serialize};
-use similar::{ChangeTag, TextDiff};
+use similar::{Algorithm, ChangeTag, DiffOp, DiffTag, capture_diff_deadline, group_diff_ops};
+use std::ops::Range;
 
 use crate::files::{display, not_found, stat_file};
 
@@ -107,11 +108,50 @@ pub struct PatchHunk {
     pub lines: Vec<String>,
 }
 
-fn snapshot(old: &str, new: &str) -> Vec<PatchHunk> {
-    let diff = TextDiff::configure()
-        .timeout(std::time::Duration::from_millis(150))
-        .diff_lines(old, new);
-    diff.grouped_ops(3)
+type Replacement = (Range<usize>, Range<usize>);
+
+fn snapshot(old: &str, new: &str, ranges: Option<&[Replacement]>) -> Vec<PatchHunk> {
+    let old: Vec<_> = old.lines().collect();
+    let new: Vec<_> = new.lines().collect();
+    let whole = [(0..old.len(), 0..new.len())];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(150);
+    let mut ops = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    // Diff only the spans the matcher actually replaced. Identical lines elsewhere must
+    // not move an insertion or deletion to a different location in the transcript.
+    for (before, after) in ranges.unwrap_or(&whole) {
+        for op in capture_diff_deadline(
+            Algorithm::Myers,
+            &old,
+            before.clone(),
+            &new,
+            after.clone(),
+            Some(deadline),
+        ) {
+            if op.tag() == DiffTag::Equal {
+                continue;
+            }
+            let gap = op.old_range().start - i;
+            if gap > 0 {
+                ops.push(DiffOp::Equal {
+                    old_index: i,
+                    new_index: j,
+                    len: gap,
+                });
+            }
+            i = op.old_range().end;
+            j = op.new_range().end;
+            ops.push(op);
+        }
+    }
+    if i < old.len() {
+        ops.push(DiffOp::Equal {
+            old_index: i,
+            new_index: j,
+            len: old.len() - i,
+        });
+    }
+    group_diff_ops(ops, 3)
         .into_iter()
         .map(|group| {
             let mut hunk = PatchHunk {
@@ -119,15 +159,14 @@ fn snapshot(old: &str, new: &str) -> Vec<PatchHunk> {
                 new: Some(group[0].new_range().start + 1),
                 lines: Vec::new(),
             };
-            for change in group.iter().flat_map(|op| diff.iter_changes(op)) {
+            for change in group.iter().flat_map(|op| op.iter_changes(&old, &new)) {
                 let prefix = match change.tag() {
                     ChangeTag::Equal => ' ',
                     ChangeTag::Insert => '+',
                     ChangeTag::Delete => '-',
                 };
                 let value = change.value();
-                hunk.lines
-                    .push(format!("{prefix}{}", value.trim_end_matches(['\r', '\n'])));
+                hunk.lines.push(format!("{prefix}{value}"));
             }
             hunk
         })
@@ -189,7 +228,7 @@ async fn run(
                         path: shown.clone(),
                         moved_to: None,
                         single_side: before.is_none(),
-                        hunks: snapshot(before.as_deref().unwrap_or(""), contents),
+                        hunks: snapshot(before.as_deref().unwrap_or(""), contents, None),
                     });
                 }
                 files.insert(path, Some(contents.clone()));
@@ -202,7 +241,7 @@ async fn run(
                         path: shown.clone(),
                         moved_to: None,
                         single_side: true,
-                        hunks: snapshot(&before, ""),
+                        hunks: snapshot(&before, "", None),
                     });
                 }
                 files.insert(path, None);
@@ -212,13 +251,21 @@ async fn run(
                 move_to, chunks, ..
             } => {
                 let original = current(env, &files, &path, &shown).await?;
-                let updated = apply_chunks(&original, chunks, &shown).map_err(ToolError::msg)?;
+                let mut ranges = Vec::new();
+                let updated =
+                    apply_chunks(&original, chunks, &shown, preview.then_some(&mut ranges))
+                        .map_err(ToolError::msg)?;
                 if preview {
                     cards.push(PatchFile {
                         path: shown.clone(),
                         moved_to: move_to.clone(),
                         single_side: false,
-                        hunks: snapshot(&original, &updated),
+                        // The patch format normalizes a lone empty output line to an empty file.
+                        hunks: snapshot(
+                            &original,
+                            &updated,
+                            (!updated.is_empty()).then_some(ranges.as_slice()),
+                        ),
                     });
                 }
                 match move_to {
@@ -456,7 +503,12 @@ fn strip_heredoc(lines: &mut Vec<&str>) {
 
 /// The file's text with the chunks applied. Line endings follow the file (`\r\n` or `\n`),
 /// and the result ends with one.
-fn apply_chunks(original: &str, chunks: &[Chunk], shown: &str) -> Result<String, String> {
+fn apply_chunks(
+    original: &str,
+    chunks: &[Chunk],
+    shown: &str,
+    ranges: Option<&mut Vec<Replacement>>,
+) -> Result<String, String> {
     let crlf = original.contains("\r\n");
     let lines: Vec<String> = original.lines().map(str::to_string).collect();
     let mut replacements: Vec<(usize, usize, &[String])> = Vec::new();
@@ -503,6 +555,15 @@ fn apply_chunks(original: &str, chunks: &[Chunk], shown: &str) -> Result<String,
     }
     let mut out = lines;
     replacements.sort_by_key(|r| r.0);
+    if let Some(ranges) = ranges {
+        let (mut old_end, mut new_end) = (0, 0);
+        for &(at, len, new) in &replacements {
+            let start = new_end + (at - old_end);
+            ranges.push((at..at + len, start..start + new.len()));
+            old_end = at + len;
+            new_end = start + new.len();
+        }
+    }
     for (at, len, new) in replacements.into_iter().rev() {
         out.splice(at..at + len, new.iter().cloned());
     }
@@ -637,7 +698,7 @@ mod tests {
             "*** Begin Patch\n*** Update File: f\n@@ fn b() {\n-    x();\n+    y();\n*** End Patch",
         );
         assert_eq!(
-            apply_chunks(original, &chunks, "f").unwrap(),
+            apply_chunks(original, &chunks, "f", None).unwrap(),
             "fn a() {\n    x();\n}\n\nfn b() {\n    y();\n}\n",
             "the @@ line picks the second x()"
         );
@@ -647,7 +708,7 @@ mod tests {
     fn additions_go_after_their_context_or_at_the_end() {
         let chunks = update("*** Begin Patch\n*** Update File: f\n@@ a\n+b\n@@\n+z\n*** End Patch");
         assert_eq!(
-            apply_chunks("a\nc\n", &chunks, "f").unwrap(),
+            apply_chunks("a\nc\n", &chunks, "f", None).unwrap(),
             "a\nb\nc\nz\n"
         );
     }
@@ -661,7 +722,8 @@ mod tests {
             apply_chunks(
                 "x\r\n  let s = \u{201C}a\u{2013}b\u{201D};\r\n",
                 &chunks,
-                "f"
+                "f",
+                None
             )
             .unwrap(),
             "x\r\nlet s = \"c\";\r\n"
@@ -669,13 +731,27 @@ mod tests {
     }
 
     #[test]
+    fn preview_keeps_a_deletion_at_the_matched_occurrence() {
+        let old = "x\nx\nx\nx\nx\nx\nx\nx\nx\n";
+        let chunks = update("*** Begin Patch\n*** Update File: f\n@@\n-x\n*** End Patch");
+        let mut ranges = Vec::new();
+        let new = apply_chunks(old, &chunks, "f", Some(&mut ranges)).unwrap();
+        let hunks = snapshot(old, &new, Some(&ranges));
+        assert_eq!(hunks[0].old, Some(1));
+        assert_eq!(hunks[0].lines, ["-x", " x", " x", " x"]);
+    }
+
+    #[test]
     fn eof_prefers_the_last_match_and_misses_are_explained() {
         let chunks = update(
             "*** Begin Patch\n*** Update File: f\n@@\n-x\n+y\n*** End of File\n*** End Patch",
         );
-        assert_eq!(apply_chunks("x\nx\n", &chunks, "f").unwrap(), "x\ny\n");
+        assert_eq!(
+            apply_chunks("x\nx\n", &chunks, "f", None).unwrap(),
+            "x\ny\n"
+        );
         let chunks = update("*** Begin Patch\n*** Update File: f\n@@\n-nope\n+y\n*** End Patch");
-        let e = apply_chunks("x\n", &chunks, "f").unwrap_err();
+        let e = apply_chunks("x\n", &chunks, "f", None).unwrap_err();
         assert!(
             e.contains("failed to find the expected lines in f:\nnope"),
             "{e}"
