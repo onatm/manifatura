@@ -5,6 +5,12 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
+## Unreleased
+
+### manifatura-agent
+
+- `Entry::history` returns the saved conversation on a session's latest branch from its entries, without opening a live session.
+
 ## 0.5.0
 
 ### manifatura
