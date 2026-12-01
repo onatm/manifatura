@@ -5,6 +5,22 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
+## Unreleased
+
+### manifatura-agent
+
+#### Breaking
+
+- `ToolResult` gains `display` and `Message` gains `tool_display`: add `display: None` and `tool_display: Default::default()` to struct literals, or build them with `ToolResult::ok`, `ToolResult::error` and `Message::new`.
+
+#### Changes
+
+- A tool can attach presentation data to its result in `ToolResult::display`. The turn emits it as `Event::ActionDisplay` before `Event::ActionResult` and saves it in the tool message's `tool_display`, keyed by call id, so a transcript can replay it. `ModelRequest::new` strips it, so the model never sees it.
+
+### manifatura-tools
+
+- `apply_patch_with_preview` is `apply_patch` that also returns each edited file's resolved hunks, with line numbers, as `PatchFile` and `PatchHunk` display data.
+
 ## 0.5.0
 
 ### manifatura
