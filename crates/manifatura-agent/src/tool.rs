@@ -22,6 +22,8 @@ use crate::types::{Grammar, TEXT_INPUT, ToolSpec};
 /// What a tool hands back to the model (flue's `{output, terminate}` envelope).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolResult {
+    /// Optional transcript presentation data, not included in model requests.
+    pub display: Option<Value>,
     /// What the model reads.
     pub output: String,
     /// Whether the call failed. The model sees the output either way.
@@ -34,6 +36,7 @@ impl ToolResult {
     /// A successful result.
     pub fn ok(output: impl Into<String>) -> Self {
         Self {
+            display: None,
             output: output.into(),
             is_error: false,
             terminate: false,
@@ -43,6 +46,7 @@ impl ToolResult {
     /// A failed result; `output` says why.
     pub fn error(output: impl Into<String>) -> Self {
         Self {
+            display: None,
             output: output.into(),
             is_error: true,
             terminate: false,

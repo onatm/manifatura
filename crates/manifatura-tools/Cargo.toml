@@ -29,6 +29,7 @@ regex = { version = "1.13.1", default-features = false, features = ["std", "unic
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+similar = "3.2.1"
 strip-ansi-escapes = "0.2.1"
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 

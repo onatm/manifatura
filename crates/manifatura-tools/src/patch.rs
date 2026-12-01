@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use manifatura_agent::{Env, Grammar, Tool, ToolCx, ToolError};
+use manifatura_agent::{Env, Grammar, Tool, ToolCx, ToolError, ToolResult};
+use serde::{Deserialize, Serialize};
+use similar::{ChangeTag, TextDiff};
 
 use crate::files::{display, not_found, stat_file};
 
@@ -57,6 +59,15 @@ type PathLocks = Mutex<BTreeMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>;
 
 /// `apply_patch`: edits files with a patch in Codex's format (see [`GRAMMAR`]).
 pub fn apply_patch() -> Tool {
+    patch_tool(false)
+}
+
+/// The patch tool with resolved, numbered hunks in transcript metadata.
+pub fn apply_patch_with_preview() -> Tool {
+    patch_tool(true)
+}
+
+fn patch_tool(preview: bool) -> Tool {
     let locks = Arc::new(PathLocks::default());
     Tool::new("apply_patch", DESCRIPTION)
         .guideline(
@@ -68,11 +79,67 @@ pub fn apply_patch() -> Tool {
         .grammar(Grammar::lark(GRAMMAR))
         .run_text(move |text: String, cx: ToolCx| {
             let locks = locks.clone();
-            async move { run(&text, &locks, cx.env().as_ref()).await }
+            async move { run(&text, &locks, cx.env().as_ref(), preview).await }
         })
 }
 
-async fn run(text: &str, path_locks: &PathLocks, env: &dyn Env) -> Result<String, ToolError> {
+/// One file card, captured from the actual before and after text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PatchFile {
+    /// Original path.
+    pub path: String,
+    /// Destination for a rename.
+    pub moved_to: Option<String>,
+    /// Whether only one side exists.
+    pub single_side: bool,
+    /// Groups separated by more than six lines of unchanged text.
+    pub hunks: Vec<PatchHunk>,
+}
+
+/// A unified hunk; old sessions may have context but no resolved line numbers.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PatchHunk {
+    /// First old line (one-based).
+    pub old: Option<usize>,
+    /// First new line (one-based).
+    pub new: Option<usize>,
+    /// Context, additions and removals with their unified diff prefixes.
+    pub lines: Vec<String>,
+}
+
+fn snapshot(old: &str, new: &str) -> Vec<PatchHunk> {
+    let diff = TextDiff::configure()
+        .timeout(std::time::Duration::from_millis(150))
+        .diff_lines(old, new);
+    diff.grouped_ops(3)
+        .into_iter()
+        .map(|group| {
+            let mut hunk = PatchHunk {
+                old: Some(group[0].old_range().start + 1),
+                new: Some(group[0].new_range().start + 1),
+                lines: Vec::new(),
+            };
+            for change in group.iter().flat_map(|op| diff.iter_changes(op)) {
+                let prefix = match change.tag() {
+                    ChangeTag::Equal => ' ',
+                    ChangeTag::Insert => '+',
+                    ChangeTag::Delete => '-',
+                };
+                let value = change.value();
+                hunk.lines
+                    .push(format!("{prefix}{}", value.trim_end_matches(['\r', '\n'])));
+            }
+            hunk
+        })
+        .collect()
+}
+
+async fn run(
+    text: &str,
+    path_locks: &PathLocks,
+    env: &dyn Env,
+    preview: bool,
+) -> Result<ToolResult, ToolError> {
     let hunks = parse(text).map_err(ToolError::msg)?;
 
     // Every path the patch touches, locked in a fixed order.
@@ -103,17 +170,41 @@ async fn run(text: &str, path_locks: &PathLocks, env: &dyn Env) -> Result<String
     // sees what an earlier one did.
     let mut files: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
     let mut report = Vec::new();
+    let mut cards = Vec::new();
     for h in &hunks {
         let path = crate::resolve(env, h.path());
         let shown = display(env, &path);
         match h {
             Hunk::Add { contents, .. } => {
-                stat_file(env, &path, &shown).await?; // refuses a directory
+                let existing = stat_file(env, &path, &shown).await?; // refuses a directory
+                if preview {
+                    let before = match files.get(&path) {
+                        Some(previous) => previous.clone(),
+                        None if existing.is_some() => {
+                            current(env, &files, &path, &shown).await.ok()
+                        }
+                        None => None,
+                    };
+                    cards.push(PatchFile {
+                        path: shown.clone(),
+                        moved_to: None,
+                        single_side: before.is_none(),
+                        hunks: snapshot(before.as_deref().unwrap_or(""), contents),
+                    });
+                }
                 files.insert(path, Some(contents.clone()));
                 report.push(format!("A {shown}"));
             }
             Hunk::Delete { .. } => {
-                current(env, &files, &path, &shown).await?;
+                let before = current(env, &files, &path, &shown).await?;
+                if preview {
+                    cards.push(PatchFile {
+                        path: shown.clone(),
+                        moved_to: None,
+                        single_side: true,
+                        hunks: snapshot(&before, ""),
+                    });
+                }
                 files.insert(path, None);
                 report.push(format!("D {shown}"));
             }
@@ -122,6 +213,14 @@ async fn run(text: &str, path_locks: &PathLocks, env: &dyn Env) -> Result<String
             } => {
                 let original = current(env, &files, &path, &shown).await?;
                 let updated = apply_chunks(&original, chunks, &shown).map_err(ToolError::msg)?;
+                if preview {
+                    cards.push(PatchFile {
+                        path: shown.clone(),
+                        moved_to: move_to.clone(),
+                        single_side: false,
+                        hunks: snapshot(&original, &updated),
+                    });
+                }
                 match move_to {
                     Some(to) => {
                         let to = crate::resolve(env, to);
@@ -150,10 +249,14 @@ async fn run(text: &str, path_locks: &PathLocks, env: &dyn Env) -> Result<String
         }
     }
     drop(guards);
-    Ok(format!(
+    let mut result = ToolResult::ok(format!(
         "Success. Updated the following files:\n{}",
         report.join("\n")
-    ))
+    ));
+    if preview {
+        result.display = Some(serde_json::json!({"patch_v1": cards}));
+    }
+    Ok(result)
 }
 
 /// A file's text as the patch has left it so far, or as it is on disk.

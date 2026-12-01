@@ -32,7 +32,9 @@ use manifatura_agent::{Env, Tool};
 pub use files::read;
 #[cfg(feature = "local")]
 pub use local::Local;
-pub use patch::{GRAMMAR as PATCH_GRAMMAR, apply_patch};
+pub use patch::{
+    GRAMMAR as PATCH_GRAMMAR, PatchFile, PatchHunk, apply_patch, apply_patch_with_preview,
+};
 pub use script::ScriptTool;
 pub use search::{glob, grep};
 

@@ -110,6 +110,16 @@ pub enum Event {
         /// What the tool logged.
         text: String,
     },
+    /// Optional transcript presentation for the following action result.
+    #[serde(rename = "action.display")]
+    ActionDisplay {
+        /// The current turn.
+        turn: String,
+        /// The call this display belongs to.
+        call_id: String,
+        /// The tool's presentation payload.
+        data: Value,
+    },
     /// A tool call finished, or was denied.
     #[serde(rename = "action.result")]
     ActionResult {
@@ -152,6 +162,7 @@ impl Event {
             | Event::MessageAppended { turn, .. }
             | Event::ActionStarted { turn, .. }
             | Event::ActionLog { turn, .. }
+            | Event::ActionDisplay { turn, .. }
             | Event::ActionResult { turn, .. }
             | Event::TurnCompleted { turn, .. } => turn,
         }

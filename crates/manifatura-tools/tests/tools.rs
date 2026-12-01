@@ -214,7 +214,7 @@ async fn remote_glob_counts_every_match() {
 #[tokio::test]
 async fn apply_patch_adds_updates_moves_and_deletes_or_changes_nothing() {
     let ws = Ws::new("patch");
-    let patch = apply_patch();
+    let patch = apply_patch_with_preview();
     assert!(patch.spec().format.is_text());
     ws.file("src/a.rs", "fn a() {\n    old();\n}\n");
     ws.file("gone.txt", "bye\n");
@@ -236,6 +236,14 @@ async fn apply_patch_adds_updates_moves_and_deletes_or_changes_nothing() {
         "Success. Updated the following files:\nA notes/new.md\nM src/b.rs\nD gone.txt"
     );
     assert_eq!(ws.text("notes/new.md"), "# New\n");
+    let display = r.display.unwrap();
+    assert_eq!(
+        display["patch_v1"][1]["hunks"][0],
+        json!({
+            "old": 1, "new": 1, "lines": [" fn a() {", "-    old();", "+    new();", " }"]
+        })
+    );
+    assert_eq!(display["patch_v1"][2]["hunks"][0]["lines"], json!(["-bye"]));
     assert_eq!(ws.text("src/b.rs"), "fn a() {\n    new();\n}\n");
     assert!(!ws.dir.join("src/a.rs").exists() && !ws.dir.join("gone.txt").exists());
 
@@ -255,6 +263,7 @@ async fn apply_patch_adds_updates_moves_and_deletes_or_changes_nothing() {
                 .contains("failed to find the expected lines in src/b.rs")
     );
     assert_eq!(ws.text("keep.txt"), "keep\n");
+    assert!(r.display.is_none());
 
     let r = ws
         .call(

@@ -389,7 +389,7 @@ type StateWrites = Vec<(String, Value)>;
 
 struct Batch {
     /// One result per call, in call order.
-    results: Vec<Content>,
+    results: Message,
     writes: StateWrites,
     terminate: bool,
 }
@@ -461,7 +461,7 @@ async fn run_tools(
     }
 
     let mut batch = Batch {
-        results: Vec::with_capacity(calls.len()),
+        results: Message::new(Role::Tool, Vec::with_capacity(calls.len())),
         writes: Vec::new(),
         terminate: false,
     };
@@ -469,7 +469,10 @@ async fn run_tools(
         let (r, w) = d.unwrap_or_else(|| (ToolResult::error("not run"), Vec::new()));
         batch.terminate |= r.terminate;
         batch.writes.extend(w);
-        batch.results.push(Content::ToolResult {
+        if let Some(display) = r.display {
+            batch.results.tool_display.insert(call.id.clone(), display);
+        }
+        batch.results.content.push(Content::ToolResult {
             call_id: call.id.clone(),
             output: r.output,
             is_error: r.is_error,
@@ -565,6 +568,18 @@ async fn finish(
         result,
     };
     let r = shared.hooks.run(e, cx).await.result;
+    if let Some(data) = &r.display {
+        shared
+            .emit(
+                cx,
+                Event::ActionDisplay {
+                    turn: turn.into(),
+                    call_id: call.id.clone(),
+                    data: data.clone(),
+                },
+            )
+            .await;
+    }
     shared
         .emit(
             cx,
@@ -586,10 +601,9 @@ async fn commit(
     live: &mut Live,
     cx: &HookCx,
     turn: &str,
-    results: Vec<Content>,
+    message: Message,
     writes: Vec<(String, Value)>,
 ) -> Result<(), StoreError> {
-    let message = Message::new(Role::Tool, results);
     let mut records = vec![Record::Message {
         message: message.clone(),
     }];

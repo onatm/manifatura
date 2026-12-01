@@ -97,6 +97,9 @@ fn is_false(b: &bool) -> bool {
 /// A message in the conversation: who it is from and its blocks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Message {
+    /// Tool presentation data by call id, retained for transcript replay only.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tool_display: std::collections::BTreeMap<String, Value>,
     /// Who it is from.
     pub role: Role,
     /// Its blocks, in order.
@@ -106,7 +109,11 @@ pub struct Message {
 impl Message {
     /// A message of any role and blocks.
     pub fn new(role: Role, content: Vec<Content>) -> Self {
-        Self { role, content }
+        Self {
+            role,
+            content,
+            tool_display: Default::default(),
+        }
     }
 
     /// A user message of one text block.
@@ -464,7 +471,10 @@ pub struct ModelRequest {
 impl ModelRequest {
     /// A request for `model` with this conversation: no system prompt, no tools, and output
     /// length and reasoning left to the provider.
-    pub fn new(model: impl Into<String>, messages: Vec<Message>) -> Self {
+    pub fn new(model: impl Into<String>, mut messages: Vec<Message>) -> Self {
+        for message in &mut messages {
+            message.tool_display.clear();
+        }
         Self {
             model: model.into(),
             system: String::new(),
