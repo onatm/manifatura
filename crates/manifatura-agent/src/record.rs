@@ -86,6 +86,11 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// The saved conversation on the latest branch, without opening a live session.
+    pub fn history(entries: &[Entry]) -> Vec<crate::Message> {
+        crate::context::Live::project(entries).messages
+    }
+
     /// A new entry after `parent_id`, with a fresh id and the current time.
     pub fn new(parent_id: Option<String>, record: Record) -> Self {
         Self {
