@@ -300,8 +300,9 @@ async fn body(
         } else {
             let cut_off = resp.stop == StopReason::Length;
             let batch = run_tools(shared, live, &cx, turn, &calls, &s.tools, cut_off).await;
-            commit(shared, live, &cx, turn, batch.results, batch.writes).await?;
-            batch.terminate
+            let terminate = batch.terminate;
+            commit(shared, live, &cx, turn, batch).await?;
+            terminate
         };
         if !finished {
             let steered = std::mem::take(&mut shared.queue.lock().unwrap().steer);
@@ -387,10 +388,18 @@ async fn stream(
 
 type StateWrites = Vec<(String, Value)>;
 
+/// What one call wrote through its [`ToolCx`]: state, then custom records.
+#[derive(Default)]
+struct CallWrites {
+    state: StateWrites,
+    custom: StateWrites,
+}
+
 struct Batch {
     /// One result per call, in call order.
     results: Vec<Content>,
     writes: StateWrites,
+    custom: StateWrites,
     terminate: bool,
 }
 
@@ -434,13 +443,13 @@ async fn run_tools(
         plans.push(plan);
     }
 
-    let mut done: Vec<Option<(ToolResult, StateWrites)>> = (0..calls.len()).map(|_| None).collect();
+    let mut done: Vec<Option<(ToolResult, CallWrites)>> = (0..calls.len()).map(|_| None).collect();
     let mut group = Vec::new();
     for (i, p) in plans.iter().enumerate() {
         match p {
             Plan::Done(call, r) => {
                 let r = finish(shared, cx, turn, call, r.clone()).await;
-                done[i] = Some((r, Vec::new()));
+                done[i] = Some((r, CallWrites::default()));
             }
             Plan::Run(call, tool) => {
                 let fut = run_one(shared, live, cx, turn, i, call, tool);
@@ -463,12 +472,14 @@ async fn run_tools(
     let mut batch = Batch {
         results: Vec::with_capacity(calls.len()),
         writes: Vec::new(),
+        custom: Vec::new(),
         terminate: false,
     };
     for (call, d) in calls.iter().zip(done) {
-        let (r, w) = d.unwrap_or_else(|| (ToolResult::error("not run"), Vec::new()));
+        let (r, w) = d.unwrap_or_else(|| (ToolResult::error("not run"), CallWrites::default()));
         batch.terminate |= r.terminate;
-        batch.writes.extend(w);
+        batch.writes.extend(w.state);
+        batch.custom.extend(w.custom);
         batch.results.push(Content::ToolResult {
             call_id: call.id.clone(),
             output: r.output,
@@ -509,14 +520,16 @@ async fn run_one(
     i: usize,
     call: &ToolCall,
     tool: &Tool,
-) -> (usize, ToolResult, StateWrites) {
+) -> (usize, ToolResult, CallWrites) {
     let writes: Writes = Arc::default();
+    let custom: Writes = Arc::default();
     let tcx = ToolCx {
         call_id: call.id.clone(),
         session: shared.id.clone(),
         abort: cx.abort.clone(),
         state: live.state.clone(),
         writes: writes.clone(),
+        custom: custom.clone(),
         env: shared.env().clone(),
         runtime: Runtime::from_inner(shared.rt.clone()),
         agent: shared.agent.clone(),
@@ -547,8 +560,14 @@ async fn run_one(
         .catch_unwind()
         .await
         .unwrap_or_else(|_| ToolResult::error("the tool panicked"));
+    // Reported as the call ends, so a UI has them with its result; saved with the batch.
+    let custom = std::mem::take(&mut *custom.lock().unwrap());
+    emit_custom(shared, cx, turn, custom.clone()).await;
     let r = finish(shared, cx, turn, call, r).await;
-    let w = std::mem::take(&mut *writes.lock().unwrap());
+    let w = CallWrites {
+        state: std::mem::take(&mut *writes.lock().unwrap()),
+        custom,
+    };
     (i, r, w)
 }
 
@@ -586,9 +605,14 @@ async fn commit(
     live: &mut Live,
     cx: &HookCx,
     turn: &str,
-    results: Vec<Content>,
-    writes: Vec<(String, Value)>,
+    batch: Batch,
 ) -> Result<(), StoreError> {
+    let Batch {
+        results,
+        writes,
+        custom,
+        ..
+    } = batch;
     let message = Message::new(Role::Tool, results);
     let mut records = vec![Record::Message {
         message: message.clone(),
@@ -597,6 +621,12 @@ async fn commit(
         writes
             .into_iter()
             .map(|(key, value)| Record::State { key, value }),
+    );
+    records.extend(
+        custom
+            .iter()
+            .cloned()
+            .map(|(kind, data)| Record::Custom { kind, data }),
     );
     append(shared, live, records).await?;
     shared
@@ -610,6 +640,22 @@ async fn commit(
         )
         .await;
     Ok(())
+}
+
+/// Emits [`Event::Custom`] for custom records.
+async fn emit_custom(shared: &Shared, cx: &HookCx, turn: &str, custom: StateWrites) {
+    for (kind, data) in custom {
+        shared
+            .emit(
+                cx,
+                Event::Custom {
+                    turn: turn.into(),
+                    kind,
+                    data,
+                },
+            )
+            .await;
+    }
 }
 
 async fn push_user(shared: &Shared, live: &mut Live, texts: Vec<String>) -> Result<(), StoreError> {
@@ -661,13 +707,18 @@ pub(crate) async fn flush(
             .collect();
         records.extend(
             ops.custom
-                .into_iter()
+                .iter()
+                .cloned()
                 .map(|(kind, data)| Record::Custom { kind, data }),
         );
         records.extend(ops.notes.into_iter().map(|t| Record::Message {
             message: Message::system_note(t),
         }));
         append(shared, live, records).await?;
+        if !ops.custom.is_empty() {
+            let cx = shared.cx(live, turn, None, abort);
+            emit_custom(shared, &cx, turn.unwrap_or_default(), ops.custom).await;
+        }
         if let Some(reason) = ops.fail
             && turn.is_some()
         {

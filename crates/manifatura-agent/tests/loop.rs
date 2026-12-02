@@ -6,7 +6,7 @@ use manifatura_agent::testing::{ScriptedProvider, reply};
 use manifatura_agent::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn runtime(p: &ScriptedProvider, store: Arc<dyn Store>) -> Runtime {
     Runtime::builder().provider(p.clone()).store(store).build()
@@ -981,6 +981,91 @@ async fn hook_cx_writes_state_notes_and_custom_records_at_safe_points() {
             .messages
             .iter()
             .any(|m| m.text().contains("audit"))
+    );
+}
+
+#[tokio::test]
+async fn tool_custom_records_come_with_the_result_and_follow_it_in_the_tree() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    let diff = Tool::new("diff", "Diffs.").run_json(
+        json!({"type":"object"}),
+        |_, cx: ToolCx| async move {
+            cx.custom("diff", json!({ "call_id": cx.call_id(), "hunks": 1 }));
+            Ok("changed")
+        },
+    );
+    let agent = Agent::new("x")
+        .tool(diff)
+        .on(|e: hook::ToolResult, cx| async move {
+            cx.custom("audit", json!({ "tool": e.call.name }));
+            e
+        })
+        .on(move |e: Event, _cx| {
+            let s2 = s2.clone();
+            async move {
+                let seen = match e {
+                    Event::Custom { turn, kind, data } => (turn.is_empty(), kind, data),
+                    e => {
+                        let v = serde_json::to_value(&e).unwrap();
+                        (false, v["type"].as_str().unwrap().into(), Value::Null)
+                    }
+                };
+                s2.lock().unwrap().push(seen);
+            }
+        });
+    let p = ScriptedProvider::new().call("diff", json!({})).text("ok");
+    let store = mem();
+    let rt = runtime(&p, store.clone());
+    let s = rt.session(&agent, SessionId::from("tc"));
+    s.prompt("go").await.unwrap().wait().await.unwrap();
+    let entries = store.load(&SessionId::from("tc")).await.unwrap();
+    assert_eq!(
+        kinds(&entries),
+        [
+            "header",
+            "user",
+            "assistant",
+            "tool",
+            "custom",
+            "custom",
+            "assistant"
+        ]
+    );
+    let call_id = p.requests()[1]
+        .messages
+        .iter()
+        .flat_map(|m| m.tool_calls())
+        .next()
+        .unwrap()
+        .id;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            (false, "turn.started".into(), Value::Null),
+            (false, "step.started".into(), Value::Null),
+            (false, "message.appended".into(), Value::Null),
+            (false, "action.started".into(), Value::Null),
+            // A tool's record comes with its result; a hook's once it is saved.
+            (
+                false,
+                "diff".into(),
+                json!({ "call_id": call_id, "hunks": 1 })
+            ),
+            (false, "action.result".into(), Value::Null),
+            (false, "message.appended".into(), Value::Null),
+            (false, "audit".into(), json!({ "tool": "diff" })),
+            (false, "step.started".into(), Value::Null),
+            (false, "text.delta".into(), Value::Null),
+            (false, "message.appended".into(), Value::Null),
+            (false, "turn.completed".into(), Value::Null),
+        ]
+    );
+    assert!(
+        !p.requests()[1]
+            .messages
+            .iter()
+            .any(|m| m.text().contains("hunks"))
     );
 }
 

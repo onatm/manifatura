@@ -124,6 +124,20 @@ pub enum Event {
         /// Whether the call failed or was denied.
         is_error: bool,
     },
+    /// Custom data a hook ([`HookCx::custom`](crate::HookCx::custom)) or a tool
+    /// ([`ToolCx::custom`](crate::ToolCx::custom)) recorded. It is in the session records too,
+    /// and never in the context. A hook's comes once it is saved; a tool's as its call ends,
+    /// before [`Event::ActionResult`], and is saved with the batch. `turn` is empty outside
+    /// turns.
+    #[serde(rename = "custom")]
+    Custom {
+        /// The turn's id, or empty.
+        turn: String,
+        /// What the data is, chosen by whoever wrote it.
+        kind: String,
+        /// The data.
+        data: Value,
+    },
     /// A turn ended: the last event of every turn.
     #[serde(rename = "turn.completed")]
     TurnCompleted {
@@ -140,7 +154,8 @@ pub enum Event {
 }
 
 impl Event {
-    /// The id of the turn the event belongs to; empty for a compaction outside turns.
+    /// The id of the turn the event belongs to; empty for a compaction or custom record outside
+    /// turns.
     pub fn turn(&self) -> &str {
         match self {
             Event::TurnStarted { turn }
@@ -153,6 +168,7 @@ impl Event {
             | Event::ActionStarted { turn, .. }
             | Event::ActionLog { turn, .. }
             | Event::ActionResult { turn, .. }
+            | Event::Custom { turn, .. }
             | Event::TurnCompleted { turn, .. } => turn,
         }
     }
