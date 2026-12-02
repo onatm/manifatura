@@ -11,6 +11,10 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 - `Entry::history` returns the saved conversation on a session's latest branch from its entries, without opening a live session.
 
+### manifatura-kit
+
+- `Titler::suggest` asks for a session title without saving it as the session's label; `Titler::label` still saves it.
+
 ## 0.5.0
 
 ### manifatura
