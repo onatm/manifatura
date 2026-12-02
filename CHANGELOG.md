@@ -12,6 +12,10 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `ToolCx::custom` records custom data from a tool, saved as `Record::Custom` after the batch's tool results. It never enters the context, so a tool can keep what the model does not need, such as a diff for a transcript.
 - `Event::Custom` reports each custom record a hook or tool writes, so a live UI sees it without reading the store. A tool's comes as its call ends, before `Event::ActionResult`.
 
+### manifatura-kit
+
+- `Titler::suggest` asks for a session title without saving it as the session's label; `Titler::label` still saves it.
+
 ## 0.5.0
 
 ### manifatura
