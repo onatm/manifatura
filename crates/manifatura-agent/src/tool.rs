@@ -481,6 +481,7 @@ pub struct ToolCx {
     pub(crate) abort: Abort,
     pub(crate) state: Arc<BTreeMap<String, Value>>,
     pub(crate) writes: Writes,
+    pub(crate) custom: Writes,
     pub(crate) log: Arc<dyn Fn(String) + Send + Sync>,
     pub(crate) env: Arc<dyn Env>,
     pub(crate) runtime: Runtime,
@@ -505,6 +506,7 @@ impl ToolCx {
             abort: Abort::new(),
             state: Arc::default(),
             writes: Arc::default(),
+            custom: Arc::default(),
             log: Arc::new(|_| {}),
             env: crate::env::no_env_arc(),
             runtime: Runtime::builder().build(),
@@ -583,6 +585,14 @@ impl ToolCx {
     /// Removes a state key. Recorded like [`set_state`](Self::set_state).
     pub fn clear_state(&self, key: impl Into<String>) {
         self.writes.lock().unwrap().push((key.into(), Value::Null));
+    }
+
+    /// Records custom data in the session tree, after the batch's tool results. It is emitted
+    /// as [`Event::Custom`](crate::Event::Custom) when the call ends, before its result. It never enters the context: for what a tool
+    /// knows about its call that the model does not need, such as a diff for a transcript.
+    pub fn custom(&self, kind: impl Into<String>, data: impl Serialize) {
+        let v = serde_json::to_value(data).unwrap_or(Value::Null);
+        self.custom.lock().unwrap().push((kind.into(), v));
     }
 
     /// Emits an `action.log` event for this call.
