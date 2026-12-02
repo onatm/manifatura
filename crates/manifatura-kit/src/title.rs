@@ -139,6 +139,16 @@ impl Titler {
     /// line, saved as the session's label. The title it saved and where it came from, or why it
     /// saved none.
     pub async fn label(&self, session: &Session, request: &str) -> Result<Title, String> {
+        let title = self.suggest(session, request).await?;
+        session
+            .set_label(title.text())
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(title)
+    }
+
+    /// Suggests a title using the session's context without writing to the session.
+    pub async fn suggest(&self, session: &Session, request: &str) -> Result<Title, String> {
         let runtime = session.runtime();
         let provider = runtime.provider();
         let model = self
@@ -153,18 +163,13 @@ impl Titler {
             }
             None => Err("no model to ask".into()),
         };
-        let title = match generated {
-            Ok(title) => Title::Generated(title),
+        match generated {
+            Ok(title) => Ok(Title::Generated(title)),
             Err(problem) => match first_line(request) {
-                Some(title) => Title::FirstLine { title, problem },
-                None => return Err(problem),
+                Some(title) => Ok(Title::FirstLine { title, problem }),
+                None => Err(problem),
             },
-        };
-        session
-            .set_label(title.text())
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(title)
+        }
     }
 }
 

@@ -5,6 +5,12 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
+## Unreleased
+
+### manifatura-kit
+
+- `Titler::suggest` asks for a session title without saving it as the session's label; `Titler::label` still saves it.
+
 ## 0.5.0
 
 ### manifatura
