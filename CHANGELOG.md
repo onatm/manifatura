@@ -83,6 +83,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 #### Breaking
 
+- `Policy::on_remember` takes a closure of the rule and the place chosen: `.on_remember(|rule, place| …)`.
 - `Policy::rules` takes the source the rules come from first: `Policy::rules("config.toml", &rules)`.
 - `Policy::decide` takes a `Context` in place of the session: `policy.decide(&call, Context::new(&session))`. `Policy::decide_with_alias` is gone; use `Context::new(&session).alias(name)`.
 - The functions given to `when`, `when_named` and `limit` take the call and a `Context` (`.when(|call, cx| …, decision)`) in place of the session.

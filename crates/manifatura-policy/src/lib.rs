@@ -450,6 +450,19 @@ impl Inner {
     }
 }
 
+impl Inner {
+    /// Whether `entry` applies to `call` in `cx`: its agent, its tool, and no limit on its
+    /// source that keeps it from granting this call.
+    fn applies(&self, entry: &Entry, call: &ToolCall, cx: Context<'_>) -> bool {
+        entry.applies_to(cx.agent)
+            && entry.matches_tool(&call.name, cx.alias)
+            && !(entry.effect.grants()
+                && self.limits.iter().any(|(source, when)| {
+                    entry.source.as_deref() == Some(source.as_str()) && when(call, cx.session)
+                }))
+    }
+}
+
 impl std::fmt::Debug for Policy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let inner = self.0.read().unwrap();
