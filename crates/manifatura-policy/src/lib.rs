@@ -356,6 +356,11 @@ pub struct Context<'a> {
     pub session: &'a SessionId,
     /// The agent's name, for rules that name one.
     pub agent: Option<&'a str>,
+    /// Another name rules may use for the tool.
+    pub alias: Option<&'a str>,
+    /// Whether the call is made with read-only access: a tool not known to only read asks,
+    /// offering to say it does.
+    pub read_only: bool,
 }
 
 impl<'a> Context<'a> {
@@ -364,12 +369,26 @@ impl<'a> Context<'a> {
         Self {
             session,
             agent: None,
+            alias: None,
+            read_only: false,
         }
     }
 
     /// By the agent named `agent`.
     pub fn agent(mut self, agent: &'a str) -> Self {
         self.agent = Some(agent);
+        self
+    }
+
+    /// Of a tool rules may also name `alias`.
+    pub fn alias(mut self, alias: &'a str) -> Self {
+        self.alias = Some(alias);
+        self
+    }
+
+    /// With read-only access, or not.
+    pub fn read_only(mut self, on: bool) -> Self {
+        self.read_only = on;
         self
     }
 }
@@ -875,9 +894,119 @@ impl Policy {
             }
             let (policy, approvals) = (policy.clone(), approvals.clone());
             async move {
-                match policy.settle(&approvals, action, &cx).await {
-                    Ok(()) => hook::ToolDecision::Run(e),
-                    Err(why) => hook::ToolDecision::Deny(why),
+                let tree = {
+                    let inner = policy.0.read().unwrap();
+                    match &inner.session_tree {
+                        Some(f) => f(&cx),
+                        None => cx.session_id().as_str().to_owned(),
+                    }
+                };
+                let mut context = Context::new(cx.session_id()).agent(cx.agent_name());
+                if let Some(alias) = &alias {
+                    context = context.alias(alias);
+                }
+                let v = policy.decide(&e.call, context);
+                match v.decision {
+                    Decision::Allow => return hook::Decision::Run(e),
+                    Decision::Deny => {
+                        return hook::Decision::Deny(match &v.rule {
+                            Some(r) => format!("the policy denies this call (rule {r})"),
+                            None => "the policy denies this call".into(),
+                        });
+                    }
+                    Decision::Ask => {}
+                }
+                // "Always" covers the same command line, or the whole tool.
+                let scope = if policy.command_line(&e.call).is_some() {
+                    call_scope(&e.call)
+                } else {
+                    e.call.name.clone()
+                };
+                let key = approval_key(&scope);
+                let always = policy.0.read().unwrap().always.clone();
+                let hold_always = |tree: String, key: String| {
+                    always.lock().unwrap().insert((tree, key.clone()));
+                    cx.set_state(key, true);
+                };
+                if cx.state::<bool>(&key) == Some(true)
+                    || always
+                        .lock()
+                        .unwrap()
+                        .contains(&(tree.clone(), key.clone()))
+                {
+                    return hook::Decision::Run(e);
+                }
+                let mut request = Request::new(cx.session_id().clone(), e.call.clone())
+                    .scope(scope)
+                    .agent(cx.agent_name());
+                if let Some(guard) = &v.guard {
+                    request = request.reason(guard.clone());
+                } else if let Some(j) = e.call.input["justification"].as_str() {
+                    request = request.reason(j);
+                } else if let Some(r) = &v.rule {
+                    request = request.reason(format!("rule {r} asks"));
+                }
+                // With places to choose from, offer only those whose rules could allow this
+                // call, and nothing to remember when none could.
+                let mut remember = v.remember;
+                let has_places = !policy.0.read().unwrap().places.is_empty();
+                let places = policy.offered_places(&e.call, context);
+                if has_places && places.is_empty() {
+                    remember.clear();
+                }
+                if !remember.is_empty() {
+                    let texts: Vec<String> = remember.iter().map(Rule::to_string).collect();
+                    request = request.remember(texts.join(", ")).places(places.clone());
+                }
+                let answer = approvals.ask(request, cx.abort()).await;
+                record(&cx, &e.call, &answer);
+                match answer {
+                    Answer::Deny(reason) => hook::Decision::Deny(denial(reason.as_deref())),
+                    Answer::AllowAndRemember | Answer::AllowAndRememberIn(_)
+                        if !remember.is_empty() =>
+                    {
+                        let place = match &answer {
+                            Answer::AllowAndRememberIn(place) => Some(place.clone()),
+                            _ => places.first().cloned(),
+                        };
+                        // A place the question did not offer keeps nothing: the answer holds
+                        // for the session, as "always" does.
+                        if has_places && !place.as_ref().is_some_and(|p| places.contains(p)) {
+                            hold_always(tree, key);
+                            return hook::Decision::Run(e);
+                        }
+                        // The rule joins as its place's source, so that source's limits hold
+                        // for it now too.
+                        let (save, source) = {
+                            let inner = policy.0.read().unwrap();
+                            let source = place.as_ref().and_then(|p| {
+                                inner
+                                    .places
+                                    .iter()
+                                    .find(|(name, _)| name == p)
+                                    .map(|(_, s)| s.clone())
+                            });
+                            (inner.on_remember.clone(), source)
+                        };
+                        for r in remember {
+                            let mut entry = Entry::new(r.clone(), Decision::Allow);
+                            if let Some(source) = &source {
+                                entry = entry.source(source.clone());
+                            }
+                            policy.add_entry(entry);
+                            if let Some(save) = &save {
+                                save(&r, v.remember_as, place.as_deref());
+                            }
+                        }
+                        hook::Decision::Run(e)
+                    }
+                    Answer::AllowAlways
+                    | Answer::AllowAndRemember
+                    | Answer::AllowAndRememberIn(_) => {
+                        hold_always(tree, key);
+                        hook::Decision::Run(e)
+                    }
+                    _ => hook::Decision::Run(e),
                 }
             }
         })
