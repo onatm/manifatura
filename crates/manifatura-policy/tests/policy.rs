@@ -1064,3 +1064,126 @@ fn a_tool_rule_that_denies_refuses_the_whole_tool_but_a_command_prefix_does_not(
     assert!(p.denies_tool(&slack, cx("mcp__slack__read").agent("researcher")));
     assert!(!p.denies_tool(&slack, cx("mcp__slack__read").agent("rho")));
 }
+
+/// A tool that answers `ok`, from the MCP server `server` when one is given.
+fn remote(name: &str, server: Option<(&str, &str)>) -> Tool {
+    let tool = Tool::new(name, "Does something.")
+        .run_json(json!({"type": "object"}), |_, _| async { Ok("ok") });
+    match server {
+        Some((server, tool_name)) => tool.with_remote_origin(server, tool_name),
+        None => tool,
+    }
+}
+
+/// The tools offered in each request a session of `agent` sends for `prompts` turns.
+async fn offered(agent: Agent, prompts: usize, between: impl Fn(usize)) -> Vec<Vec<String>> {
+    let mut p = ScriptedProvider::new();
+    for _ in 0..prompts {
+        p = p.text("done");
+    }
+    let rt = Runtime::builder().provider(p.clone()).model("m").build();
+    let session = rt.session(&agent, SessionId::from("s"));
+    for i in 0..prompts {
+        between(i);
+        session.prompt("go").await.unwrap().wait().await.unwrap();
+    }
+    p.requests()
+        .iter()
+        .map(|r| r.tools.iter().map(|t| t.name.clone()).collect())
+        .collect()
+}
+
+fn mcp_alias(t: &Tool) -> Option<String> {
+    t.remote_origin().map(|(s, n)| format!("mcp__{s}__{n}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tools_denied_as_a_whole_are_never_offered_to_the_agent_they_are_denied() {
+    let rules: Rules = serde_json::from_value(json!({
+        "deny": ["mcp__exa__crawl", "exec_command(rm)"],
+        "agents": { "researcher": { "deny": ["mcp__exa__search", "look"] } }
+    }))
+    .unwrap();
+    let policy = Policy::new().rules("config.toml", &rules).unwrap();
+    let agent = |name: &str| {
+        Agent::new("t")
+            .name(name)
+            .tools([
+                remote("exec_command", None),
+                remote("look", None),
+                remote("exa__search", Some(("exa", "search"))),
+                remote("exa__crawl", Some(("exa", "crawl"))),
+            ])
+            .hooks(policy.hide_denied(mcp_alias))
+    };
+    assert_eq!(
+        offered(agent("rho"), 1, |_| {}).await[0],
+        ["exec_command", "look", "exa__search"],
+        "a command prefix hides nothing"
+    );
+    assert_eq!(
+        offered(agent("researcher"), 1, |_| {}).await[0],
+        ["exec_command"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hiding_follows_rules_added_and_removed_mid_session() {
+    let policy = Policy::new();
+    let agent = Agent::new("t")
+        .tools([remote("look", None), remote("grep", None)])
+        .hooks(policy.hide_denied(|_| None));
+    let p = policy.clone();
+    let seen = offered(agent, 3, move |turn| match turn {
+        1 => p.add_entry(Entry::new(Rule::tool("look"), Decision::Deny).source("later")),
+        2 => p.remove_source("later"),
+        _ => {}
+    })
+    .await;
+    assert_eq!(
+        seen,
+        [vec!["look", "grep"], vec!["grep"], vec!["look", "grep"]]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hidden_deferred_tool_is_left_out_of_the_catalog_and_cannot_be_run() {
+    let rules: Rules = serde_json::from_value(json!({ "deny": ["mcp__exa__crawl"] })).unwrap();
+    let policy = Policy::new().rules("config.toml", &rules).unwrap();
+    let p = ScriptedProvider::new()
+        .call("run_tool", json!({"name": "exa__crawl", "input": {}}))
+        .text("done");
+    let agent = Agent::new("t")
+        .tools([
+            remote("exa__search", Some(("exa", "search"))).with_deferred(true),
+            remote("exa__crawl", Some(("exa", "crawl"))).with_deferred(true),
+        ])
+        .hooks(policy.hide_denied(mcp_alias))
+        .hooks(manifatura_kit::catalog());
+    let rt = Runtime::builder().provider(p.clone()).model("m").build();
+    let session = rt.session(&agent, SessionId::from("s"));
+    session.prompt("go").await.unwrap().wait().await.unwrap();
+    let first = &p.requests()[0];
+    let search = first.tools.iter().find(|t| t.name == "find_tools").unwrap();
+    assert!(
+        search.description.contains("exa (1 tool)"),
+        "{}",
+        search.description
+    );
+    let out = results_of(&p.requests()[1]);
+    assert!(out.1, "running a hidden tool fails: {}", out.0);
+}
+
+/// The output of the first tool result in `req`, and whether it is an error.
+fn results_of(req: &manifatura_agent::ModelRequest) -> (String, bool) {
+    req.messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .find_map(|c| match c {
+            Content::ToolResult {
+                output, is_error, ..
+            } => Some((output.clone(), *is_error)),
+            _ => None,
+        })
+        .unwrap()
+}
