@@ -269,7 +269,7 @@ fn answer_with(
 async fn remembered_rules_allow_later_calls_and_reach_the_app() {
     let saved = Arc::new(Mutex::new(Vec::new()));
     let s = saved.clone();
-    let policy = Policy::new().on_grant(move |r, _| s.lock().unwrap().push(r.to_string()));
+    let policy = Policy::new().on_remember(move |r, _, _| s.lock().unwrap().push(r.to_string()));
     let approvals = Approvals::new();
     let asked = answer_with(
         &approvals,
@@ -920,225 +920,170 @@ async fn a_guard_asks_whatever_the_rules_allow_and_offers_nothing_to_remember() 
     assert!(saved.lock().unwrap().is_empty(), "nothing is remembered");
 }
 
-fn fetch(url: &str) -> Action {
-    call("web_fetch", json!({ "url": url }))
-}
-
-fn hosts() -> Policy {
-    Policy::new().resources("web_fetch", manifatura_policy::Resources::host("url"))
-}
-
 #[test]
-fn host_rules_match_a_host_or_its_subdomains() {
-    let p = hosts()
-        .rule(Rule::resource("web_fetch", "docs.rs"), Effect::Allow)
-        .rule(Rule::resource("web_fetch", "*.github.com"), Effect::Allow)
-        .rule(Rule::resource("web_fetch", "evil.example"), Effect::Deny);
-    assert_eq!(decide(&p, &fetch("https://docs.rs/serde")), Effect::Allow);
-    assert_eq!(decide(&p, &fetch("https://DOCS.rs./x")), Effect::Allow);
-    assert_eq!(
-        decide(&p, &fetch("https://api.github.com/repos")),
-        Effect::Allow
-    );
-    assert_eq!(
-        decide(&p, &fetch("https://github.com/")),
-        Effect::Ask,
-        "`*.github.com` is its subdomains only"
-    );
-    assert_eq!(decide(&p, &fetch("https://notgithub.com/")), Effect::Ask);
-    assert_eq!(
-        decide(&p, &fetch("https://user@docs.rs.evil.example:8443/")),
-        Effect::Ask,
-        "the host is read, not the text"
-    );
-    assert_eq!(decide(&p, &fetch("http://evil.example/")), Effect::Deny);
-    assert_eq!(
-        decide(&p, &fetch("not a url")),
-        Effect::Ask,
-        "an unreadable action is never allowed by its resources"
-    );
-}
-
-#[test]
-fn asking_about_a_host_offers_the_host_as_a_grant() {
-    let p = hosts();
-    let v = p.decide(
-        &fetch("https://docs.rs/serde"),
-        Context::new(&SessionId::from("s")),
-    );
-    assert_eq!(v.effect, Effect::Ask);
-    assert_eq!(v.grants, [Rule::resource("web_fetch", "docs.rs")]);
-    let v = p.decide(&fetch("nope"), Context::new(&SessionId::from("s")));
-    assert!(
-        v.grants.is_empty(),
-        "nothing to grant when nothing was read"
-    );
-}
-
-#[test]
-fn glob_rules_match_paths_within_and_across_segments() {
+fn with_read_only_access_a_tool_not_known_to_read_asks_to_be_marked_read_only() {
+    let rules: Rules = serde_json::from_value(json!({
+        "allow": ["mcp__exa__*"],
+        "deny": ["mcp__exa__delete"],
+        "read_only": ["mcp__exa__search"]
+    }))
+    .unwrap();
     let p = Policy::new()
-        .resources("edit", manifatura_policy::Resources::glob("path"))
-        .rule(Rule::resource("edit", "src/**/*.rs"), Effect::Allow)
-        .rule(Rule::resource("edit", "*.lock"), Effect::Deny);
-    let edit = |path: &str| call("edit", json!({ "path": path }));
-    assert_eq!(decide(&p, &edit("src/lib.rs")), Effect::Allow);
-    assert_eq!(decide(&p, &edit("src/a/b.rs")), Effect::Allow);
-    assert_eq!(decide(&p, &edit("tests/a.rs")), Effect::Ask);
-    assert_eq!(decide(&p, &edit("Cargo.lock")), Effect::Deny);
-    assert_eq!(
-        decide(&p, &edit("sub/Cargo.lock")),
-        Effect::Ask,
-        "`*` stays in one segment"
-    );
-    let v = p.decide(&edit("tests/a.rs"), Context::new(&SessionId::from("s")));
-    assert_eq!(v.grants, [Rule::resource("edit", "tests/a.rs")]);
-}
-
-#[test]
-fn an_apps_own_resources_read_several_and_each_must_be_allowed() {
-    // A tool that copies between hosts acts on both.
-    let both = manifatura_policy::Resources::new(
-        |a| {
-            Some(vec![
-                a.input["from"].as_str()?.to_owned(),
-                a.input["to"].as_str()?.to_owned(),
-            ])
-        },
-        |pattern, host| pattern == host,
-    );
-    let p = Policy::new()
-        .resources("copy", both)
-        .rule(Rule::resource("copy", "a.example"), Effect::Allow)
-        .rule(Rule::resource("copy", "b.example"), Effect::Allow)
-        .rule(Rule::resource("copy", "x.example"), Effect::Ask);
-    let copy = |from: &str, to: &str| call("copy", json!({ "from": from, "to": to }));
-    assert_eq!(decide(&p, &copy("a.example", "b.example")), Effect::Allow);
-    assert_eq!(decide(&p, &copy("a.example", "c.example")), Effect::Ask);
-    assert_eq!(decide(&p, &copy("a.example", "x.example")), Effect::Ask);
-    assert_eq!(
-        decide(&p, &call("copy", json!({ "from": "a.example" }))),
-        Effect::Ask,
-        "unreadable"
-    );
-    let v = p.decide(
-        &copy("a.example", "c.example"),
-        Context::new(&SessionId::from("s")),
-    );
-    assert!(v.grants.is_empty(), "no grant without `Resources::grant`");
-}
-
-#[test]
-fn a_grant_the_asking_code_proposes_is_offered_when_it_covers_the_action() {
-    let p = hosts();
+        .rules("config.toml", &rules)
+        .unwrap()
+        .tool_default("exec_command", Decision::Allow);
     let s = SessionId::from("s");
-    let proposed = fetch("https://api.github.com/x").grant(["*.github.com"]);
-    assert_eq!(
-        p.decide(&proposed, Context::new(&s)).grants,
-        [Rule::resource("web_fetch", "*.github.com")]
-    );
-    // One that would not allow it next time is not offered: the policy's own is.
-    let off = fetch("https://docs.rs/x").grant(["*.github.com"]);
-    assert_eq!(
-        p.decide(&off, Context::new(&s)).grants,
-        [Rule::resource("web_fetch", "docs.rs")]
-    );
-}
-
-#[test]
-fn rules_about_resources_never_match_an_action_without_resources() {
-    let p = Policy::new().rule(Rule::resource("connect", "docs.rs"), Effect::Allow);
-    let connect = Action::new("connect", json!({ "url": "https://docs.rs" }));
-    assert_eq!(decide(&p, &connect), Effect::Ask);
-    assert_eq!(p.resource_actions(), ["exec_command"]);
-    let p = p.resources("connect", manifatura_policy::Resources::host("url"));
-    assert_eq!(decide(&p, &connect), Effect::Allow);
-    assert_eq!(p.resource_actions(), ["exec_command", "connect"]);
-}
-
-#[derive(Clone, Debug)]
-struct Connect {
-    url: String,
-}
-
-/// A tool that asks the session's hooks before connecting to `url`.
-fn connector() -> Tool {
-    Tool::new("connect", "Connects.").run_json(
-        json!({"type":"object","properties":{"url":{"type":"string"}}}),
-        |input, cx| async move {
-            let url = input["url"].as_str().unwrap_or_default().to_owned();
-            match cx.authorize(Connect { url: url.clone() }).await {
-                manifatura_core::hook::Authorization::Allow => Ok(format!("connected to {url}")),
-                manifatura_core::hook::Authorization::Deny(why) => {
-                    Err(manifatura_core::ToolError::msg(why))
-                }
-            }
-        },
-    )
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_tool_is_authorized_by_rules_on_what_it_does_and_a_grant_holds_after() {
-    let approvals = Approvals::new();
-    let saved = Arc::new(Mutex::new(Vec::new()));
-    let s = saved.clone();
-    let policy = Policy::new()
-        .resources("connect", manifatura_policy::Resources::host("url"))
-        .rule(Rule::resource("connect", "*.internal"), Effect::Deny)
-        .default_for("connect", Effect::Ask)
-        .on_grant(move |r, _| s.lock().unwrap().push(r.to_string()));
-    let to_action = |c: &Connect| {
-        Action::new("connect", json!({ "url": c.url })).summary(format!("connect to {}", c.url))
+    let ro = |name: &str, alias: &str| {
+        p.decide(
+            &call(name, json!({})),
+            Context::new(&s).alias(alias).read_only(true),
+        )
     };
-    let agent = Agent::new("t")
-        .tool(connector())
-        .hooks(policy.authorize(&approvals, to_action));
-    let p = ScriptedProvider::new()
-        .call("connect", json!({"url": "https://db.internal/"}))
-        .call("connect", json!({"url": "https://docs.rs/a"}))
-        .call("connect", json!({"url": "https://docs.rs/b"}))
-        .text("ok");
-    let rt = Runtime::builder().provider(Arc::new(p)).build();
-    let session = rt.session(&agent, SessionId::new());
-    let asked = answer_with(&approvals, vec![Answer::AllowAndRemember]);
-    session.prompt("go").await.unwrap().wait().await.unwrap();
-    let asked = asked.lock().unwrap().clone();
-    // Only docs.rs asked, offering the host; the grant then allowed the second call to it.
-    assert_eq!(asked.len(), 1, "{asked:?}");
+    let crawl = ro("exa__crawl", "mcp__exa__crawl");
     assert_eq!(
-        asked[0].action.summary.as_deref(),
-        Some("connect to https://docs.rs/a")
+        crawl.decision,
+        Decision::Ask,
+        "allowed, but not known to only read"
     );
-    assert_eq!(asked[0].grants, ["connect(docs.rs)"]);
-    assert_eq!(*saved.lock().unwrap(), ["connect(docs.rs)"]);
-    let results = results_in(&session).await;
+    assert_eq!(crawl.remember, [Rule::tool("mcp__exa__crawl")]);
+    assert_eq!(crawl.remember_as, Effect::ReadOnly);
     assert_eq!(
-        results,
-        [
-            (
-                "the policy denies connect to https://db.internal/ (rule `connect(*.internal)`)"
-                    .to_owned(),
-                true
-            ),
-            ("connected to https://docs.rs/a".to_owned(), false),
-            ("connected to https://docs.rs/b".to_owned(), false),
-        ]
+        ro("exa__search", "mcp__exa__search").decision,
+        Decision::Allow,
+        "known to read: the rules decide"
+    );
+    assert_eq!(
+        ro("exa__delete", "mcp__exa__delete").decision,
+        Decision::Deny
+    );
+    assert_eq!(
+        p.decide(&cmd("cargo build"), Context::new(&s).read_only(true))
+            .decision,
+        Decision::Allow,
+        "commands are left to the sandbox"
+    );
+    let full = p.decide(
+        &call("exa__crawl", json!({})),
+        Context::new(&s).alias("mcp__exa__crawl"),
+    );
+    assert_eq!(
+        full.decision,
+        Decision::Allow,
+        "without read-only access, as before"
     );
 }
 
-/// The tool results in `session`'s history, in order.
-async fn results_in(session: &manifatura_core::Session) -> Vec<(String, bool)> {
+/// Runs `calls` of one remote-looking tool, `exa__crawl`, in a session of `agent`.
+async fn run_tool_in(
+    policy: &Policy,
+    approvals: &Approvals,
+    session: &str,
+    agent: &str,
+    calls: usize,
+) -> Vec<bool> {
+    let tool = Tool::new("exa__crawl", "Crawls.")
+        .run_json(json!({"type": "object"}), |_, _| async { Ok("crawled") });
+    let mut p = ScriptedProvider::new();
+    for _ in 0..calls {
+        p = p.call("exa__crawl", json!({}));
+    }
+    let p = p.text("done");
+    let rt = Runtime::builder().provider(p).model("m").build();
+    let a = Agent::new("t")
+        .name(agent)
+        .tool(&tool)
+        .hooks(policy.hooks_with(approvals, |t| Some(format!("mcp__{}", t.name()))));
+    let session = rt.session(&a, SessionId::from(session));
+    session.prompt("go").await.unwrap().wait().await.unwrap();
     session
-        .history()
+        .entries()
         .await
         .unwrap()
-        .iter()
-        .flat_map(|m| m.content.clone())
-        .filter_map(|c| match c {
-            Content::ToolResult {
-                output, is_error, ..
-            } => Some((output, is_error)),
+        .into_iter()
+        .filter_map(|e| match e.record {
+            manifatura_agent::Record::Message { message } if message.role == Role::Tool => {
+                message.content.into_iter().find_map(|c| match c {
+                    Content::ToolResult { is_error, .. } => Some(!is_error),
+                    _ => None,
+                })
+            }
             _ => None,
         })
         .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_session_can_mark_a_tool_read_only_and_the_app_hears_it() {
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let s = saved.clone();
+    let policy = Policy::new()
+        .read_only_sessions(|cx| cx.agent_name() == "researcher")
+        .tool_default("exa__crawl", Decision::Allow)
+        .on_remember(move |r, effect, _| s.lock().unwrap().push(format!("{effect} {r}")));
+    let approvals = Approvals::new();
+    let asked = answer_with(&approvals, vec![Answer::AllowAndRemember]);
+    let ran = run_tool_in(&policy, &approvals, "child", "researcher", 2).await;
+    assert_eq!(ran, [true, true], "asked once, then known to read");
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].remember_as.as_deref(), Some("read_only"));
+    assert_eq!(asked[0].agent.as_deref(), Some("researcher"));
+    assert_eq!(*saved.lock().unwrap(), ["read_only mcp__exa__crawl"]);
+    assert!(policy.is_read_only(
+        &call("exa__crawl", json!({})),
+        Context::new(&SessionId::from("x")).alias("mcp__exa__crawl")
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_always_answer_holds_across_the_session_tree() {
+    let policy = Policy::new().session_tree(|cx| {
+        cx.session_id()
+            .as_str()
+            .split('.')
+            .next()
+            .unwrap()
+            .to_owned()
+    });
+    let approvals = Approvals::new();
+    let asked = answer_with(&approvals, vec![Answer::AllowAlways]);
+    assert_eq!(
+        run_tool_in(&policy, &approvals, "top.researcher-1", "researcher", 1).await,
+        [true]
+    );
+    assert_eq!(
+        run_tool_in(&policy, &approvals, "top.researcher-2", "researcher", 1).await,
+        [true],
+        "a sibling is not asked again"
+    );
+    assert_eq!(
+        run_tool_in(&policy, &approvals, "top", "rho", 1).await,
+        [true]
+    );
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    assert_eq!(
+        run_tool_in(&policy, &approvals, "other", "rho", 1).await,
+        [false],
+        "another tree is asked, and denied here"
+    );
+}
+
+#[test]
+fn a_tool_rule_that_denies_refuses_the_whole_tool_but_a_command_prefix_does_not() {
+    let rules: Rules = serde_json::from_value(json!({
+        "deny": ["mcp__exa__*", "exec_command(rm)"],
+        "agents": { "researcher": { "deny": ["mcp__slack__*"] } }
+    }))
+    .unwrap();
+    let p = Policy::new().rules("config.toml", &rules).unwrap();
+    let s = SessionId::from("s");
+    let cx = |alias| Context::new(&s).alias(alias);
+    assert!(p.denies_tool(&call("exa__search", json!({})), cx("mcp__exa__search")));
+    assert!(
+        !p.denies_tool(&cmd("ls"), Context::new(&s)),
+        "only some commands"
+    );
+    let slack = call("slack__read", json!({}));
+    assert!(p.denies_tool(&slack, cx("mcp__slack__read").agent("researcher")));
+    assert!(!p.denies_tool(&slack, cx("mcp__slack__read").agent("rho")));
 }
