@@ -11,7 +11,7 @@ pub struct Parsed {
     pub commands: Vec<Command>,
     /// Part of the line cannot be known before it runs: a command substitution (`$(…)`,
     /// backticks), a process substitution, a function definition, a command name that is a
-    /// variable, or a parse error. Such a line is never allowed by rules or as read-only.
+    /// variable, or a parse error. Such a line is never allowed by rules.
     pub opaque: bool,
 }
 
@@ -239,106 +239,6 @@ fn unwrap(mut w: Vec<String>) -> Vec<String> {
     w
 }
 
-/// Programs that change nothing whatever their arguments (except as [`read_only`] checks).
-const READ_ONLY: &[&str] = &[
-    "ls", "cat", "head", "tail", "wc", "pwd", "echo", "printf", "which", "whoami", "id", "file",
-    "stat", "du", "df", "tree", "true", "false", "basename", "dirname", "realpath", "readlink",
-    "date", "uname", "hostname", "sort", "uniq", "cut", "tr", "diff", "cmp", "nl", "column", "rg",
-    "grep", "egrep", "fgrep", "jq", "test", "[", "find", "sed", "type", "export", "local", "unset",
-    "cd",
-];
-
-/// Git subcommands that only read.
-const GIT_READ_ONLY: &[&str] = &[
-    "status",
-    "log",
-    "diff",
-    "show",
-    "rev-parse",
-    "ls-files",
-    "ls-tree",
-    "blame",
-    "grep",
-    "describe",
-    "shortlog",
-    "cat-file",
-    "merge-base",
-    "rev-list",
-    "branch",
-    "tag",
-    "remote",
-    "config",
-    "stash",
-];
-
-/// Whether `cmd` only reads: a program from a fixed list, without the arguments that make it
-/// write or run something else, or `<program> --version`.
-pub fn read_only(cmd: &Command) -> bool {
-    if cmd.writes {
-        return false;
-    }
-    let w = &cmd.words;
-    let Some(head) = w.first().map(String::as_str) else {
-        return true;
-    };
-    let args = &w[1..];
-    let has = |opts: &[&str]| {
-        args.iter().any(|a| {
-            opts.iter()
-                .any(|o| a == o || a.starts_with(&format!("{o}=")))
-        })
-    };
-    if args.len() == 1 && matches!(args[0].as_str(), "--version" | "-V") {
-        return true;
-    }
-    if head == "git" {
-        let Some(sub) = args.first().map(String::as_str) else {
-            return true;
-        };
-        let rest = &args[1..];
-        let only_flags = |ok: &[&str]| rest.iter().all(|a| ok.contains(&a.as_str()));
-        return GIT_READ_ONLY.contains(&sub)
-            && !has(&["--output", "--ext-diff", "-o"])
-            && match sub {
-                "branch" => {
-                    only_flags(&["--list", "-a", "-r", "-v", "-vv", "--show-current", "--all"])
-                }
-                "tag" => rest.is_empty() || only_flags(&["-l", "--list"]),
-                "remote" => rest.is_empty() || only_flags(&["-v"]),
-                "config" => rest
-                    .first()
-                    .is_some_and(|a| a == "--get" || a == "--list" || a == "-l"),
-                "stash" => rest.first().is_some_and(|a| a == "list" || a == "show"),
-                _ => true,
-            };
-    }
-    if !READ_ONLY.contains(&head) {
-        return false;
-    }
-    match head {
-        "find" => !has(&[
-            "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf",
-            "-fls",
-        ]),
-        "sort" => !has(&["-o", "--output"]),
-        "tree" => !has(&["-o"]),
-        "rg" => !has(&["--pre", "--pre-glob"]),
-        "sed" => {
-            // Only printing: `sed -n '<lines>p'`.
-            !has(&["-i", "--in-place", "-e", "-f"])
-                && args.iter().any(|a| a == "-n")
-                && args.iter().any(|a| {
-                    let s = a.trim_end_matches('p');
-                    a.ends_with('p')
-                        && !s.is_empty()
-                        && s.split(',')
-                            .all(|n| n.chars().all(|c| c.is_ascii_digit() || c == '$'))
-                })
-        }
-        _ => true,
-    }
-}
-
 /// Programs whose prefix is never offered for "always": allowing them allows anything.
 const NEVER_SUGGEST: &[&str] = &[
     "rm",
@@ -499,36 +399,6 @@ mod tests {
         let p = parse("cat a > out.txt; ls 2>/dev/null; make 2>&1 | tee log");
         let writes: Vec<bool> = p.commands.iter().map(|c| c.writes).collect();
         assert_eq!(writes, [true, false, false, false]);
-    }
-
-    #[test]
-    fn knows_read_only_commands() {
-        let ro = |line: &str| parse(line).commands.iter().all(read_only);
-        for line in [
-            "ls -la",
-            "rg -n foo src",
-            "git status && git diff --stat",
-            "git log --oneline -5",
-            "sed -n '10,20p' a.rs",
-            "find . -name '*.rs'",
-            "cargo --version",
-            "git branch -a",
-        ] {
-            assert!(ro(line), "{line}");
-        }
-        for line in [
-            "rm a",
-            "git commit -m x",
-            "git branch -D x",
-            "sed -i s/a/b/ f",
-            "find . -delete",
-            "cat a > b",
-            "sort -o x y",
-            "rg --pre sh x",
-            "npm install",
-        ] {
-            assert!(!ro(line), "{line}");
-        }
     }
 
     #[test]
