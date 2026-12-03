@@ -1210,3 +1210,67 @@ fn results_of(req: &manifatura_agent::ModelRequest) -> (String, bool) {
         })
         .unwrap()
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_place_whose_rules_could_not_allow_the_call_is_not_offered() {
+    let escalated =
+        |c: &ToolCall, _: &SessionId| c.input["sandbox_permissions"] == "require_escalated";
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let s = saved.clone();
+    let policy = Policy::new()
+        .rules(".rho/config.local.toml", &Rules::default())
+        .unwrap()
+        .limit(".rho/config.local.toml", escalated)
+        .remember_places(["in this workspace", "everywhere"])
+        .place_source("in this workspace", ".rho/config.local.toml")
+        .place_source("everywhere", "config.toml")
+        .on_remember(move |r, _, place| {
+            s.lock()
+                .unwrap()
+                .push(format!("{r} @ {}", place.unwrap_or("-")))
+        });
+    let approvals = Approvals::new();
+    let asked = answer_with(
+        &approvals,
+        vec![Answer::AllowAndRemember, Answer::AllowAndRemember],
+    );
+    let tool = Tool::new("exec_command", "Runs a command.")
+        .run_json(json!({"type": "object"}), |i, _| async move {
+            Ok(format!("ran {}", i["cmd"]))
+        });
+    let p = ScriptedProvider::new()
+        .call(
+            "exec_command",
+            json!({"cmd": "az account show", "sandbox_permissions": "require_escalated"}),
+        )
+        .call("exec_command", json!({"cmd": "npm run build"}))
+        .text("done");
+    let rt = Runtime::builder().provider(p).model("m").build();
+    let agent = Agent::new("t").tool(&tool).hooks(policy.hooks(&approvals));
+    let session = rt.session(&agent, SessionId::from("s"));
+    session.prompt("go").await.unwrap().wait().await.unwrap();
+    let asked = asked.lock().unwrap();
+    assert_eq!(
+        asked[0].places,
+        ["everywhere"],
+        "the workspace file cannot let a command out"
+    );
+    assert_eq!(asked[1].places, ["in this workspace", "everywhere"]);
+    assert_eq!(
+        *saved.lock().unwrap(),
+        [
+            "exec_command(az) @ everywhere",
+            "exec_command(npm run build) @ in this workspace",
+        ],
+        "plain remember keeps it in the first place offered"
+    );
+    let sources: Vec<Option<String>> = policy.list().into_iter().map(|e| e.source).collect();
+    assert_eq!(
+        sources,
+        [
+            Some("config.toml".to_string()),
+            Some(".rho/config.local.toml".to_string())
+        ],
+        "a remembered rule joins as its place's source, limits and all"
+    );
+}
