@@ -42,6 +42,22 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `Policy::denies_tool` says whether a `deny` rule refuses every call of a tool, and `Policy::hide_denied()` is a `Step` hook leaving such tools out of every model call, deferred ones included, worked out again at each step.
 - `Policy::when_named` names a default, and `Policy::defaults` lists the named defaults and the overall default, for showing what decides calls no rule does. `Decision` displays as `allow`, `ask` or `deny`.
 
+### manifatura-subagents
+
+#### Breaking
+
+- `Subagent::tools`, `Subagent::allowed_tools` and the refusal of other tools at call time are gone; `Subagent::with` takes only the model and effort. Frontmatter with an unknown key is an error.
+- `Subagent::from_definition` makes an agent of its own by default: the body is its instructions, not a brief. Add `fork: true` to a definition to keep running the calling session's agent with the body as its brief.
+- `Access`, `Definition::access` (`access: read_only`), and `Subagents::with_read_only` are gone: what a child may do is the tools and environment its agent has and the host's rules. A definition with `access` is an error, as any unknown key.
+
+#### Changes
+
+- `Subagent::shaped(name, description, shape)` builds the child's agent from the calling session's agent when each task starts, with its hooks and current tools; `Subagent::shape` replaces a subagent's agent the same way, for a host that builds a definition's prompt itself.
+- A definition's `tools` lists the only tools the child has, as patterns (`mcp__<server>__*` for an MCP server's tools, matched by `kit::tool_matches`); the others are left out of its agent, never offered. `keep_tools` applies such patterns.
+- A definition's `fork` runs the calling session's own agent with the body as its brief, and `agents_md` (default `true`) tells a host whether to include its project instructions; `tools` and `agents_md` are errors with `fork`. `rules` is passed through for the host, such as `manifatura-policy`'s agent rules.
+- `root(cx)` names the top-level session a hook's session descends from, so hooks can treat a session tree alike.
+- The `task` tool's guideline tells the calling agent to keep what a report found that decides its answer, such as a table of what was affected, counts, first-occurrence times and identifiers, instead of reducing it to a phrase.
+
 ## 0.5.1
 
 ### manifatura-agent

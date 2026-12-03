@@ -16,28 +16,38 @@ let reviewer = Subagent::new(
     Agent::new(REVIEWER).tools(manifatura::tools::by_name(&["read", "grep", "glob"])?),
 );
 
-// The calling session's own agent, with a brief before the task.
+// Built from the calling session's agent when the task starts: its hooks and current tools,
+// with instructions of its own and only the tools it needs.
+let researcher = Subagent::shaped("researcher", "Gathers evidence for one question.", |parent| {
+    let parent = manifatura::subagents::keep_tools(parent, Some(&["read".into(), "mcp__docs__*".into()]));
+    Ok(parent.with_instructions(RESEARCHER))
+});
+
+// A fork: the calling session's own agent, with a brief before the task.
 let worker = Subagent::like_parent("worker", "Carries out one well-defined part of a change.")
     .brief("You are doing one part of a larger change for another agent. Do only your part, then say what you changed.")
     .max_steps(40);
 
-tools.push(Subagents::new([reviewer, worker]).tool());
+tools.push(Subagents::new([reviewer, researcher, worker]).tool());
 ```
 
-`Subagent::like_parent` runs the session's own agent: the same instructions, tools, model settings and hooks. Its requests then start with the same system prompt and tool declarations as the parent's, so a provider that caches processed prompts serves the child from the parent's cache, and the child's approvals, compaction and other hooks work as they do for the parent. The brief tells it what its role is; it goes before the task in the child's first message.
+`Subagent::shaped` builds the child's agent from the calling session's agent when each task starts, so it has the hooks the parent has (approvals and all) and the tools it has then, including tools added since the subagent was defined; the closure gives it instructions of its own and leaves out tools. A pattern names a tool by the name the model calls it or, for a tool from an MCP server, as `mcp__<server>__<tool>`, with `*` matching any run of characters (`kit::tool_matches`; `keep_tools` keeps the tools some pattern names). A tool left out is never offered to the child, not refused when called.
 
-A subagent can also be written as Markdown, the same way as a [skill](skills.md): frontmatter with a `name`, a `description` and optionally `tools`, `access`, `model`, `effort` and `max_steps`, then the brief. Set `access: read_only` to require the host's read-only environment and tool restrictions. The host supplies them with `Subagents::with_read_only`; without it the child cannot start. Nested subagents inherit the restriction.
+`Subagent::like_parent` runs the session's own agent, a fork: the same instructions, tools, model settings and hooks. Its requests then start with the same system prompt and tool declarations as the parent's, so a provider that caches processed prompts serves the child from the parent's cache, and the child's approvals, compaction and other hooks work as they do for the parent. The brief tells it what its role is; it goes before the task in the child's first message.
+
+A subagent can also be written as Markdown, the same way as a [skill](skills.md): frontmatter with a `name`, a `description` and optionally `tools`, `fork`, `agents_md`, `model`, `effort`, `max_steps` and `rules`, then the body; any other key is an error. `Subagent::from_definition` makes it an agent built from the calling session's, with the body as its instructions and, given `tools`, only the tools those patterns name. With `fork: true` it runs the calling session's own agent instead, and the body becomes the brief; `tools` and `agents_md` are errors with `fork`, since a fork has its parent's prompt and tools. `agents_md` (default `true`) is for a host that builds the instructions itself with `Subagent::shape`, saying whether to include its project instructions.
 
 ```markdown
 ---
 name: explore
 description: Answers one question about the code by searching and reading it.
-tools: read, grep, glob
+rules:
+  deny: ["mcp__github__*"]
 ---
 You are exploring the code for another agent. Report what you found with path:line.
 ```
 
-`tools` is a list or one line of names separated by commas. `model` and `effort` choose what the child runs on; without them, a child like its parent runs on the model and effort its parent session uses at the time, including a change made with `Session::set_model` or `set_reasoning`. `Subagent::with` applies such settings kept elsewhere, such as an app's config.
+`rules` is passed through as written (`Definition::rules`) for the host to apply to that subagent, such as with `manifatura-policy`'s agent rules, which apply in sessions whose agent has the subagent's name. `model` and `effort` choose what the child runs on; without them, a child like its parent runs on the model and effort its parent session uses at the time, including a change made with `Session::set_model` or `set_reasoning`. `Subagent::with` applies such settings kept elsewhere, such as an app's config.
 
 ```rust
 let def = manifatura::subagents::Definition::parse(include_str!("agents/explore.md"))?;
@@ -76,18 +86,11 @@ let report = subagents.run(&session, "explore", question, &abort, |line| show(li
 
 ## Nesting
 
-A child of `like_parent` has the `task` tool too. `Subagents::max_depth(n)` says how deep subagents nest: at depth `n` a task call is refused with "do this task yourself". The default, 1, lets only top-level sessions start subagents. The child's depth is in its state under `subagents.depth`, and its subagent's name under `subagents.agent` (`AGENT_KEY`).
+A child of `like_parent` has the `task` tool too. `Subagents::max_depth(n)` says how deep subagents nest: at depth `n` a task call is refused with "do this task yourself". The default, 1, lets only top-level sessions start subagents. The child's depth is in its state under `subagents.depth`, its subagent's name under `subagents.agent` (`AGENT_KEY`), and `subagents::root(cx)` names the top-level session it descends from, for hooks that treat a whole tree of sessions alike.
 
-## Limiting a child's tools
+## Limiting what a child may do
 
-`Subagent::tools(names)` lists the only tools the child may call, by the names the model calls them:
-
-```rust
-let explore = Subagent::like_parent("explore", "Answers one question about the code.")
-    .tools(["read", "grep", "glob"]);
-```
-
-A call to any other tool is refused, and the model is told which it may use. The refusal comes first among the child's hooks, so an approval hook never asks about a call that will be refused. The child is still offered all of its agent's tools: a child like its parent keeps the parent's prompt, and with it the prompt cache. To keep the other tools out of the prompt as well, give an agent of its own (`Subagent::new`) only these. A `*` in a name matches any run of characters, so `mcp__github__*` allows one server's tools. A deferred tool run through `run_tool` counts as the tool it runs, and `find_tools` is allowed whenever a name starts with `mcp__`.
+What a child may call is decided by its hooks, as for any session. With `manifatura-policy`, rules under `[agents.<name>]` apply only in that subagent's sessions, so a `deny` there refuses a tool to the child alone, and the policy's `session_tree(subagents::root)` lets children share "always" answers with their parent and siblings. The child is still offered its agent's tools; to keep some out of its prompt, give it only the tools it needs (`tools` patterns, `Subagent::shaped`, or an agent of its own with `Subagent::new`), and to keep what it runs contained, an environment of its own, such as a read-only sandbox.
 
 ## Step limits
 

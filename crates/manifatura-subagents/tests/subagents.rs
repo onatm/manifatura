@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use manifatura_agent::testing::ScriptedProvider;
 use manifatura_agent::*;
 use manifatura_subagents::{
-    AGENT_KEY, CUSTOM_KIND, DEPTH_KEY, Definition, Subagent, Subagents, TASK_TOOL, parent,
+    AGENT_KEY, CUSTOM_KIND, DEPTH_KEY, Definition, Subagent, Subagents, TASK_TOOL, keep_tools,
+    parent,
 };
 use serde_json::{Value, json};
 
@@ -116,44 +117,41 @@ async fn a_child_like_its_parent_sends_the_same_prompt_and_reports_back() {
     );
 }
 
-#[tokio::test]
-async fn read_only_is_required_for_explicit_and_inherited_children() {
-    let definition = "---\nname: reviewer\ndescription: Review\naccess: read_only\n---\n";
-    assert!(Definition::parse(&definition.replace("read_only", "readonly")).is_err());
-    assert!(Definition::parse(&definition.replace("read_only", "")).is_err());
-    let reviewer = Subagent::from_definition(Definition::parse(definition).unwrap());
-    let provider = ScriptedProvider::new()
-        .call("task", json!({"agent":"reviewer","prompt":"Review"}))
-        .call("task", json!({"agent":"worker","prompt":"Check"}))
-        .call("grant", json!({}))
-        .text("Checked.")
-        .text("Reviewed.")
-        .text("Done.");
-    // An explicit worker agent would normally expose the mutating tool afresh.
-    let worker = Subagent::new("worker", "Check", Agent::new("worker").tool(grant()));
-    let subs = Subagents::new([reviewer.clone(), worker])
-        .max_depth(2)
-        .with_read_only(|agent| Ok(agent.without_tool("grant")));
-    let rt = Runtime::builder().provider(provider.clone()).build();
-    let agent = Agent::new("parent").tools([grant(), subs.tool()]);
-    let parent = rt.session(&agent, SessionId::new());
-    parent.prompt("Go").await.unwrap().wait().await.unwrap();
-    let requests = provider.requests();
-    assert!(requests[0].tools.iter().any(|t| t.name == "grant"));
-    assert!(
-        requests[1..=2]
-            .iter()
-            .all(|r| r.tools.iter().all(|t| t.name != "grant"))
-    );
-    assert_ne!(
-        parent.state::<bool>("approval.grep").await.unwrap(),
-        Some(true)
-    );
+#[test]
+fn access_is_not_a_definition_key() {
+    let error =
+        Definition::parse("---\nname: reviewer\ndescription: Review\naccess: read_only\n---\n")
+            .unwrap_err();
+    assert!(error.contains("access"), "{error}");
+}
 
-    let result = Subagents::new([reviewer])
-        .run(&parent, "reviewer", "Check", &Abort::new(), |_| {})
-        .await;
-    assert!(result.is_error && result.output.contains("not supported"));
+#[tokio::test]
+async fn every_session_of_a_tree_names_the_same_root() {
+    let roots = Arc::new(Mutex::new(Vec::new()));
+    let seen = roots.clone();
+    let nested = Subagent::shaped("nested", "Nests.", move |parent| {
+        let seen = seen.clone();
+        Ok(parent.on(move |_: hook::TurnStart, cx| {
+            seen.lock().unwrap().push(manifatura_subagents::root(&cx));
+            async {}
+        }))
+    });
+    let provider = ScriptedProvider::new()
+        .call(TASK_TOOL, json!({"agent": "nested", "prompt": "Go down"}))
+        .call(TASK_TOOL, json!({"agent": "nested", "prompt": "Further"}))
+        .text("Bottom.")
+        .text("Middle.")
+        .text("Top.");
+    let agent = Agent::new("x").tools([Subagents::new([nested]).max_depth(2).tool()]);
+    let rt = Runtime::builder().provider(provider).build();
+    let session = rt.session(&agent, SessionId::from("top"));
+    session.prompt("Go").await.unwrap().wait().await.unwrap();
+    // The grandchild is shaped from the child's agent, which already records: it records twice.
+    let roots = roots.lock().unwrap();
+    assert!(
+        roots.len() >= 2 && roots.iter().all(|r| r == "top"),
+        "{roots:?}"
+    );
 }
 
 #[tokio::test]
@@ -479,60 +477,6 @@ async fn a_child_counts_its_steps_and_writes_its_report_on_the_last() {
 }
 
 #[tokio::test]
-async fn a_child_may_call_only_its_tools_and_is_not_asked_about_others() {
-    let provider = ScriptedProvider::new()
-        .call(TASK_TOOL, json!({"agent": "explore", "prompt": "Look"}))
-        .calls(&[("grant", json!({})), ("look", json!({}))])
-        .text("Looked.")
-        .text("Done.");
-    let look = Tool::new("look", "Looks.").run_json(
-        json!({"type": "object"}),
-        |_input: Value, _cx: ToolCx| async move { Ok::<_, ToolError>("seen".to_string()) },
-    );
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let sub = explore().tools(["look"]);
-    let agent = Agent::new("x")
-        .tools([grant(), look, Subagents::new([sub]).tool()])
-        .on({
-            let asked = asked.clone();
-            move |e: hook::ToolCall, _cx| {
-                asked.lock().unwrap().push(e.call.name.clone());
-                async move { hook::Decision::Run(e) }
-            }
-        });
-    let rt = Runtime::builder().provider(provider.clone()).build();
-    let session = rt.session(&agent, SessionId::from("top"));
-    session.prompt("Go").await.unwrap().wait().await.unwrap();
-
-    let child_turn = &provider.requests()[2];
-    let out = results(&child_turn.messages);
-    assert!(
-        out.contains("explore may use only look") && out.contains("seen"),
-        "{out}"
-    );
-    // The parent's own call and the child's allowed one reached the other hooks; the refused one did not.
-    assert_eq!(*asked.lock().unwrap(), ["task", "look"]);
-    // The parent is not limited, and grant is still declared to the child.
-    assert!(child_turn.tools.iter().any(|t| t.name == "grant"));
-}
-
-#[test]
-fn tools_are_read_as_a_list_or_as_text() {
-    let def = Definition::parse("---\nname: a\ndescription: x\ntools:\n  - read\n  - grep\n---\n")
-        .unwrap();
-    assert_eq!(def.tools.unwrap(), ["read", "grep"]);
-    let def =
-        Definition::parse("---\nname: a\ndescription: x\ntools: read,grep glob\n---\n").unwrap();
-    assert_eq!(def.tools.unwrap(), ["read", "grep", "glob"]);
-    assert_eq!(
-        Definition::parse("---\nname: a\ndescription: x\n---\n")
-            .unwrap()
-            .tools,
-        None
-    );
-}
-
-#[tokio::test]
 async fn a_child_runs_on_its_parents_model_or_its_own_and_stops_at_the_default_limit() {
     let mut provider =
         ScriptedProvider::new().call(TASK_TOOL, json!({"agent": "explore", "prompt": "Look"}));
@@ -581,56 +525,6 @@ async fn a_child_runs_on_its_parents_model_or_its_own_and_stops_at_the_default_l
     );
 }
 
-#[tokio::test]
-async fn tool_patterns_allow_mcp_tools_and_deferred_ones_run_through_run_tool() {
-    for (pattern, other_server, local_tool) in [
-        ("mcp__exa__*", false, false),
-        ("mcp__*__*", true, false),
-        ("*", true, true),
-    ] {
-        let provider = ScriptedProvider::new()
-            .call(TASK_TOOL, json!({"agent": "explore", "prompt": "Look"}))
-            .calls(&[
-                ("exa__search", json!({})),
-                ("run_tool", json!({"name": "exa__fetch", "input": {}})),
-                ("run_tool", json!({"name": "mcp__gh__issue", "input": {}})),
-                ("find_tools", json!({"query": "exa"})),
-                ("grant", json!({})),
-            ])
-            .text("Looked.")
-            .text("Done.");
-        let echo = |name: &str| {
-            Tool::new(name, "Echoes.").run_json(
-                json!({"type": "object"}),
-                |_i: Value, _cx: ToolCx| async move { Ok::<_, ToolError>("ok".to_string()) },
-            )
-        };
-        let sub = explore().tools(["read", pattern]);
-        let agent = Agent::new("x").tools([
-            grant(),
-            echo("exa__search").with_remote_origin("exa", "search"),
-            echo("exa__fetch").with_remote_origin("exa", "fetch"),
-            echo("run_tool"),
-            echo("find_tools"),
-            Subagents::new([sub]).tool(),
-        ]);
-        let rt = Runtime::builder().provider(provider.clone()).build();
-        let session = rt.session(&agent, SessionId::from("top"));
-        session.prompt("Go").await.unwrap().wait().await.unwrap();
-        let out = results(&provider.requests()[2].messages);
-        let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines[0], "ok", "an MCP tool the pattern names: {out}");
-        assert_eq!(lines[1], "ok", "the same, deferred");
-        assert_eq!(lines[2] == "ok", other_server, "{pattern}: {out}");
-        assert_eq!(lines[3], "ok", "find_tools comes with MCP patterns");
-        assert_eq!(
-            !lines[4].contains("may use only"),
-            local_tool,
-            "{pattern}: {out}"
-        );
-    }
-}
-
 #[test]
 fn a_definition_may_name_a_model_and_an_effort() {
     let def = Definition::parse("---\nname: a\ndescription: x\nmodel: small\neffort: low\n---\n")
@@ -640,4 +534,191 @@ fn a_definition_may_name_a_model_and_an_effort() {
         (Some("small"), Some(Effort::Low))
     );
     assert!(Definition::parse("---\nname: a\ndescription: x\neffort: lots\n---\n").is_err());
+}
+
+#[test]
+fn a_definition_passes_its_rules_through_and_refuses_other_keys() {
+    let def = Definition::parse(
+        "---\nname: a\ndescription: x\nrules:\n  deny: [\"mcp__github__*\"]\n  ask: [\"exec_command(git push)\"]\n---\n",
+    )
+    .unwrap();
+    assert_eq!(
+        def.rules.unwrap(),
+        json!({"deny": ["mcp__github__*"], "ask": ["exec_command(git push)"]})
+    );
+    assert_eq!(
+        Definition::parse("---\nname: a\ndescription: x\n---\n")
+            .unwrap()
+            .rules,
+        None
+    );
+    let old = Definition::parse("---\nname: a\ndescription: x\ntools: read, grep\n---\n");
+    assert!(
+        old.unwrap_err().contains("tools"),
+        "a key it does not know is an error"
+    );
+}
+
+/// A tool that answers `ok`.
+fn echo(name: &str) -> Tool {
+    Tool::new(name, "Echoes.").run_json(
+        json!({"type": "object"}),
+        |_i: Value, _cx: ToolCx| async move { Ok::<_, ToolError>("ok".to_string()) },
+    )
+}
+
+/// Runs one task for `sub` from a parent with `grant`, `look`, an MCP tool `exa__search` and the
+/// task tool; the requests the model got.
+async fn run_one(sub: Subagent) -> Vec<ModelRequest> {
+    let provider = ScriptedProvider::new()
+        .call(TASK_TOOL, json!({"agent": sub.name(), "prompt": "Look"}))
+        .text("Looked.")
+        .text("Done.");
+    let agent = Agent::new("You lead.").tools([
+        grant(),
+        echo("look"),
+        echo("exa__search").with_remote_origin("exa", "search"),
+        Subagents::new([sub]).tool(),
+    ]);
+    let rt = Runtime::builder().provider(provider.clone()).build();
+    rt.session(&agent, SessionId::from("top"))
+        .prompt("Go")
+        .await
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    provider.requests()
+}
+
+fn names(req: &ModelRequest) -> Vec<&str> {
+    req.tools.iter().map(|t| t.name.as_str()).collect()
+}
+
+#[tokio::test]
+async fn a_defined_subagent_runs_its_body_as_its_prompt_with_only_its_tools() {
+    let def = Definition::parse(
+        "---\nname: researcher\ndescription: Researches.\ntools: [look, \"mcp__exa__*\"]\n---\nYou research for another agent.\n",
+    )
+    .unwrap();
+    assert!(!def.fork && def.agents_md);
+    let requests = run_one(Subagent::from_definition(def)).await;
+    let child = &requests[1];
+    assert_eq!(child.system, "You research for another agent.\n");
+    assert_eq!(
+        names(child),
+        ["look", "exa__search"],
+        "the others are never offered"
+    );
+    assert_eq!(child.messages.len(), 1);
+    assert_eq!(
+        child.messages[0].text(),
+        "Look",
+        "no brief: the body is the prompt"
+    );
+
+    let all = Definition::parse("---\nname: all\ndescription: x\n---\nBody.\n").unwrap();
+    let requests = run_one(Subagent::from_definition(all)).await;
+    assert_eq!(requests[1].system, "Body.\n");
+    assert_eq!(
+        names(&requests[1]),
+        names(&requests[0]),
+        "without `tools`, all of them"
+    );
+}
+
+#[tokio::test]
+async fn a_fork_runs_its_parents_prompt_and_tools_with_the_body_as_its_brief() {
+    let def =
+        Definition::parse("---\nname: helper\ndescription: Helps.\nfork: true\n---\nYou help.\n")
+            .unwrap();
+    assert!(def.fork);
+    let requests = run_one(Subagent::from_definition(def)).await;
+    assert_eq!(requests[1].system, requests[0].system);
+    assert_eq!(requests[1].tools, requests[0].tools);
+    assert_eq!(requests[1].messages[0].text(), "You help.\n\nLook");
+}
+
+#[tokio::test]
+async fn a_shaped_subagent_is_built_from_the_parents_agent_when_the_task_starts() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s = seen.clone();
+    let sub = Subagent::shaped("built", "Built.", move |parent| {
+        let tools: Vec<String> = parent
+            .tool_list()
+            .iter()
+            .map(|t| t.name().to_owned())
+            .collect();
+        s.lock().unwrap().push(tools);
+        Ok(parent
+            .with_instructions("Built for the task.")
+            .without_tool("grant"))
+    });
+    let requests = run_one(sub).await;
+    assert_eq!(
+        seen.lock().unwrap()[0],
+        ["grant", "look", "exa__search", "task"]
+    );
+    assert_eq!(requests[1].system, "Built for the task.");
+    assert!(!names(&requests[1]).contains(&"grant"));
+
+    let failing = Subagent::shaped("broken", "Broken.", |_| Err("no prompt".into()));
+    let requests = run_one(failing).await;
+    let out = results(&requests[1].messages);
+    assert!(
+        out.contains("cannot start subagent `broken`: no prompt"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_definition_reads_tools_fork_and_agents_md_and_refuses_what_a_fork_cannot_use() {
+    let def = Definition::parse(
+        "---\nname: a\ndescription: x\ntools: [read, \"mcp__gh__*\"]\nagents_md: false\n---\n",
+    )
+    .unwrap();
+    assert_eq!(def.tools.unwrap(), ["read", "mcp__gh__*"]);
+    assert!(!def.agents_md);
+    for extra in ["tools: [read]", "agents_md: false"] {
+        let text = format!("---\nname: a\ndescription: x\nfork: true\n{extra}\n---\n");
+        assert!(
+            Definition::parse(&text).unwrap_err().contains("fork"),
+            "{extra}"
+        );
+    }
+}
+
+#[test]
+fn patterns_name_tools_by_their_name_or_as_mcp_tools() {
+    let search = echo("exa__search").with_remote_origin("exa", "search");
+    let look = echo("look");
+    for (pattern, on_search, on_look) in [
+        ("look", false, true),
+        ("exa__search", true, false),
+        ("mcp__exa__search", true, false),
+        ("mcp__exa__*", true, false),
+        ("mcp__*", true, false),
+        ("*", true, true),
+        ("lo*k", false, true),
+        ("mcp__gh__*", false, false),
+    ] {
+        assert_eq!(
+            manifatura_kit::tool_matches(pattern, &search),
+            on_search,
+            "{pattern}"
+        );
+        assert_eq!(
+            manifatura_kit::tool_matches(pattern, &look),
+            on_look,
+            "{pattern}"
+        );
+    }
+    let agent = Agent::new("x").tools([look, search, echo("other")]);
+    let kept = keep_tools(
+        agent.clone(),
+        Some(&["mcp__exa__*".to_string(), "look".into()]),
+    );
+    let kept: Vec<&str> = kept.tool_list().iter().map(|t| t.name()).collect();
+    assert_eq!(kept, ["look", "exa__search"]);
+    assert_eq!(keep_tools(agent, None).tool_list().len(), 3);
 }

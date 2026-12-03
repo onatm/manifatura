@@ -8,11 +8,13 @@
 //! whatever it reads and searches stays out of the parent's context: only its final reply comes
 //! back, as the tool's result. Aborting the parent's turn aborts the child.
 //!
-//! A [`Subagent`] is either an agent of its own ([`Subagent::new`]) or the calling session's own
-//! agent ([`Subagent::like_parent`]): the same instructions, tools and hooks, with a
-//! [`brief`](Subagent::brief) before the task saying what its role is. A child like its parent
-//! sends the same system prompt and tool declarations, so a provider that caches processed
-//! prompts reuses the parent's for it.
+//! A [`Subagent`] is an agent of its own ([`Subagent::new`]), one built from the calling
+//! session's agent when the task starts ([`Subagent::shaped`]: its hooks and current tools,
+//! with instructions of its own and fewer tools), or a fork, the calling session's own agent
+//! ([`Subagent::like_parent`]): the same instructions, tools and hooks, with a
+//! [`brief`](Subagent::brief) before the task saying what its role is. A fork sends the same
+//! system prompt and tool declarations, so a provider that caches processed prompts reuses
+//! the parent's for it; a child with a prompt or tools of its own does not.
 //!
 //! ```no_run
 //! # fn demo(mut tools: Vec<manifatura_agent::Tool>) {
@@ -49,7 +51,6 @@ use manifatura_agent::{
     SessionId, SessionStatus, Tool, ToolChoice, ToolCx, ToolHandler, ToolResult, ToolSpec, hook,
     new_id,
 };
-use manifatura_kit::{CALL_TOOL, SEARCH_TOOL};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -67,14 +68,15 @@ pub const DEPTH_KEY: &str = "subagents.depth";
 /// which subagent they run in (e.g. to allow it only some tools).
 pub const AGENT_KEY: &str = "subagents.agent";
 
-const READ_ONLY_KEY: &str = "subagents.read_only";
+/// The session state key holding the top-level session a child descends from ([`root`]).
+const ROOT_KEY: &str = "subagents.root";
 
-/// An optional ceiling on a subagent's tools; descendants inherit it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Access {
-    /// Require the host's read-only execution environment and tool restrictions.
-    ReadOnly,
+/// The top-level session the hook's session descends from: itself for a session no subagent
+/// started. For sharing what applies to a whole tree of sessions, such as "always" answers
+/// (`manifatura_policy::Policy::session_tree`).
+pub fn root(cx: &manifatura_agent::HookCx) -> String {
+    cx.state::<String>(ROOT_KEY)
+        .unwrap_or_else(|| cx.session_id().as_str().to_owned())
 }
 
 /// The most model calls a subagent makes when it sets no limit of its own: enough for a
@@ -84,16 +86,38 @@ pub const DEFAULT_MAX_STEPS: usize = 50;
 /// The default limit for a subagent's report, in bytes.
 pub const DEFAULT_MAX_RESULT_BYTES: usize = 16 * 1024;
 
+/// Builds a child's agent from its parent's, as the parent session runs it when the task starts.
+type Shape = Arc<dyn Fn(Agent) -> Result<Agent, String> + Send + Sync>;
+
+/// Where a child's agent comes from.
+#[derive(Clone)]
+enum Source {
+    /// The calling session's own agent.
+    Parent,
+    /// An agent of its own.
+    Own(Agent),
+    /// Built from the calling session's agent when the task starts.
+    Shaped(Shape),
+}
+
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Source::Parent => f.write_str("Parent"),
+            Source::Own(agent) => f.debug_tuple("Own").field(agent).finish(),
+            Source::Shaped(_) => f.write_str("Shaped"),
+        }
+    }
+}
+
 /// An agent offered through the [`TASK_TOOL`] tool.
 #[derive(Clone, Debug)]
 pub struct Subagent {
-    access: Option<Access>,
     name: String,
     description: String,
-    agent: Option<Agent>,
+    agent: Source,
     brief: Option<String>,
     max_steps: Option<usize>,
-    tools: Option<Vec<String>>,
     model: Option<String>,
     effort: Option<Effort>,
 }
@@ -103,9 +127,34 @@ impl Subagent {
     /// `name`.
     pub fn new(name: impl Into<String>, description: impl Into<String>, agent: Agent) -> Self {
         Self {
-            agent: Some(agent),
+            agent: Source::Own(agent),
             ..Self::like_parent(name, description)
         }
+    }
+
+    /// A subagent whose agent `shape` builds from the calling session's agent when the task
+    /// starts: that agent's tools as they are then (servers connected since included), its
+    /// hooks, and the session's model and effort. `shape` gives it instructions of its own,
+    /// fewer tools, and so on; an error stops the task with that message.
+    pub fn shaped(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        shape: impl Fn(Agent) -> Result<Agent, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            agent: Source::Shaped(Arc::new(shape)),
+            ..Self::like_parent(name, description)
+        }
+    }
+
+    /// The same subagent built by `shape` instead, as [`shaped`](Self::shaped) describes: for a
+    /// host that builds a definition's agent itself, keeping the definition's other settings.
+    pub fn shape(
+        mut self,
+        shape: impl Fn(Agent) -> Result<Agent, String> + Send + Sync + 'static,
+    ) -> Self {
+        self.agent = Source::Shaped(Arc::new(shape));
+        self
     }
 
     /// A subagent that runs the calling session's own agent: its instructions, tools, model
@@ -113,12 +162,10 @@ impl Subagent {
     pub fn like_parent(name: impl Into<String>, description: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            access: None,
             description: description.into(),
-            agent: None,
+            agent: Source::Parent,
             brief: None,
             max_steps: None,
-            tools: None,
             model: None,
             effort: None,
         }
@@ -156,43 +203,34 @@ impl Subagent {
         self
     }
 
-    /// The only tools the child may call, by the names the model calls them; a `*` matches any
-    /// run of characters, as in `mcp__github__*`. A deferred tool called through `run_tool`
-    /// counts as itself, and `find_tools` is allowed when a pattern names MCP tools. Calls to any other
-    /// tool are refused before other hooks see them, so nobody is asked to approve them. The
-    /// child is still offered all of its agent's tools, so a child like its parent keeps the
-    /// parent's prompt; to keep the others out of its prompt too, give an agent of its own
-    /// ([`Subagent::new`]) only these.
-    pub fn tools<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
-        self.tools = Some(names.into_iter().map(Into::into).collect());
-        self
-    }
-
-    /// A subagent like its parent from a [`Definition`]: its body becomes the brief, and its
-    /// `max_steps`, `tools`, `model` and `effort` apply.
+    /// A subagent from a [`Definition`]. By default it is an agent of its own, built from the
+    /// calling session's when the task starts: the body is its instructions, and it keeps only
+    /// the tools its `tools` patterns name ([`tool_matches`](manifatura_kit::tool_matches)), or all of them without `tools`.
+    /// With `fork`, it runs the calling session's own agent, and the body becomes the brief.
+    /// Its `max_steps`, `model` and `effort` apply either way. Its `rules` and
+    /// `agents_md` are the host's to apply; a host that builds the instructions itself replaces
+    /// this agent with [`shape`](Self::shape).
     pub fn from_definition(def: Definition) -> Self {
-        let mut sub = Self::like_parent(def.name, def.description).brief(def.body);
+        let mut sub = match def.fork {
+            true => Self::like_parent(def.name, def.description).brief(def.body),
+            false => {
+                let (body, tools) = (def.body, def.tools);
+                Self::shaped(def.name, def.description, move |parent| {
+                    Ok(keep_tools(parent, tools.as_deref()).with_instructions(body.clone()))
+                })
+            }
+        };
         if let Some(n) = def.max_steps {
             sub = sub.max_steps(n);
         }
-        sub.tools = def.tools;
-        sub.access = def.access;
         sub.model = def.model;
         sub.effort = def.effort;
         sub
     }
 
-    /// The same subagent with these tools, model or effort, where they are given: for settings kept apart from the
-    /// definition, such as an app's config.
-    pub fn with(
-        mut self,
-        tools: Option<Vec<String>>,
-        model: Option<String>,
-        effort: Option<Effort>,
-    ) -> Self {
-        if tools.is_some() {
-            self.tools = tools;
-        }
+    /// The same subagent with this model or effort, where they are given: for settings kept
+    /// apart from the definition, such as an app's config.
+    pub fn with(mut self, model: Option<String>, effort: Option<Effort>) -> Self {
         if model.is_some() {
             self.model = model;
         }
@@ -200,11 +238,6 @@ impl Subagent {
             self.effort = effort;
         }
         self
-    }
-
-    /// The tools it may call, when it is limited to some.
-    pub fn allowed_tools(&self) -> Option<&[String]> {
-        self.tools.as_deref()
     }
 
     /// The name the parent calls it by.
@@ -219,30 +252,40 @@ impl Subagent {
 }
 
 /// A subagent written as Markdown: YAML frontmatter with a `name` and a `description`, and
-/// optionally `max_steps` and `tools` (a list, or names separated by commas), then the brief.
+/// optionally `tools` (patterns, as a list), `fork`, `agents_md`, `max_steps`,
+/// `model`, `effort` and `rules`, then the body: the subagent's instructions, or a fork's
+/// brief. Any other key is an error, and so are `tools` or `agents_md` with `fork`.
 ///
 /// ```
 /// let def = manifatura_subagents::Definition::parse(
-///     "---\nname: explore\ndescription: Answers one question about the code.\ntools: read, grep, glob\n---\nReport with path:line.\n",
+///     "---\nname: explore\ndescription: Answers one question about the code.\nrules:\n  deny: [\"mcp__github__*\"]\n---\nReport with path:line.\n",
 /// )
 /// .unwrap();
 /// assert_eq!(def.name, "explore");
-/// assert_eq!(def.tools.as_deref(), Some(&["read".to_string(), "grep".into(), "glob".into()][..]));
+/// assert_eq!(def.rules.unwrap()["deny"][0], "mcp__github__*");
 /// assert_eq!(def.body, "Report with path:line.\n");
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Definition {
-    /// Required restrictions; omitted to inherit the parent's access.
-    pub access: Option<Access>,
     /// Lowercase letters, digits and single hyphens.
     pub name: String,
     /// What it is for.
     pub description: String,
     /// The most model calls the child makes.
     pub max_steps: Option<usize>,
-    /// The only tools the child may call; `None` allows all of them.
+    /// The only tools the child has, as patterns ([`tool_matches`](manifatura_kit::tool_matches)); `None` keeps all of its
+    /// parent's. The others are left out of its agent, so it is never offered them.
     pub tools: Option<Vec<String>>,
+    /// Whether the child runs its parent's own agent, prompt and tools, with the body as its
+    /// brief, instead of an agent of its own.
+    pub fork: bool,
+    /// Whether the host includes its project instructions (such as `AGENTS.md`) in the
+    /// child's own prompt; default `true`. Meaningless for a fork.
+    pub agents_md: bool,
+    /// Rules for the subagent, as written, for the host to read and apply (as with
+    /// `manifatura-policy`'s agent rules); this crate does not read them.
+    pub rules: Option<Value>,
     /// The model it runs on; `None` is its parent's.
     pub model: Option<String>,
     /// The effort it runs at; `None` is its parent's.
@@ -252,43 +295,19 @@ pub struct Definition {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Frontmatter {
-    #[serde(default, deserialize_with = "required_access")]
-    access: Option<Access>,
     name: Option<String>,
     #[serde(default)]
     description: String,
     max_steps: Option<usize>,
-    tools: Option<Names>,
+    tools: Option<Vec<String>>,
+    #[serde(default)]
+    fork: bool,
+    agents_md: Option<bool>,
+    rules: Option<Value>,
     model: Option<String>,
     effort: Option<String>,
-}
-
-// Only omission means inherit. An empty `access:` is a configuration error.
-fn required_access<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Access>, D::Error> {
-    Access::deserialize(d).map(Some)
-}
-
-/// Tool names as a YAML list or as one string, separated by commas or spaces.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Names {
-    List(Vec<String>),
-    Text(String),
-}
-
-impl Names {
-    fn into_vec(self) -> Vec<String> {
-        let names = match self {
-            Names::List(names) => names,
-            Names::Text(text) => text.split([',', ' ']).map(str::to_string).collect(),
-        };
-        names
-            .into_iter()
-            .map(|n| n.trim().to_string())
-            .filter(|n| !n.is_empty())
-            .collect()
-    }
 }
 
 impl Definition {
@@ -323,12 +342,20 @@ impl Definition {
             })?),
             None => None,
         };
+        if front.fork && front.tools.is_some() {
+            return Err("a fork runs its parent's tools: leave out `tools` or `fork`".into());
+        }
+        if front.fork && front.agents_md.is_some() {
+            return Err("a fork runs its parent's prompt: leave out `agents_md` or `fork`".into());
+        }
         Ok(Definition {
-            access: front.access,
             name,
             description: front.description.trim().to_string(),
             max_steps: front.max_steps,
-            tools: front.tools.map(Names::into_vec),
+            tools: front.tools,
+            fork: front.fork,
+            agents_md: front.agents_md.unwrap_or(true),
+            rules: front.rules,
             model: front.model.filter(|m| !m.trim().is_empty()),
             effort,
             body: body.to_string(),
@@ -355,12 +382,10 @@ pub struct Progress {
 }
 
 type Observer = Arc<dyn Fn(&Progress) + Send + Sync>;
-type RestrictAgent = Arc<dyn Fn(Agent) -> Result<Agent, String> + Send + Sync>;
 
 /// The subagents a session can start, and how; [`tool`](Self::tool) makes the task tool.
 #[derive(Clone)]
 pub struct Subagents {
-    read_only: Option<RestrictAgent>,
     list: Vec<Subagent>,
     max_depth: usize,
     max_result_bytes: usize,
@@ -387,7 +412,6 @@ impl Subagents {
     pub fn new(list: impl IntoIterator<Item = Subagent>) -> Self {
         Self {
             list: list.into_iter().collect(),
-            read_only: None,
             max_depth: 1,
             max_result_bytes: DEFAULT_MAX_RESULT_BYTES,
             share: vec![manifatura_kit::approval_key("")],
@@ -400,16 +424,6 @@ impl Subagents {
     /// The most model calls of a subagent that sets no limit (default [`DEFAULT_MAX_STEPS`]).
     pub fn default_max_steps(mut self, n: usize) -> Self {
         self.default_max_steps = n.max(1);
-        self
-    }
-
-    /// Install the host's read-only environment and tool policy. Without this, a
-    /// child requiring read-only access cannot start.
-    pub fn with_read_only(
-        mut self,
-        restrict: impl Fn(Agent) -> Result<Agent, String> + Send + Sync + 'static,
-    ) -> Self {
-        self.read_only = Some(Arc::new(restrict));
         self
     }
 
@@ -488,7 +502,10 @@ impl Subagents {
                 "Use `task` for a part of the work that stands on its own: answering a \
                  question that takes searching and reading many files, or carrying out a \
                  well-defined piece of a larger change. Several task calls in one reply run \
-                 together, so give each its own part. Do small steps yourself.",
+                 together, so give each its own part. Do small steps yourself. A report is \
+                 evidence for your answer: keep the parts that decide your conclusion, such as \
+                 a table of what was affected, counts, first-occurrence times, identifiers and \
+                 links, instead of reducing them to a phrase like \"several services\".",
             )
     }
 }
@@ -622,31 +639,26 @@ impl Subagents {
         }
 
         // A child like its parent runs on what its parent session runs on now, unless it says.
-        let mut agent = match &sub.agent {
-            Some(agent) => agent.clone(),
-            None => {
-                let mut agent = origin.agent;
-                if let Some(model) = origin.model {
-                    agent = agent.model(model);
-                }
-                if let Some(effort) = origin.effort {
-                    agent = agent.reasoning(effort);
-                }
-                agent
+        // A child like its parent, or built from it, runs on what its parent session runs on now.
+        let parent_agent = || {
+            let mut agent = origin.agent.clone();
+            if let Some(model) = &origin.model {
+                agent = agent.model(model.clone());
             }
+            if let Some(effort) = origin.effort {
+                agent = agent.reasoning(effort);
+            }
+            agent
+        };
+        let mut agent = match &sub.agent {
+            Source::Own(agent) => agent.clone(),
+            Source::Parent => parent_agent(),
+            Source::Shaped(shape) => match shape(parent_agent()) {
+                Ok(agent) => agent,
+                Err(error) => return fail(format!("cannot start subagent `{name}`: {error}")),
+            },
         };
         agent = agent.name(sub.name.clone());
-        let read_only = sub.access == Some(Access::ReadOnly)
-            || origin.state.get(READ_ONLY_KEY) == Some(&Value::Bool(true));
-        if read_only {
-            let Some(restrict) = &self.read_only else {
-                return fail("read-only subagents are not supported by this host".into());
-            };
-            agent = match restrict(agent) {
-                Ok(agent) => agent,
-                Err(error) => return fail(format!("cannot start read-only subagent: {error}")),
-            };
-        }
         if let Some(model) = &sub.model {
             agent = agent.model(model.clone());
         }
@@ -655,9 +667,6 @@ impl Subagents {
         }
         let n = sub.max_steps.unwrap_or(self.default_max_steps);
         agent = agent.max_steps(n).hooks(budget(n));
-        if let Some(tools) = &sub.tools {
-            agent = agent.hooks_first(only(&sub.name, tools));
-        }
         let parent = origin.session;
         let child_id = SessionId::from(format!(
             "{}.{}-{}",
@@ -676,13 +685,17 @@ impl Subagents {
                 .await?;
             child.set_state(DEPTH_KEY, depth + 1).await?;
             child.set_state(AGENT_KEY, &sub.name).await?;
+            let root = origin
+                .state
+                .get(ROOT_KEY)
+                .and_then(Value::as_str)
+                .unwrap_or(parent.as_str())
+                .to_owned();
+            child.set_state(ROOT_KEY, root).await?;
             for (key, value) in &origin.state {
                 if self.shares(key) {
                     child.set_state(key.clone(), value.clone()).await?;
                 }
-            }
-            if read_only {
-                child.set_state(READ_ONLY_KEY, true).await?;
             }
             Ok::<_, Error>(())
         };
@@ -766,7 +779,7 @@ impl Subagents {
     }
 
     fn shares(&self, key: &str) -> bool {
-        key != READ_ONLY_KEY && self.share.iter().any(|p| key.starts_with(p.as_str()))
+        key != ROOT_KEY && self.share.iter().any(|p| key.starts_with(p.as_str()))
     }
 }
 
@@ -796,56 +809,6 @@ fn budget(n: usize) -> Hooks {
         })
 }
 
-/// Refuses calls to tools other than `allowed`.
-fn only(name: &str, allowed: &[String]) -> Hooks {
-    let refusal = format!(
-        "{name} may use only {}; do this with them",
-        allowed.join(", ")
-    );
-    let allowed = allowed.to_vec();
-    let mcp = allowed.iter().any(|p| p.contains("__"));
-    Hooks::new().on(move |e: hook::ToolCall, cx| {
-        let name = e.call.name.as_str();
-        // A deferred tool runs through `run_tool`; it counts as the tool it runs.
-        let target = match name {
-            CALL_TOOL => e.call.input["name"].as_str().unwrap_or_default(),
-            _ => name,
-        };
-        let selector = cx
-            .tool(target)
-            .and_then(Tool::remote_origin)
-            .map(|(server, tool)| format!("mcp__{server}__{tool}"));
-        let ok = allowed.iter().any(|p| {
-            matches_pattern(p, target) || selector.as_deref().is_some_and(|s| matches_pattern(p, s))
-        }) || (mcp && name == SEARCH_TOOL);
-        let decision = match ok {
-            true => hook::Decision::Run(e),
-            false => hook::Decision::Deny(refusal.clone()),
-        };
-        async move { decision }
-    })
-}
-
-/// Whether `name` matches `pattern`, where `*` stands for any run of characters.
-fn matches_pattern(pattern: &str, name: &str) -> bool {
-    let mut parts = pattern.split('*');
-    let first = parts.next().unwrap_or_default();
-    let Some(mut rest) = name.strip_prefix(first) else {
-        return false;
-    };
-    let parts: Vec<&str> = parts.collect();
-    let Some((last, middle)) = parts.split_last() else {
-        return rest.is_empty();
-    };
-    for part in middle {
-        match rest.find(part) {
-            Some(at) => rest = &rest[at + part.len()..],
-            None => return false,
-        }
-    }
-    rest.len() >= last.len() && rest.ends_with(last)
-}
-
 /// A child's tool call as one line: the tool and its input, cut to 200 characters.
 fn action_line(name: &str, input: &Value) -> String {
     let input = input.to_string();
@@ -870,4 +833,18 @@ fn cut(text: &str, max: usize) -> String {
         &text[..end],
         text.len() - end
     )
+}
+
+/// `agent` with only the tools some pattern names; all of them for `None`.
+pub fn keep_tools(agent: Agent, patterns: Option<&[String]>) -> Agent {
+    let Some(patterns) = patterns else {
+        return agent;
+    };
+    let drop: Vec<String> = agent
+        .tool_list()
+        .iter()
+        .filter(|t| !patterns.iter().any(|p| manifatura_kit::tool_matches(p, t)))
+        .map(|t| t.name().to_owned())
+        .collect();
+    drop.iter().fold(agent, |a, name| a.without_tool(name))
 }
