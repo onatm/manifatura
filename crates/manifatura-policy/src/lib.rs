@@ -1,6 +1,7 @@
 //! Approval policy for manifatura: rules that allow, ask about or deny tool calls, by tool and,
-//! for shell commands, by command prefix. A command line is split into the simple commands it
-//! runs ([`shell::parse`], on tree-sitter-bash), and each is checked.
+//! for shell commands, by command prefix, and rules that mark tools as only reading. A command
+//! line is split into the simple commands it runs ([`shell::parse`], on tree-sitter-bash), and
+//! each is checked.
 //!
 //! ```no_run
 //! use manifatura_kit::Approvals;
@@ -35,6 +36,9 @@
 //!    an exception out of a `deny`.
 //! 2. Otherwise the defaults, in the order given: [`Policy::when`] and
 //!    [`Policy::tool_default`]; then [`Policy::default`] (ask, unless set).
+//!
+//! A `read_only` rule decides nothing by itself: it says that a tool only reads, which
+//! [`Policy::is_read_only`] reports. Commands are classified by [`shell::read_only`] instead.
 //!
 //! Asking goes through [`Approvals`]: the request offers, for a command, the rules that would
 //! allow it next time (`exec_command(git commit)`, never `rm` or `bash`), which
@@ -258,6 +262,9 @@ impl AgentRules {
 /// [agents.reviewer]
 /// deny = ["mcp__github__*"]
 /// ```
+///
+/// A `read_only` rule names tools, not commands: commands are classified by
+/// [`shell::read_only`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rules {
@@ -750,6 +757,11 @@ impl Policy {
             return verdict(Decision::Ask, Some(r));
         }
         if let Some(r) = tool_rule(Decision::Allow) {
+            return verdict(Decision::Allow, Some(r));
+        }
+        if inner.read_only_tools_allowed
+            && let Some(r) = read_only_tool
+        {
             return verdict(Decision::Allow, Some(r));
         }
         let mut remember = Vec::new();

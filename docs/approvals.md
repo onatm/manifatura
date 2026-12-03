@@ -90,6 +90,7 @@ let policy = Policy::new()
     .when(|call, _| manifatura::tools::exec::is_escalation(call), Decision::Ask)
     .tool_default("exec_command", Decision::Allow)   // sandboxed: no need to ask
     .tool_default("read", Decision::Allow)
+    .read_only_tool("read")
     .default(Decision::Ask)
     .remember_in("in this project", ".myapp/rules.toml")
     .remember_in("everywhere", "~/.myapp/rules.toml")
