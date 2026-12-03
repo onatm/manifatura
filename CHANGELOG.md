@@ -11,6 +11,12 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 - `HookCx::agent_name` returns the name of the agent the session runs, so a hook can treat one agent's sessions differently.
 
+### manifatura-kit
+
+- `Request::agent` names the agent making a call.
+- `Request::places` lists where a remembered answer may be kept, and `Answer::AllowAndRememberIn(place)` keeps it in the named one. `Answer::AllowAndRemember` keeps it in the first.
+- `tool_alias` gives the name rules and lists use for a tool from an MCP server, `mcp__<server>__<tool>`; `tool_matches` and `name_matches` match patterns (`*` for any run of characters) against a tool's name or alias.
+
 ## 0.5.1
 
 ### manifatura-agent
