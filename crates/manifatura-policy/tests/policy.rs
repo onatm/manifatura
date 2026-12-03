@@ -235,7 +235,7 @@ fn answer_with(
 async fn remembered_rules_allow_later_calls_and_reach_the_app() {
     let saved = Arc::new(Mutex::new(Vec::new()));
     let s = saved.clone();
-    let policy = Policy::new().on_remember(move |r, _| s.lock().unwrap().push(r.to_string()));
+    let policy = Policy::new().on_remember(move |r, _, _| s.lock().unwrap().push(r.to_string()));
     let approvals = Approvals::new();
     let asked = answer_with(
         &approvals,
@@ -895,4 +895,172 @@ async fn a_guard_asks_whatever_the_rules_allow_and_offers_nothing_to_remember() 
     assert!(asked.iter().all(|r| r.remember.is_none()));
     assert_eq!(asked[0].reason.as_deref(), Some("deletes files"));
     assert!(saved.lock().unwrap().is_empty(), "nothing is remembered");
+}
+
+#[test]
+fn with_read_only_access_a_tool_not_known_to_read_asks_to_be_marked_read_only() {
+    let rules: Rules = serde_json::from_value(json!({
+        "allow": ["mcp__exa__*"],
+        "deny": ["mcp__exa__delete"],
+        "read_only": ["mcp__exa__search"]
+    }))
+    .unwrap();
+    let p = Policy::new()
+        .rules("config.toml", &rules)
+        .unwrap()
+        .tool_default("exec_command", Decision::Allow);
+    let s = SessionId::from("s");
+    let ro = |name: &str, alias: &str| {
+        p.decide(
+            &call(name, json!({})),
+            Context::new(&s).alias(alias).read_only(true),
+        )
+    };
+    let crawl = ro("exa__crawl", "mcp__exa__crawl");
+    assert_eq!(
+        crawl.decision,
+        Decision::Ask,
+        "allowed, but not known to only read"
+    );
+    assert_eq!(crawl.remember, [Rule::tool("mcp__exa__crawl")]);
+    assert_eq!(crawl.remember_as, Effect::ReadOnly);
+    assert_eq!(
+        ro("exa__search", "mcp__exa__search").decision,
+        Decision::Allow,
+        "known to read: the rules decide"
+    );
+    assert_eq!(
+        ro("exa__delete", "mcp__exa__delete").decision,
+        Decision::Deny
+    );
+    assert_eq!(
+        p.decide(&cmd("cargo build"), Context::new(&s).read_only(true))
+            .decision,
+        Decision::Allow,
+        "commands are left to the sandbox"
+    );
+    let full = p.decide(
+        &call("exa__crawl", json!({})),
+        Context::new(&s).alias("mcp__exa__crawl"),
+    );
+    assert_eq!(
+        full.decision,
+        Decision::Allow,
+        "without read-only access, as before"
+    );
+}
+
+/// Runs `calls` of one remote-looking tool, `exa__crawl`, in a session of `agent`.
+async fn run_tool_in(
+    policy: &Policy,
+    approvals: &Approvals,
+    session: &str,
+    agent: &str,
+    calls: usize,
+) -> Vec<bool> {
+    let tool = Tool::new("exa__crawl", "Crawls.")
+        .run_json(json!({"type": "object"}), |_, _| async { Ok("crawled") });
+    let mut p = ScriptedProvider::new();
+    for _ in 0..calls {
+        p = p.call("exa__crawl", json!({}));
+    }
+    let p = p.text("done");
+    let rt = Runtime::builder().provider(p).model("m").build();
+    let a = Agent::new("t")
+        .name(agent)
+        .tool(&tool)
+        .hooks(policy.hooks_with(approvals, |t| Some(format!("mcp__{}", t.name()))));
+    let session = rt.session(&a, SessionId::from(session));
+    session.prompt("go").await.unwrap().wait().await.unwrap();
+    session
+        .entries()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.record {
+            manifatura_agent::Record::Message { message } if message.role == Role::Tool => {
+                message.content.into_iter().find_map(|c| match c {
+                    Content::ToolResult { is_error, .. } => Some(!is_error),
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_session_can_mark_a_tool_read_only_and_the_app_hears_it() {
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let s = saved.clone();
+    let policy = Policy::new()
+        .read_only_sessions(|cx| cx.agent_name() == "researcher")
+        .tool_default("exa__crawl", Decision::Allow)
+        .on_remember(move |r, effect, _| s.lock().unwrap().push(format!("{effect} {r}")));
+    let approvals = Approvals::new();
+    let asked = answer_with(&approvals, vec![Answer::AllowAndRemember]);
+    let ran = run_tool_in(&policy, &approvals, "child", "researcher", 2).await;
+    assert_eq!(ran, [true, true], "asked once, then known to read");
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].remember_as.as_deref(), Some("read_only"));
+    assert_eq!(asked[0].agent.as_deref(), Some("researcher"));
+    assert_eq!(*saved.lock().unwrap(), ["read_only mcp__exa__crawl"]);
+    assert!(policy.is_read_only(
+        &call("exa__crawl", json!({})),
+        Context::new(&SessionId::from("x")).alias("mcp__exa__crawl")
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_always_answer_holds_across_the_session_tree() {
+    let policy = Policy::new().session_tree(|cx| {
+        cx.session_id()
+            .as_str()
+            .split('.')
+            .next()
+            .unwrap()
+            .to_owned()
+    });
+    let approvals = Approvals::new();
+    let asked = answer_with(&approvals, vec![Answer::AllowAlways]);
+    assert_eq!(
+        run_tool_in(&policy, &approvals, "top.researcher-1", "researcher", 1).await,
+        [true]
+    );
+    assert_eq!(
+        run_tool_in(&policy, &approvals, "top.researcher-2", "researcher", 1).await,
+        [true],
+        "a sibling is not asked again"
+    );
+    assert_eq!(
+        run_tool_in(&policy, &approvals, "top", "rho", 1).await,
+        [true]
+    );
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    assert_eq!(
+        run_tool_in(&policy, &approvals, "other", "rho", 1).await,
+        [false],
+        "another tree is asked, and denied here"
+    );
+}
+
+#[test]
+fn a_tool_rule_that_denies_refuses_the_whole_tool_but_a_command_prefix_does_not() {
+    let rules: Rules = serde_json::from_value(json!({
+        "deny": ["mcp__exa__*", "exec_command(rm)"],
+        "agents": { "researcher": { "deny": ["mcp__slack__*"] } }
+    }))
+    .unwrap();
+    let p = Policy::new().rules("config.toml", &rules).unwrap();
+    let s = SessionId::from("s");
+    let cx = |alias| Context::new(&s).alias(alias);
+    assert!(p.denies_tool(&call("exa__search", json!({})), cx("mcp__exa__search")));
+    assert!(
+        !p.denies_tool(&cmd("ls"), Context::new(&s)),
+        "only some commands"
+    );
+    let slack = call("slack__read", json!({}));
+    assert!(p.denies_tool(&slack, cx("mcp__slack__read").agent("researcher")));
+    assert!(!p.denies_tool(&slack, cx("mcp__slack__read").agent("rho")));
 }

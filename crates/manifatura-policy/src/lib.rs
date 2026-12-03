@@ -372,6 +372,9 @@ pub struct Context<'a> {
     pub agent: Option<&'a str>,
     /// Another name rules may use for the tool.
     pub alias: Option<&'a str>,
+    /// Whether the call is made with read-only access: a tool not known to only read asks,
+    /// offering to say it does.
+    pub read_only: bool,
 }
 
 impl<'a> Context<'a> {
@@ -381,6 +384,7 @@ impl<'a> Context<'a> {
             session,
             agent: None,
             alias: None,
+            read_only: false,
         }
     }
 
@@ -393,6 +397,12 @@ impl<'a> Context<'a> {
     /// Of a tool rules may also name `alias`.
     pub fn alias(mut self, alias: &'a str) -> Self {
         self.alias = Some(alias);
+        self
+    }
+
+    /// With read-only access, or not.
+    pub fn read_only(mut self, on: bool) -> Self {
+        self.read_only = on;
         self
     }
 }
@@ -999,7 +1009,7 @@ impl Policy {
                             }
                             policy.add_entry(entry);
                             if let Some(save) = &save {
-                                save(&r, place.as_deref());
+                                save(&r, v.remember_as, place.as_deref());
                             }
                         }
                         hook::Decision::Run(e)
