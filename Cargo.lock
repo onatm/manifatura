@@ -831,7 +831,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "manifatura"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "manifatura-agent",
  "manifatura-auth",
@@ -851,7 +851,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-agent"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-auth"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
  "manifatura-agent",
@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-examples"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "manifatura",
  "schemars",
@@ -890,7 +890,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-kit"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-mcp"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "manifatura-agent",
  "reqwest",
@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-policy"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "manifatura-agent",
  "manifatura-kit",
@@ -929,7 +929,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-providers"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "futures-util",
  "manifatura-agent",
@@ -942,7 +942,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-sandbox"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "manifatura-agent",
@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-skills"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "manifatura-agent",
@@ -965,7 +965,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-snapshots"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "manifatura-agent",
  "manifatura-tools",
@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-store"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "manifatura-agent",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-subagents"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "manifatura-agent",
@@ -998,7 +998,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-tools"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "globset",
