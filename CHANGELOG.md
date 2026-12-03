@@ -17,6 +17,31 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `Request::places` lists where a remembered answer may be kept, and `Answer::AllowAndRememberIn(place)` keeps it in the named one. `Answer::AllowAndRemember` keeps it in the first.
 - `tool_alias` gives the name rules and lists use for a tool from an MCP server, `mcp__<server>__<tool>`; `tool_matches` and `name_matches` match patterns (`*` for any run of characters) against a tool's name or alias.
 
+### manifatura-policy
+
+#### Breaking
+
+- `Policy::rules` takes the source the rules come from first: `Policy::rules("config.toml", &rules)`.
+- `Policy::decide` takes a `Context` in place of the session: `policy.decide(&call, Context::new(&session))`. `Policy::decide_with_alias` is gone; use `Context::new(&session).alias(name)`.
+- The functions given to `when`, `when_named` and `limit` take the call and a `Context` (`.when(|call, cx| …, decision)`) in place of the session.
+- `Policy::hooks_when` is gone: `Policy::hooks(&approvals)` applies the policy to every tool, deciding each by its alias too (`kit::tool_alias` unless `Policy::tool_alias` gives another).
+- `Policy::on_remember` takes a closure of the rule and the place chosen: `.on_remember(|rule, place| …)`.
+- `Policy::list` returns `Entry` values (`rule`, `decision`, `agent`, `source`) in place of `(Rule, Decision)` pairs, and `Verdict::rule` is an `Option<Entry>`. `Verdict` is `#[non_exhaustive]`.
+- `Rules` has an `agents` field and rejects unknown keys: add `..Rules::default()` to struct literals.
+- `Policy::allow_read_only` and `shell::read_only` are gone: a command line is allowed only when a rule allows every command in it, never for only reading. What may run is the tools, the environment (such as a read-only sandbox) and the rules.
+
+#### Changes
+
+- Rules under `[agents.<name>]` apply only in sessions of the agent with that name. The policy hook reads the agent from `HookCx::agent_name`.
+- Rules from several sources are checked together, deny first, so a `deny` in any source beats an `allow` in another. Each `Entry` keeps its source, and denials and questions name the rule with its agent and source.
+- `Rules::restrictions` keeps only the `ask` and `deny` rules, for a source that may not grant; `Rules::grants` lists the `allow` rules it leaves out.
+- `Policy::limit(source, when)` keeps a source's `allow` rules from applying to the calls `when` picks; its `ask` and `deny` rules still apply. `Policy::remove_source` drops a source's rules from a policy in use, and `Policy::replace_source` swaps them for others under one lock.
+- `Policy::remember_in(place, source)` offers a place to keep remembered rules in each question, the first added by default, and `on_remember` hears which was chosen. A rule remembered there joins as that source at once, and a question leaves out a place whose source a `limit` keeps from allowing the call.
+- `Policy::remember_tools` lets a tool call that asks, with no rule deciding it, offer a rule for the whole tool by its alias.
+- `Policy::session_tree` makes an "always" answer hold across a tree of sessions, such as a session and its subagents (`subagents::root`). The questions name the agent asking.
+- `Policy::denies_tool` says whether a `deny` rule refuses every call of a tool, and `Policy::hide_denied()` is a `Step` hook leaving such tools out of every model call, deferred ones included, worked out again at each step.
+- `Policy::when_named` names a default, and `Policy::defaults` lists the named defaults and the overall default, for showing what decides calls no rule does. `Decision` displays as `allow`, `ask` or `deny`.
+
 ## 0.5.1
 
 ### manifatura-agent
