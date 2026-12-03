@@ -24,8 +24,12 @@ pub enum Answer {
     AllowAlways,
     /// Allow this call, and keep what the request offers to remember
     /// ([`Request::remember`], such as a rule) beyond this session. Where nothing is offered,
-    /// it is [`Answer::AllowAlways`].
+    /// it is [`Answer::AllowAlways`]. Where the request offers [`places`](Request::places),
+    /// it is kept in the first.
     AllowAndRemember,
+    /// As [`Answer::AllowAndRemember`], kept in the named one of the request's
+    /// [`places`](Request::places).
+    AllowAndRememberIn(String),
     /// Refuse the call; the reason, if any, goes back to the model.
     Deny(Option<String>),
 }
@@ -111,7 +115,7 @@ where
             };
             match answer {
                 Answer::Allow => hook::Decision::Run(e),
-                Answer::AllowAlways | Answer::AllowAndRemember => {
+                Answer::AllowAlways | Answer::AllowAndRemember | Answer::AllowAndRememberIn(_) => {
                     cx.set_state(key, true);
                     hook::Decision::Run(e)
                 }
@@ -152,6 +156,13 @@ pub struct Request {
     /// What [`Answer::AllowAndRemember`] keeps beyond the session (such as a rule like
     /// `exec_command(git commit)`); `None` when there is nothing to offer.
     pub remember: Option<String>,
+    /// Where it may be kept, such as `this workspace` or `everywhere`, for
+    /// [`Answer::AllowAndRememberIn`]; empty when there is one place, or none to choose.
+    #[serde(default)]
+    pub places: Vec<String>,
+    /// The agent making the call, such as a subagent's name, when it is worth saying.
+    #[serde(default)]
+    pub agent: Option<String>,
 }
 
 impl Request {
@@ -164,6 +175,8 @@ impl Request {
             call,
             reason: None,
             remember: None,
+            places: Vec::new(),
+            agent: None,
         }
     }
 
@@ -182,6 +195,18 @@ impl Request {
     /// What "allow and remember" keeps beyond the session.
     pub fn remember(mut self, what: impl Into<String>) -> Self {
         self.remember = Some(what.into());
+        self
+    }
+
+    /// The agent making the call.
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+
+    /// The places what it remembers may be kept, to choose from.
+    pub fn places<S: Into<String>>(mut self, places: impl IntoIterator<Item = S>) -> Self {
+        self.places = places.into_iter().map(Into::into).collect();
         self
     }
 }
@@ -348,7 +373,9 @@ impl Approvals {
                 record(&cx, &e.call, &answer);
                 match answer {
                     Answer::Deny(reason) => hook::Decision::Deny(denial(reason.as_deref())),
-                    Answer::AllowAlways | Answer::AllowAndRemember => {
+                    Answer::AllowAlways
+                    | Answer::AllowAndRemember
+                    | Answer::AllowAndRememberIn(_) => {
                         cx.set_state(key, true);
                         hook::Decision::Run(e)
                     }

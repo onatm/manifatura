@@ -40,6 +40,7 @@ pub mod context;
 mod repair;
 mod system_delta;
 pub mod title;
+mod tools;
 
 pub use approve::{
     Answer, ApprovalEvent, Approvals, Request, approval_key, approve, approve_by, approve_when,
@@ -50,3 +51,4 @@ pub use compaction::Summarizer;
 pub use repair::{repair, repair_input};
 pub use system_delta::system_delta;
 pub use title::{Title, Titler};
+pub use tools::{name_matches, tool_alias, tool_matches};
