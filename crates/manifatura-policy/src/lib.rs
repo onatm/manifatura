@@ -1,7 +1,6 @@
 //! Approval policy for manifatura: rules that allow, ask about or deny tool calls, by tool and,
-//! for shell commands, by command prefix, and rules that mark tools as only reading. A command
-//! line is split into the simple commands it runs ([`shell::parse`], on tree-sitter-bash), and
-//! each is checked.
+//! for shell commands, by command prefix. A command line is split into the simple commands it
+//! runs ([`shell::parse`], on tree-sitter-bash), and each is checked.
 //!
 //! ```no_run
 //! use manifatura_kit::Approvals;
@@ -36,9 +35,6 @@
 //!    an exception out of a `deny`.
 //! 2. Otherwise the defaults, in the order given: [`Policy::when`] and
 //!    [`Policy::tool_default`]; then [`Policy::default`] (ask, unless set).
-//!
-//! A `read_only` rule decides nothing by itself: it says that a tool only reads, which
-//! [`Policy::is_read_only`] reports. Commands are classified by [`shell::read_only`] instead.
 //!
 //! Asking goes through [`Approvals`]: the request offers, for a command, the rules that would
 //! allow it next time (`exec_command(git commit)`, never `rm` or `bash`), which
@@ -262,9 +258,6 @@ impl AgentRules {
 /// [agents.reviewer]
 /// deny = ["mcp__github__*"]
 /// ```
-///
-/// A `read_only` rule names tools, not commands: commands are classified by
-/// [`shell::read_only`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rules {
@@ -372,9 +365,6 @@ pub struct Context<'a> {
     pub agent: Option<&'a str>,
     /// Another name rules may use for the tool.
     pub alias: Option<&'a str>,
-    /// Whether the call is made with read-only access: a tool not known to only read asks,
-    /// offering to say it does.
-    pub read_only: bool,
 }
 
 impl<'a> Context<'a> {
@@ -384,7 +374,6 @@ impl<'a> Context<'a> {
             session,
             agent: None,
             alias: None,
-            read_only: false,
         }
     }
 
@@ -397,12 +386,6 @@ impl<'a> Context<'a> {
     /// Of a tool rules may also name `alias`.
     pub fn alias(mut self, alias: &'a str) -> Self {
         self.alias = Some(alias);
-        self
-    }
-
-    /// With read-only access, or not.
-    pub fn read_only(mut self, on: bool) -> Self {
-        self.read_only = on;
         self
     }
 }
@@ -466,10 +449,15 @@ impl Inner {
     fn applies(&self, entry: &Entry, call: &ToolCall, cx: Context<'_>) -> bool {
         entry.applies_to(cx.agent)
             && entry.matches_tool(&call.name, cx.alias)
-            && !(entry.effect.grants()
-                && self.limits.iter().any(|(source, when)| {
-                    entry.source.as_deref() == Some(source.as_str()) && when(call, cx.session)
-                }))
+            && !(entry.decision == Decision::Allow
+                && self.limited(entry.source.as_deref(), call, cx))
+    }
+
+    /// Whether a limit keeps `source`'s rules from allowing `call`.
+    fn limited(&self, source: Option<&str>, call: &ToolCall, cx: Context<'_>) -> bool {
+        self.limits
+            .iter()
+            .any(|(limited, when)| source == Some(limited.as_str()) && when(call, cx))
     }
 }
 
@@ -506,7 +494,6 @@ impl Policy {
                 .collect(),
             limits: Vec::new(),
             places: Vec::new(),
-            place_sources: HashMap::new(),
             remember_tools: None,
             on_remember: None,
             alias: Arc::new(manifatura_kit::tool_alias),
@@ -674,25 +661,17 @@ impl Policy {
     /// sandbox.
     pub fn place_source(self, place: impl Into<String>, source: impl Into<String>) -> Self {
         let (place, source) = (place.into(), source.into());
-        self.edit(|i| {
-            i.place_sources.insert(place, source);
-        })
+        self.edit(|i| i.places.push((place, source)))
     }
 
     /// The places a question about `call` offers: those whose rules could allow it.
-    fn offered_places(&self, call: &ToolCall, session: &SessionId) -> Vec<String> {
+    fn offered_places(&self, call: &ToolCall, cx: Context<'_>) -> Vec<String> {
         let inner = self.0.read().unwrap();
         inner
             .places
             .iter()
-            .filter(|place| match inner.place_sources.get(*place) {
-                Some(source) => !inner
-                    .limits
-                    .iter()
-                    .any(|(limited, when)| limited == source && when(call, session)),
-                None => true,
-            })
-            .cloned()
+            .filter(|(_, source)| !inner.limited(Some(source), call, cx))
+            .map(|(place, _)| place.clone())
             .collect()
     }
 
@@ -820,11 +799,6 @@ impl Policy {
             return verdict(Decision::Ask, Some(r));
         }
         if let Some(r) = tool_rule(Decision::Allow) {
-            return verdict(Decision::Allow, Some(r));
-        }
-        if inner.read_only_tools_allowed
-            && let Some(r) = read_only_tool
-        {
             return verdict(Decision::Allow, Some(r));
         }
         let mut remember = Vec::new();
@@ -1038,7 +1012,7 @@ impl Policy {
                             }
                             policy.add_entry(entry);
                             if let Some(save) = &save {
-                                save(&r, v.remember_as, place.as_deref());
+                                save(&r, place.as_deref());
                             }
                         }
                         hook::Decision::Run(e)
