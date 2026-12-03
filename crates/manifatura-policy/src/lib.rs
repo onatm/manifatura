@@ -657,6 +657,17 @@ impl Policy {
         self.edit(|i| i.remember_tools = Some(Arc::new(when)))
     }
 
+    /// Lets a call of a tool that is not a command tool, which asks with no rule deciding it,
+    /// offer a rule for the whole tool to remember, by its alias where it has one
+    /// (`mcp__server__tool`), when `when` is true. Commands offer rules by prefix whatever this
+    /// says.
+    pub fn remember_tools(
+        self,
+        when: impl Fn(&ToolCall, Context<'_>) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.edit(|i| i.remember_tools = Some(Arc::new(when)))
+    }
+
     /// Called with each rule an [`Answer::AllowAndRemember`] or
     /// [`Answer::AllowAndRememberIn`] adds, and the place chosen, if places were offered, for
     /// the app to save.
