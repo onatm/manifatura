@@ -5,6 +5,12 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
+## Unreleased
+
+### manifatura-agent
+
+- `HookCx::agent_name` returns the name of the agent the session runs, so a hook can treat one agent's sessions differently.
+
 ## 0.5.1
 
 ### manifatura-agent
