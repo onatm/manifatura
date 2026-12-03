@@ -157,6 +157,11 @@ impl HookCx {
         &self.shared.id
     }
 
+    /// The name of the agent the session runs ([`Agent::name`](crate::Agent::name)).
+    pub fn agent_name(&self) -> &str {
+        self.shared.agent.agent_name()
+    }
+
     /// The running turn, if any.
     pub fn turn_id(&self) -> Option<&str> {
         self.turn.as_deref()
