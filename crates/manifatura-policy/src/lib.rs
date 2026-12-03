@@ -498,8 +498,9 @@ impl Policy {
             resources: vec![("exec_command".into(), Resources::shell("cmd"))],
             limits: Vec::new(),
             places: Vec::new(),
-            grant_whole: None,
-            on_grant: None,
+            place_sources: HashMap::new(),
+            remember_tools: None,
+            on_remember: None,
             alias: Arc::new(manifatura_kit::tool_alias),
             session_tree: None,
             always: Arc::default(),
@@ -668,6 +669,34 @@ impl Policy {
         when: impl Fn(&Action, Context<'_>) -> bool + Send + Sync + 'static,
     ) -> Self {
         self.edit(|i| i.grant_whole = Some(Arc::new(when)))
+    }
+
+    /// Says that rules remembered in `place` load as `source` from then on. A question does not
+    /// offer a place whose source a [`limit`](Self::limit) keeps from granting the call, since a
+    /// rule kept there could never allow it: a project's file, say, for a command leaving the
+    /// sandbox.
+    pub fn place_source(self, place: impl Into<String>, source: impl Into<String>) -> Self {
+        let (place, source) = (place.into(), source.into());
+        self.edit(|i| {
+            i.place_sources.insert(place, source);
+        })
+    }
+
+    /// The places a question about `call` offers: those whose rules could allow it.
+    fn offered_places(&self, call: &ToolCall, session: &SessionId) -> Vec<String> {
+        let inner = self.0.read().unwrap();
+        inner
+            .places
+            .iter()
+            .filter(|place| match inner.place_sources.get(*place) {
+                Some(source) => !inner
+                    .limits
+                    .iter()
+                    .any(|(limited, when)| limited == source && when(call, session)),
+                None => true,
+            })
+            .cloned()
+            .collect()
     }
 
     /// Lets a call of a tool that is not a command tool, which asks with no rule deciding it,
