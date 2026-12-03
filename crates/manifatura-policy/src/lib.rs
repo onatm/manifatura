@@ -1,6 +1,7 @@
-//! Approval policy for manifatura: rules that allow, ask about or deny actions, a tool call or
-//! anything an app asks to authorize, by name and by the resources an action acts on: the
-//! commands a shell line runs, the path a tool edits, the host a fetch connects to.
+//! Approval policy for manifatura: rules that allow, ask about or deny tool calls, by tool and,
+//! for shell commands, by command prefix, and rules that mark tools as only reading. A command
+//! line is split into the simple commands it runs ([`shell::parse`], on tree-sitter-bash), and
+//! each is checked.
 //!
 //! ```no_run
 //! use manifatura_kit::Approvals;
@@ -40,14 +41,14 @@
 //! 2. Otherwise the defaults, in the order given: [`Policy::when`] and
 //!    [`Policy::default_for`]; then [`Policy::default`] (ask, unless set).
 //!
-//! Tool calls are decided by [`Policy::tool_calls`], and any other action a tool or hook asks
-//! about ([`hook::Authorize`]) by [`Policy::authorize`]. Asking goes through [`Approvals`]: the
-//! request offers grants, the rules that would allow the action next time
-//! (`exec_command(git commit)`, never `rm` or `bash`; `web_fetch(docs.rs)`), which
-//! [`Answer::AllowAndRemember`] adds to the policy and hands to [`Policy::on_grant`] for the
-//! app to save. [`Answer::AllowAlways`] allows the same action again for the rest of the
-//! session: the same input for an action with resources, the action otherwise. Rules are not a
-//! security boundary: a sandbox is.
+//! A `read_only` rule decides nothing by itself: it says that a tool only reads, which
+//! [`Policy::is_read_only`] reports. Commands are classified by [`shell::read_only`] instead.
+//!
+//! Asking goes through [`Approvals`]: the request offers, for a command, the rules that would
+//! allow it next time (`exec_command(git commit)`, never `rm` or `bash`), which
+//! [`Answer::AllowAndRemember`] adds to the policy and hands to [`Policy::on_remember`] for the
+//! app to save. [`Answer::AllowAlways`] allows the same call (a command) or the tool (anything
+//! else) for the rest of the session. Rules are not a security boundary: a sandbox is.
 
 #![warn(missing_debug_implementations, missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -248,6 +249,9 @@ impl AgentRules {
 /// [agents.reviewer]
 /// deny = ["mcp__github__*"]
 /// ```
+///
+/// A `read_only` rule names tools, not commands: commands are classified by
+/// [`shell::read_only`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rules {
@@ -749,8 +753,13 @@ impl Policy {
         {
             return verdict(Effect::Allow, Some((*r).clone()));
         }
-        let mut grants = Vec::new();
-        if let Some(r) = resources {
+        if inner.read_only_tools_allowed
+            && let Some(r) = read_only_tool
+        {
+            return verdict(Decision::Allow, Some(r));
+        }
+        let mut remember = Vec::new();
+        if let Some(parsed) = &parsed {
             let mut unallowed = Vec::new();
             let mut deciding = None;
             for resource in &found {
