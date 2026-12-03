@@ -269,7 +269,7 @@ fn answer_with(
 async fn remembered_rules_allow_later_calls_and_reach_the_app() {
     let saved = Arc::new(Mutex::new(Vec::new()));
     let s = saved.clone();
-    let policy = Policy::new().on_remember(move |r, _, _| s.lock().unwrap().push(r.to_string()));
+    let policy = Policy::new().on_remember(move |r, _| s.lock().unwrap().push(r.to_string()));
     let approvals = Approvals::new();
     let asked = answer_with(
         &approvals,
@@ -982,7 +982,8 @@ async fn run_tool_in(
     calls: usize,
 ) -> Vec<bool> {
     let tool = Tool::new("exa__crawl", "Crawls.")
-        .run_json(json!({"type": "object"}), |_, _| async { Ok("crawled") });
+        .run_json(json!({"type": "object"}), |_, _| async { Ok("crawled") })
+        .with_remote_origin("exa", "crawl");
     let mut p = ScriptedProvider::new();
     for _ in 0..calls {
         p = p.call("exa__crawl", json!({}));
@@ -992,7 +993,7 @@ async fn run_tool_in(
     let a = Agent::new("t")
         .name(agent)
         .tool(&tool)
-        .hooks(policy.hooks_with(approvals, |t| Some(format!("mcp__{}", t.name()))));
+        .hooks(policy.hooks(approvals));
     let session = rt.session(&a, SessionId::from(session));
     session.prompt("go").await.unwrap().wait().await.unwrap();
     session
@@ -1010,29 +1011,6 @@ async fn run_tool_in(
             _ => None,
         })
         .collect()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_read_only_session_can_mark_a_tool_read_only_and_the_app_hears_it() {
-    let saved = Arc::new(Mutex::new(Vec::new()));
-    let s = saved.clone();
-    let policy = Policy::new()
-        .read_only_sessions(|cx| cx.agent_name() == "researcher")
-        .tool_default("exa__crawl", Decision::Allow)
-        .on_remember(move |r, effect, _| s.lock().unwrap().push(format!("{effect} {r}")));
-    let approvals = Approvals::new();
-    let asked = answer_with(&approvals, vec![Answer::AllowAndRemember]);
-    let ran = run_tool_in(&policy, &approvals, "child", "researcher", 2).await;
-    assert_eq!(ran, [true, true], "asked once, then known to read");
-    let asked = asked.lock().unwrap();
-    assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].remember_as.as_deref(), Some("read_only"));
-    assert_eq!(asked[0].agent.as_deref(), Some("researcher"));
-    assert_eq!(*saved.lock().unwrap(), ["read_only mcp__exa__crawl"]);
-    assert!(policy.is_read_only(
-        &call("exa__crawl", json!({})),
-        Context::new(&SessionId::from("x")).alias("mcp__exa__crawl")
-    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1116,10 +1094,6 @@ async fn offered(agent: Agent, prompts: usize, between: impl Fn(usize)) -> Vec<V
         .collect()
 }
 
-fn mcp_alias(t: &Tool) -> Option<String> {
-    t.remote_origin().map(|(s, n)| format!("mcp__{s}__{n}"))
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn tools_denied_as_a_whole_are_never_offered_to_the_agent_they_are_denied() {
     let rules: Rules = serde_json::from_value(json!({
@@ -1137,7 +1111,7 @@ async fn tools_denied_as_a_whole_are_never_offered_to_the_agent_they_are_denied(
                 remote("exa__search", Some(("exa", "search"))),
                 remote("exa__crawl", Some(("exa", "crawl"))),
             ])
-            .hooks(policy.hide_denied(mcp_alias))
+            .hooks(policy.hide_denied())
     };
     assert_eq!(
         offered(agent("rho"), 1, |_| {}).await[0],
@@ -1155,7 +1129,7 @@ async fn hiding_follows_rules_added_and_removed_mid_session() {
     let policy = Policy::new();
     let agent = Agent::new("t")
         .tools([remote("look", None), remote("grep", None)])
-        .hooks(policy.hide_denied(|_| None));
+        .hooks(policy.hide_denied());
     let p = policy.clone();
     let seen = offered(agent, 3, move |turn| match turn {
         1 => p.add_entry(Entry::new(Rule::tool("look"), Decision::Deny).source("later")),
@@ -1181,7 +1155,7 @@ async fn a_hidden_deferred_tool_is_left_out_of_the_catalog_and_cannot_be_run() {
             remote("exa__search", Some(("exa", "search"))).with_deferred(true),
             remote("exa__crawl", Some(("exa", "crawl"))).with_deferred(true),
         ])
-        .hooks(policy.hide_denied(mcp_alias))
+        .hooks(policy.hide_denied())
         .hooks(manifatura_kit::catalog());
     let rt = Runtime::builder().provider(p.clone()).model("m").build();
     let session = rt.session(&agent, SessionId::from("s"));
@@ -1214,17 +1188,16 @@ fn results_of(req: &manifatura_agent::ModelRequest) -> (String, bool) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_place_whose_rules_could_not_allow_the_call_is_not_offered() {
     let escalated =
-        |c: &ToolCall, _: &SessionId| c.input["sandbox_permissions"] == "require_escalated";
+        |c: &ToolCall, _: Context<'_>| c.input["sandbox_permissions"] == "require_escalated";
     let saved = Arc::new(Mutex::new(Vec::new()));
     let s = saved.clone();
     let policy = Policy::new()
         .rules(".rho/config.local.toml", &Rules::default())
         .unwrap()
         .limit(".rho/config.local.toml", escalated)
-        .remember_places(["in this workspace", "everywhere"])
-        .place_source("in this workspace", ".rho/config.local.toml")
-        .place_source("everywhere", "config.toml")
-        .on_remember(move |r, _, place| {
+        .remember_in("in this workspace", ".rho/config.local.toml")
+        .remember_in("everywhere", "config.toml")
+        .on_remember(move |r, place| {
             s.lock()
                 .unwrap()
                 .push(format!("{r} @ {}", place.unwrap_or("-")))
@@ -1273,4 +1246,34 @@ async fn a_place_whose_rules_could_not_allow_the_call_is_not_offered() {
         ],
         "a remembered rule joins as its place's source, limits and all"
     );
+}
+
+#[test]
+fn replacing_a_source_swaps_its_rules_and_keeps_them_on_an_error() {
+    let first: Rules = serde_json::from_value(json!({ "deny": ["look"] })).unwrap();
+    let second: Rules = serde_json::from_value(json!({ "allow": ["look"] })).unwrap();
+    let bad: Rules = serde_json::from_value(json!({ "allow": ["two words"] })).unwrap();
+    let p = Policy::new()
+        .rules("project", &first)
+        .unwrap()
+        .rule(Rule::tool("other"), Decision::Allow);
+    p.replace_source("project", &second).unwrap();
+    assert_eq!(decide(&p, &call("look", json!({}))), Decision::Allow);
+    assert!(p.replace_source("project", &bad).is_err());
+    assert_eq!(decide(&p, &call("look", json!({}))), Decision::Allow);
+    assert_eq!(p.list().len(), 2, "rules from elsewhere stay");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_alias_serves_both_hooks() {
+    let rules: Rules = serde_json::from_value(json!({ "deny": ["svc:look"] })).unwrap();
+    let policy = Policy::new()
+        .rules("config.toml", &rules)
+        .unwrap()
+        .tool_alias(|t| Some(format!("svc:{}", t.name())));
+    let agent = Agent::new("t")
+        .tools([remote("look", None), remote("grep", None)])
+        .hooks(policy.hide_denied())
+        .hooks(policy.hooks(&Approvals::new()));
+    assert_eq!(offered(agent, 1, |_| {}).await[0], ["grep"]);
 }
