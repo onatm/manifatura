@@ -5,6 +5,12 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
+## Unreleased
+
+### manifatura-policy
+
+- `Policy::guard(name, when)` asks about the calls `when` picks whatever the rules allow: only a `deny` rule decides before it, and its question gives `name` as the reason and offers no rule to remember. `Verdict::guard` names the guard that asked, and `Policy::guards` lists them.
+
 ## 0.6.0
 
 ### manifatura-agent
