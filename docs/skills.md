@@ -78,6 +78,7 @@ tools.extend(skills.tool()); // with the other tools, so the prompt carries its 
 let instructions = SystemPrompt::new(BASE).tools(&tools).skills(&skills).build();
 let agent = Agent::new(instructions)
     .tools(tools)
+    .hooks(skills.hooks()) // each skill loads once
     .hooks(manifatura::kit::compaction::trim_results(8_000, 2_000));
 ```
 
@@ -92,3 +93,5 @@ Apps often let the user start a skill themselves, with `/release-notes` or simil
 ## Skills and the context
 
 The catalog is part of the system prompt, so it is fixed when the session starts and the prompt cache stays warm; skills added later appear in the next session. A skill's instructions apply for the rest of the task, so the `skill` tool [keeps its results](tools.md#flags): `kit::compaction::drop_old_results` and `trim_results` leave them whole when they drop or shorten old tool output.
+
+The tool's guideline tells the model a loaded skill stays in force, but models trained to load a skill again on every turn still do. `skills.hooks()` stops that: a call for a skill the tool already loaded in the session gets a one-line note that its instructions are still in the context. A compaction forgets what was loaded, since its summary may have dropped the instructions, so the next call loads them in full. Skills the user starts with `activation` are not tracked.

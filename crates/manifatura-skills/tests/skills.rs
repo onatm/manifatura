@@ -274,9 +274,12 @@ async fn the_tool_offers_only_known_names_and_the_prompt_lists_them() {
         .build();
     assert_eq!(
         prompt,
-        "Base.\n\nGuidelines:\n- When a task matches a skill in the Skills section, load it \
-         with `skill` before you start, then follow its instructions.\n\n# Skills\n\nLoad \
-         these with the skill tool:\n\n- plan: Plan.\n- tour: Explain a codebase.\n\nExtra.\n"
+        "Base.\n\nGuidelines:\n- Load a skill with `skill` before you start when the task \
+         clearly is what it does: its description names the kind of work you are asked for, not \
+         just the same subject. A skill the user names always applies. A loaded skill stays in \
+         force for the rest of the conversation: do not load it again. When no skill fits, work \
+         without one.\n\n# Skills\n\nLoad these with the skill tool:\n\n- plan: Plan.\n- \
+         tour: Explain a codebase.\n\nExtra.\n"
     );
     assert_eq!(
         SystemPrompt::new("Base.")
@@ -360,4 +363,97 @@ async fn trimming_keeps_skill_instructions_whole() {
         "{}",
         &outputs[1][..100]
     );
+}
+
+/// The skill tool's outputs in the last request, in order.
+fn skill_outputs(p: &ScriptedProvider) -> Vec<String> {
+    p.requests()
+        .last()
+        .unwrap()
+        .messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter_map(|c| match c {
+            Content::ToolResult { output, .. } => Some(output.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_loaded_skill_is_not_loaded_again_until_a_compaction() {
+    let set = SkillSet::of([
+        builtin("tour", "Explain a codebase."),
+        builtin("plan", "Plan."),
+    ]);
+    let p = ScriptedProvider::new()
+        .call(SKILL_TOOL, json!({"name": "tour"}))
+        .call(SKILL_TOOL, json!({"name": "tour"}))
+        .call(SKILL_TOOL, json!({"name": "plan"}))
+        .text("done");
+    let rt = Runtime::builder().provider(p.clone()).build();
+    let agent = Agent::new("x")
+        .tools(set.tool())
+        .hooks(set.hooks())
+        // Compacting with a fixed summary needs no model.
+        .on(|_: hook::BeforeCompact, _| async {
+            hook::CompactDecision::Summary("earlier work".into())
+        });
+    let s = rt.session(&agent, SessionId::new());
+    s.prompt("go").await.unwrap().wait().await.unwrap();
+    let outputs = skill_outputs(&p);
+    assert!(outputs[0].contains("Built in."), "{}", outputs[0]);
+    assert!(
+        outputs[1].contains("already loaded") && !outputs[1].contains("Built in."),
+        "{}",
+        outputs[1]
+    );
+    assert!(
+        outputs[2].contains("Built in."),
+        "another skill loads: {}",
+        outputs[2]
+    );
+    assert_eq!(
+        s.state::<bool>("skills.loaded.tour").await.unwrap(),
+        Some(true)
+    );
+
+    struct Never;
+    #[async_trait]
+    impl Compactor for Never {
+        fn keep_recent_tokens(&self) -> u64 {
+            0
+        }
+        async fn summarize(&self, _: &CompactPlan, _: &CompactCx) -> Result<String, String> {
+            Err("not called".into())
+        }
+    }
+    s.compact(std::sync::Arc::new(Never), None).await.unwrap();
+    assert_eq!(s.state::<bool>("skills.loaded.tour").await.unwrap(), None);
+
+    // The provider's clones share one script.
+    let _ = p
+        .clone()
+        .call(SKILL_TOOL, json!({"name": "tour"}))
+        .text("done again");
+    s.prompt("again").await.unwrap().wait().await.unwrap();
+    let after = skill_outputs(&p);
+    assert!(
+        after.last().unwrap().contains("Built in."),
+        "after a compaction it loads in full: {}",
+        after.last().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn without_the_hooks_every_call_loads_the_skill() {
+    let set = SkillSet::of([builtin("tour", "Explain a codebase.")]);
+    let p = ScriptedProvider::new()
+        .call(SKILL_TOOL, json!({"name": "tour"}))
+        .call(SKILL_TOOL, json!({"name": "tour"}))
+        .text("done");
+    let rt = Runtime::builder().provider(p.clone()).build();
+    let s = rt.session(&Agent::new("x").tools(set.tool()), SessionId::new());
+    s.prompt("go").await.unwrap().wait().await.unwrap();
+    assert!(skill_outputs(&p).iter().all(|o| o.contains("Built in.")));
 }
