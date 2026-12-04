@@ -34,6 +34,8 @@
 //!     .build();
 //! let agent = Agent::new(instructions)
 //!     .tools(tools)
+//!     // A skill already in the context is not loaded again.
+//!     .hooks(skills.hooks())
 //!     // The skill tool keeps its results, so trimming leaves the instructions whole.
 //!     .hooks(compaction::trim_results(8_000, 2_000));
 //! # }
@@ -45,7 +47,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use manifatura_agent::{Env, FileKind, Tool, ToolError};
+use manifatura_agent::{Env, FileKind, Hooks, Tool, ToolError, ToolResult, hook};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -53,6 +55,9 @@ use manifatura_kit::context::{ContextFiles, SystemPrompt};
 
 /// The name of the tool that loads a skill's instructions.
 pub const SKILL_TOOL: &str = "skill";
+
+/// The session state keys marking the skills the [`SKILL_TOOL`] tool loaded, by name.
+const LOADED: &str = "skills.loaded.";
 
 /// The file that makes a directory a skill.
 pub const SKILL_FILE: &str = "SKILL.md";
@@ -461,12 +466,15 @@ impl SkillSet {
         Some(
             Tool::new(
                 SKILL_TOOL,
-                "Load a skill's instructions by name. Call it when a task matches a skill in \
-                 the Skills section, then follow what it returns.",
+                "Load a skill's instructions by name, then follow what it returns. A loaded \
+                 skill stays in force for the rest of the conversation.",
             )
             .guideline(format!(
-                "When a task matches a skill in the Skills section, load it with `{SKILL_TOOL}` \
-                 before you start, then follow its instructions."
+                "Load a skill with `{SKILL_TOOL}` before you start when the task clearly is what \
+                 it does: its description names the kind of work you are asked for, not just the \
+                 same subject. A skill the user names always applies. A loaded skill stays in \
+                 force for the rest of the conversation: do not load it again. When no skill \
+                 fits, work without one."
             ))
             .keep_results()
             .run_json(schema, move |input: Value, cx| {
@@ -482,7 +490,10 @@ impl SkillSet {
                         .await
                         .filter(|_| known)
                     {
-                        Some(text) => Ok(text),
+                        Some(text) => {
+                            cx.set_state(format!("{LOADED}{name}"), true);
+                            Ok(text)
+                        }
                         None => Err(ToolError::msg(format!(
                             "no skill {name:?}; the skills are: {}",
                             set.for_model()
@@ -494,6 +505,40 @@ impl SkillSet {
                 }
             }),
         )
+    }
+
+    /// Hooks that load each skill once, as the [Agent Skills](https://agentskills.io) guide
+    /// advises: a [`SKILL_TOOL`] call for a skill the tool already loaded in the session is
+    /// answered with a short note instead of the instructions again, since they are still in
+    /// the context. A compaction forgets what was loaded, as its summary may have dropped the
+    /// instructions, so the next call loads them in full. Register them beside the
+    /// [tool](Self::tool); without them every call loads the skill.
+    pub fn hooks(&self) -> Hooks {
+        Hooks::new()
+            .on(|e: hook::ToolCall, cx| {
+                let name = (e.call.name == SKILL_TOOL)
+                    .then(|| e.call.input.get("name").and_then(Value::as_str))
+                    .flatten()
+                    .filter(|name| cx.state::<bool>(&format!("{LOADED}{name}")) == Some(true))
+                    .map(str::to_owned);
+                async move {
+                    match name {
+                        Some(name) => hook::Decision::Result(ToolResult::ok(format!(
+                            "The skill {name:?} is already loaded earlier in this conversation; \
+                             its instructions there still apply."
+                        ))),
+                        None => hook::Decision::Run(e),
+                    }
+                }
+            })
+            .on(|_: hook::Compacted, cx| {
+                for key in cx.state_map().into_keys() {
+                    if key.starts_with(LOADED) {
+                        cx.clear_state(key);
+                    }
+                }
+                async {}
+            })
     }
 
     /// The skills' names.

@@ -11,6 +11,11 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 - `Policy::guard(name, when)` asks about the calls `when` picks whatever the rules allow: only a `deny` rule decides before it, and its question gives `name` as the reason and offers no rule to remember. `Verdict::guard` names the guard that asked, and `Policy::guards` lists them.
 
+### manifatura-skills
+
+- `SkillSet::hooks` answers a call for a skill already loaded in the session with a one-line note instead of its instructions again, and forgets what was loaded after a compaction.
+- The `skill` tool's guideline asks for a skill only when the task clearly is what it does, and says a loaded skill stays in force.
+
 ## 0.6.0
 
 ### manifatura-agent
