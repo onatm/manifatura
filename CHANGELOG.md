@@ -5,6 +5,12 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
+## Unreleased
+
+### manifatura-kit
+
+- `Request::once` marks a question that may allow only this call: a UI shows neither "always" nor anything to remember.
+
 ## 0.6.0
 
 ### manifatura-agent

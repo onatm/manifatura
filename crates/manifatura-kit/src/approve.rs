@@ -163,6 +163,10 @@ pub struct Request {
     /// The agent making the call, such as a subagent's name, when it is worth saying.
     #[serde(default)]
     pub agent: Option<String>,
+    /// Only this call may be allowed: offer neither "always" nor anything to remember. A hook
+    /// that asks with it treats any answer that allows as [`Answer::Allow`].
+    #[serde(default)]
+    pub once: bool,
 }
 
 impl Request {
@@ -177,6 +181,7 @@ impl Request {
             remember: None,
             places: Vec::new(),
             agent: None,
+            once: false,
         }
     }
 
@@ -201,6 +206,12 @@ impl Request {
     /// The agent making the call.
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
         self.agent = Some(agent.into());
+        self
+    }
+
+    /// Allows only this call: no "always", nothing to remember.
+    pub fn once(mut self) -> Self {
+        self.once = true;
         self
     }
 
