@@ -443,24 +443,6 @@ impl Inner {
     }
 }
 
-impl Inner {
-    /// Whether `entry` applies to `call` in `cx`: its agent, its tool, and no limit on its
-    /// source that keeps it from granting this call.
-    fn applies(&self, entry: &Entry, call: &ToolCall, cx: Context<'_>) -> bool {
-        entry.applies_to(cx.agent)
-            && entry.matches_tool(&call.name, cx.alias)
-            && !(entry.decision == Decision::Allow
-                && self.limited(entry.source.as_deref(), call, cx))
-    }
-
-    /// Whether a limit keeps `source`'s rules from allowing `call`.
-    fn limited(&self, source: Option<&str>, call: &ToolCall, cx: Context<'_>) -> bool {
-        self.limits
-            .iter()
-            .any(|(limited, when)| source == Some(limited.as_str()) && when(call, cx))
-    }
-}
-
 impl std::fmt::Debug for Policy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let inner = self.0.read().unwrap();
@@ -629,37 +611,6 @@ impl Policy {
     /// at once, and a question leaves the place out when a [`limit`](Self::limit) keeps
     /// `source` from allowing the call, since a rule kept there could never allow it.
     pub fn remember_in(self, place: impl Into<String>, source: impl Into<String>) -> Self {
-        let (place, source) = (place.into(), source.into());
-        self.edit(|i| i.places.push((place, source)))
-    }
-
-    /// The places a question about `call` offers: those whose rules could allow it.
-    fn offered_places(&self, call: &ToolCall, cx: Context<'_>) -> Vec<String> {
-        let inner = self.0.read().unwrap();
-        inner
-            .places
-            .iter()
-            .filter(|(_, source)| !inner.limited(Some(source), call, cx))
-            .map(|(place, _)| place.clone())
-            .collect()
-    }
-
-    /// Lets a call of a tool that is not a command tool, which asks with no rule deciding it,
-    /// offer a rule for the whole tool to remember, by its alias where it has one
-    /// (`mcp__server__tool`), when `when` is true. Commands offer rules by prefix whatever this
-    /// says.
-    pub fn remember_tools(
-        self,
-        when: impl Fn(&ToolCall, Context<'_>) -> bool + Send + Sync + 'static,
-    ) -> Self {
-        self.edit(|i| i.remember_tools = Some(Arc::new(when)))
-    }
-
-    /// Says that rules remembered in `place` load as `source` from then on. A question does not
-    /// offer a place whose source a [`limit`](Self::limit) keeps from granting the call, since a
-    /// rule kept there could never allow it: a project's file, say, for a command leaving the
-    /// sandbox.
-    pub fn place_source(self, place: impl Into<String>, source: impl Into<String>) -> Self {
         let (place, source) = (place.into(), source.into());
         self.edit(|i| i.places.push((place, source)))
     }
