@@ -57,15 +57,25 @@ deny = ["mcp__github__*"]
 A rule names a tool (`*` matches any run of characters) and, for a tool that runs shell commands, a command prefix in parentheses. A tool from an MCP server also goes by `mcp__<server>__<tool>` (`kit::tool_alias`; `Policy::tool_alias` gives another). `exec_command` is the built-in command tool (`Policy::command_tool` adds others). A command line is split with tree-sitter-bash into the simple commands it runs, through `&&`, pipes, subshells, conditionals and loops, without wrappers such as `timeout` or `VAR=value`, and each is checked:
 
 1. A `deny` rule matching the tool or any of the commands, even one inside `$(…)`, denies.
-2. Otherwise an `ask` rule asks.
-3. An `allow` rule for the tool allows. For a command line, every command must be allowed by a rule, and the line must hold nothing that is only known when it runs: a command substitution, a function, a program named by a variable.
-4. Otherwise the defaults decide, in the order given, then the overall default (ask, unless set).
+2. Otherwise a guard (`Policy::guard`) that picks the call asks.
+3. Otherwise an `ask` rule asks.
+4. An `allow` rule for the tool allows. For a command line, every command must be allowed by a rule, and the line must hold nothing that is only known when it runs: a command substitution, a function, a program named by a variable.
+5. Otherwise the defaults decide, in the order given, then the overall default (ask, unless set).
 
 The policy knows nothing of what a tool or command does: what an agent may do is the tools it has, the environment they run in, and these rules.
 
 Rules can come from several sources, such as a user's config file and a project's: `Policy::rules(source, &rules)` keeps where each came from, and every source's rules are checked together in that order, so a `deny` in one beats an `allow` in another and an `allow` never carves an exception out of a `deny`. `Rules::restrictions` keeps only `ask` and `deny`, for a source that may not grant, and `Rules::grants` lists the `allow` rules it left out.
 
 Rules under `[agents.<name>]` apply only in sessions of the agent with that name (`Agent::name`); the rest apply to every agent. `Policy::decide` takes a `Context`: the session, the agent and, optionally, another name rules may use for the tool. The functions given to `when`, `when_named` and `limit` take the call and that `Context`.
+
+`Policy::guard(name, when)` is for calls too dangerous to allow by rule, such as deleting a tree of files. `when` takes the call and the `Context`, as `when` does. Only a `deny` rule decides before a guard, so no `allow` rule or default lets a guarded call run unasked. Its question gives `name` as the reason and offers no rule to remember, since none could allow the call; "always" still holds for the same call in the session, as for any question. `Verdict::guard` names the guard that asked, and `Policy::guards` lists them.
+
+```rust
+let policy = Policy::new()
+    .guard("it deletes files recursively", |call, _| deletes_tree(call))
+    .tool_default("exec_command", Decision::Allow)
+    .default(Decision::Ask);
+```
 
 `Policy::limit(source, when)` keeps one source's `allow` rules from applying to the calls `when` picks, while its `ask` and `deny` rules still do: a project's rules may allow commands in a sandbox but not let them out of it. `Policy::remove_source` drops a source's rules from a policy in use, and `Policy::replace_source` swaps them for others at once, as when a source is trusted or no longer is.
 

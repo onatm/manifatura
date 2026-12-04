@@ -830,3 +830,69 @@ async fn one_alias_serves_both_hooks() {
         .hooks(policy.hooks(&Approvals::new()));
     assert_eq!(offered(agent, 1, |_| {}).await[0], ["grep"]);
 }
+
+/// Whether `call` is a command line starting with `prefix`.
+fn starts(call: &ToolCall, prefix: &str) -> bool {
+    call.input["cmd"]
+        .as_str()
+        .is_some_and(|l| l.starts_with(prefix))
+}
+
+#[test]
+fn a_guard_asks_before_allow_rules_and_defaults_but_after_deny() {
+    let rules: Rules = serde_json::from_value(json!({
+        "allow": ["exec_command(rm)", "exec_command(git push)"],
+        "deny": ["exec_command(git push --mirror)"]
+    }))
+    .unwrap();
+    let p = Policy::new()
+        .rules("test", &rules)
+        .unwrap()
+        .guard("deletes files", |c, _| starts(c, "rm"))
+        .guard("pushes", |c, _| starts(c, "git push"))
+        .tool_default("exec_command", Decision::Allow);
+    let v = p.decide(&cmd("rm -rf build"), Context::new(&SessionId::from("s")));
+    assert_eq!(
+        v.decision,
+        Decision::Ask,
+        "an allow rule does not pass a guard"
+    );
+    assert_eq!(v.guard.as_deref(), Some("deletes files"));
+    assert!(v.remember.is_empty());
+    assert_eq!(
+        decide(&p, &cmd("git push --mirror")),
+        Decision::Deny,
+        "deny decides first"
+    );
+    assert_eq!(decide(&p, &cmd("git push origin")), Decision::Ask);
+    assert_eq!(decide(&p, &cmd("ls")), Decision::Allow, "unguarded");
+    assert_eq!(p.guards(), ["deletes files", "pushes"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guard_asks_whatever_the_rules_allow_and_offers_nothing_to_remember() {
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let s = saved.clone();
+    let policy = Policy::new()
+        .rule(Rule::command("exec_command", ["rm"]), Decision::Allow)
+        .guard("deletes files", |c, _| starts(c, "rm -r"))
+        .on_remember(move |r, _| s.lock().unwrap().push(r.to_string()));
+    let approvals = Approvals::new();
+    let asked = answer_with(
+        &approvals,
+        vec![Answer::AllowAndRemember, Answer::Deny(None)],
+    );
+    let results = run(
+        &policy,
+        &approvals,
+        &["rm -r a", "rm -r a", "rm -r b", "rm c"],
+    )
+    .await;
+    let ran: Vec<bool> = results.iter().map(|(_, error)| !error).collect();
+    assert_eq!(ran, [true, true, false, true], "{results:?}");
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 2, "the same call again holds for the session");
+    assert!(asked.iter().all(|r| r.remember.is_none()));
+    assert_eq!(asked[0].reason.as_deref(), Some("deletes files"));
+    assert!(saved.lock().unwrap().is_empty(), "nothing is remembered");
+}

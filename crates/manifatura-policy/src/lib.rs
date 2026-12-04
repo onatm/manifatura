@@ -27,8 +27,9 @@
 //!
 //! How a call is decided, over the rules from every source that apply to the call's agent:
 //!
-//! 1. Rules: a `deny` rule that matches the call (or, for a command, any simple command in
-//!    it) denies it; otherwise an `ask` rule asks. An `allow` rule allows a call of a tool it
+//! 1. Rules and guards: a `deny` rule that matches the call (or, for a command, any simple
+//!    command in it) denies it; otherwise a [`Policy::guard`] that picks it asks, offering
+//!    nothing to remember; otherwise an `ask` rule asks. An `allow` rule allows a call of a tool it
 //!    names; for a command, every simple command must be allowed by a rule, and the line must
 //!    not be opaque. So a `deny` in one source beats an `allow` in another, and no rule carves
 //!    an exception out of a `deny`.
@@ -350,6 +351,8 @@ pub struct Verdict {
     /// For a call that asks: the rules that would allow it next time, if it is safe to offer
     /// them.
     pub remember: Vec<Rule>,
+    /// The guard that asks, if one does ([`Policy::guard`]).
+    pub guard: Option<String>,
 }
 
 /// Who makes a call: the session, the agent running it, and another name the tool goes by
@@ -402,6 +405,8 @@ struct Inner {
     entries: Vec<Entry>,
     /// Each with its name, if it was given one, for listing.
     defaults: Vec<(Option<String>, When, Decision)>,
+    /// Calls that ask whatever the rules allow, by name.
+    guards: Vec<(String, When)>,
     default: Decision,
     /// Tools that run shell commands, by the input field holding the command.
     command_fields: HashMap<String, String>,
@@ -463,6 +468,7 @@ impl Policy {
         Self(Arc::new(RwLock::new(Inner {
             entries: Vec::new(),
             defaults: Vec::new(),
+            guards: Vec::new(),
             default: Decision::Ask,
             command_fields: [("exec_command", "cmd")]
                 .into_iter()
@@ -543,6 +549,26 @@ impl Policy {
             .collect();
         out.push((None, inner.default));
         out
+    }
+
+    /// Asks about every call for which `when` is true, whatever the rules allow: only a `deny`
+    /// rule decides before it, so no `allow` rule or default lets such a call run unasked, and
+    /// the question offers no rule to remember. For calls too dangerous to allow by rule, such
+    /// as deleting a tree of files; `name` is the question's reason. An "always" answer still
+    /// holds for the same call in the session, as for any question.
+    pub fn guard(
+        self,
+        name: impl Into<String>,
+        when: impl Fn(&ToolCall, Context<'_>) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let name = name.into();
+        self.edit(|i| i.guards.push((name, Arc::new(when))))
+    }
+
+    /// The guards' names, in the order added.
+    pub fn guards(&self) -> Vec<String> {
+        let inner = self.0.read().unwrap();
+        inner.guards.iter().map(|(name, _)| name.clone()).collect()
     }
 
     /// Decides what nothing else decides (default: ask).
@@ -697,6 +723,7 @@ impl Policy {
             decision,
             rule,
             remember: Vec::new(),
+            guard: None,
         };
 
         let parsed = line.as_deref().map(shell::parse);
@@ -711,6 +738,12 @@ impl Policy {
         };
         if let Some(r) = tool_rule(Decision::Deny).or_else(|| command_rule(Decision::Deny)) {
             return verdict(Decision::Deny, Some(r));
+        }
+        if let Some((name, _)) = inner.guards.iter().find(|(_, when)| when(call, cx)) {
+            return Verdict {
+                guard: Some(name.clone()),
+                ..verdict(Decision::Ask, None)
+            };
         }
         if let Some(r) = tool_rule(Decision::Ask).or_else(|| command_rule(Decision::Ask)) {
             return verdict(Decision::Ask, Some(r));
@@ -778,6 +811,7 @@ impl Policy {
             } else {
                 Vec::new()
             },
+            guard: None,
         }
     }
 
@@ -872,7 +906,9 @@ impl Policy {
                 let mut request = Request::new(cx.session_id().clone(), e.call.clone())
                     .scope(scope)
                     .agent(cx.agent_name());
-                if let Some(j) = e.call.input["justification"].as_str() {
+                if let Some(guard) = &v.guard {
+                    request = request.reason(guard.clone());
+                } else if let Some(j) = e.call.input["justification"].as_str() {
                     request = request.reason(j);
                 } else if let Some(r) = &v.rule {
                     request = request.reason(format!("rule {r} asks"));
