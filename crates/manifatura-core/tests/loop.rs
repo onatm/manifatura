@@ -432,6 +432,100 @@ async fn branch_continues_from_an_earlier_entry() {
     assert!(s.branch(Some("nope".into())).await.is_err());
 }
 
+/// A store that fails one append: the first batch of at least `min` entries, after keeping
+/// `keep` of them.
+struct Failing {
+    inner: MemoryStore,
+    min: usize,
+    keep: usize,
+    armed: AtomicBool,
+}
+
+impl Failing {
+    fn new(min: usize, keep: usize) -> Arc<Self> {
+        Arc::new(Self {
+            inner: MemoryStore::new(),
+            min,
+            keep,
+            armed: AtomicBool::new(false),
+        })
+    }
+}
+
+#[async_trait]
+impl Store for Failing {
+    async fn append(&self, session: &SessionId, entries: &[Entry]) -> Result<(), StoreError> {
+        if entries.len() >= self.min && self.armed.swap(false, Ordering::SeqCst) {
+            self.inner.append(session, &entries[..self.keep]).await?;
+            return Err(StoreError::new("disk full"));
+        }
+        self.inner.append(session, entries).await
+    }
+    async fn load(&self, session: &SessionId) -> Result<Vec<Entry>, StoreError> {
+        self.inner.load(session).await
+    }
+    async fn list(&self) -> Result<Vec<SessionMeta>, StoreError> {
+        self.inner.list().await
+    }
+}
+
+/// Every tree entry's parent is stored, and a new runtime over the store sees what `s` sees.
+async fn assert_consistent(s: &Session, store: Arc<dyn Store>, agent: &Agent) {
+    let entries = store.load(s.id()).await.unwrap();
+    for e in &entries {
+        if let Some(parent) = &e.parent_id {
+            assert!(entries.iter().any(|p| &p.id == parent), "orphan {e:?}");
+        }
+    }
+    let reopened = runtime(&ScriptedProvider::new(), store).session(agent, s.id().clone());
+    assert_eq!(
+        texts(&reopened.history().await.unwrap()),
+        texts(&s.history().await.unwrap())
+    );
+}
+
+#[tokio::test]
+async fn a_failed_append_leaves_nothing_unsaved_in_the_context() {
+    let store = Failing::new(1, 0);
+    let p = ScriptedProvider::new().text("r1").text("r2");
+    let rt = runtime(&p, store.clone());
+    let agent = Agent::new("x");
+    let s = rt.session(&agent, SessionId::new());
+    s.prompt("a").await.unwrap().wait().await.unwrap();
+
+    store.armed.store(true, Ordering::SeqCst);
+    assert!(s.prompt("lost").await.unwrap().wait().await.is_err());
+    assert_eq!(texts(&s.history().await.unwrap()), ["a", "r1"]);
+
+    s.prompt("b").await.unwrap().wait().await.unwrap();
+    assert_eq!(texts(&p.requests()[1].messages), ["a", "r1", "b"]);
+    assert_consistent(&s, store, &agent).await;
+}
+
+#[tokio::test]
+async fn a_partly_stored_batch_is_read_back_before_the_next_job() {
+    // The tool's result and its state write go in one batch; only the result is kept.
+    let store = Failing::new(2, 1);
+    let p = ScriptedProvider::new()
+        .call("lookup_order", json!({"order_id": "9"}))
+        .text("after")
+        .text("r2");
+    let rt = runtime(&p, store.clone());
+    let agent = Agent::new("x").tool(lookup());
+    let s = rt.session(&agent, SessionId::new());
+    store.armed.store(true, Ordering::SeqCst);
+    assert!(s.prompt("a").await.unwrap().wait().await.is_err());
+
+    // The stored result is in the context; the state write that was not stored is not.
+    assert_eq!(s.state::<String>("last_order").await.unwrap(), None);
+    let history = s.history().await.unwrap();
+    assert_eq!(history.last().unwrap().role, Role::Tool);
+
+    s.prompt("b").await.unwrap().wait().await.unwrap();
+    assert_eq!(p.requests()[1].messages.last().unwrap().text(), "b");
+    assert_consistent(&s, store, &agent).await;
+}
+
 #[tokio::test]
 async fn model_and_reasoning_changes_persist() {
     let store = mem();

@@ -13,6 +13,14 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 - `manifatura-agent` is now `manifatura-core`: depend on `manifatura-core` and write `manifatura_core::` in place of `manifatura_agent::`. Nothing else changes, and code that uses the `manifatura` facade is unaffected. `manifatura-agent` is no longer published.
 
+#### Changes
+
+- A session adds entries to its context only once the store has them. When an append fails, the session reads the store again before its next job, so the next entry never follows one the store does not have, and reopening the session shows what the live one did.
+
+### manifatura-store
+
+- `JsonlStore` mends a file after a write fails partway, before its next append, instead of writing onto the torn line.
+
 ## 0.6.1
 
 ### manifatura-policy
