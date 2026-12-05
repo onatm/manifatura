@@ -256,6 +256,7 @@ fn open(rt: &Arc<RtInner>, agent: &Agent, id: SessionId) -> Session {
         initial: Mutex::new(None),
         queue: Mutex::default(),
         ops: Mutex::default(),
+        stale: Mutex::default(),
     });
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(worker(shared.clone(), rx));
@@ -324,6 +325,15 @@ pub(crate) struct Shared {
     /// message is either taken by the turn or refused, never accepted and then lost.
     pub(crate) queue: Mutex<Queue>,
     pub(crate) ops: Mutex<Ops>,
+    /// Set when an append failed: the store may hold part of the batch, so the context is
+    /// projected from the store again before the next job.
+    stale: Mutex<Option<Stale>>,
+}
+
+/// What an append that failed knew: the leaf before it, and the tree entries it tried to add.
+pub(crate) struct Stale {
+    leaf: Option<String>,
+    ids: Vec<String>,
 }
 
 /// Messages for the running turn.
@@ -335,6 +345,41 @@ pub(crate) struct Queue {
 }
 
 impl Shared {
+    /// Records that an append of `entries` after `leaf` failed.
+    pub(crate) fn mark_stale(&self, leaf: Option<String>, entries: &[Entry]) {
+        let ids = entries
+            .iter()
+            .filter(|e| !e.record.is_meta())
+            .map(|e| e.id.clone())
+            .collect();
+        *self.stale.lock().unwrap() = Some(Stale { leaf, ids });
+    }
+
+    /// After a failed append, the context as the store has it: at the last entry of the failed
+    /// batch the store kept, or where it was before the batch when it kept none.
+    async fn reconcile(&self, live: &mut Live) -> Result<(), StoreError> {
+        let Some(stale) = self.stale.lock().unwrap().take() else {
+            return Ok(());
+        };
+        let entries = match self.rt.store.load(&self.id).await {
+            Ok(entries) => entries,
+            Err(e) => {
+                *self.stale.lock().unwrap() = Some(stale);
+                return Err(e);
+            }
+        };
+        let leaf = stale
+            .ids
+            .iter()
+            .rev()
+            .find(|id| entries.iter().any(|e| &e.id == *id))
+            .cloned()
+            .or(stale.leaf);
+        *live = Live::project_at(&entries, leaf.as_deref());
+        self.publish_status(live);
+        Ok(())
+    }
+
     /// Loads the session once and writes the header for a new session.
     async fn init(&self) -> Result<(), Error> {
         let r = self
@@ -816,6 +861,10 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
             live = Some(l);
         }
         let live = live.as_mut().unwrap();
+        if let Err(e) = shared.reconcile(live).await {
+            job.fail(e.into());
+            continue;
+        }
         match job {
             Job::Turn(job) => {
                 shared.queue.lock().unwrap().running = true;

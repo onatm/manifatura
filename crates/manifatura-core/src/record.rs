@@ -257,6 +257,10 @@ impl From<serde_json::Error> for StoreError {
 pub trait Store: Send + Sync {
     /// Appends in order. Implementations choose their own flushing; nothing in the framework
     /// asks for `fsync`.
+    ///
+    /// After an error, part of the batch may be stored: a store need not undo it, but what
+    /// [`load`](Self::load) returns must stay readable. The session reads the store again before
+    /// its next job, and goes on from the last entry of the batch the store kept.
     async fn append(&self, session: &SessionId, entries: &[Entry]) -> Result<(), StoreError>;
     /// Every entry of a session, in the order appended; empty for a session never written.
     async fn load(&self, session: &SessionId) -> Result<Vec<Entry>, StoreError>;

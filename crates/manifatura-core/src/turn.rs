@@ -677,14 +677,25 @@ pub(crate) async fn append(
     if records.is_empty() {
         return Ok(());
     }
+    // Chained here, applied only once stored: the context never holds an entry the store may not.
+    let mut leaf = live.leaf.clone();
     let mut entries = Vec::with_capacity(records.len());
     for r in records {
-        let parent = if r.is_meta() { None } else { live.leaf.clone() };
-        let e = Entry::new(parent, r);
-        live.apply(&e);
+        let meta = r.is_meta();
+        let e = Entry::new(if meta { None } else { leaf.clone() }, r);
+        if !meta {
+            leaf = Some(e.id.clone());
+        }
         entries.push(e);
     }
-    shared.rt.store.append(&shared.id, &entries).await?;
+    if let Err(e) = shared.rt.store.append(&shared.id, &entries).await {
+        // Some of the batch may be stored: the session reads the store again before its next job.
+        shared.mark_stale(live.leaf.clone(), &entries);
+        return Err(e);
+    }
+    for e in &entries {
+        live.apply(e);
+    }
     shared.publish_status(live);
     Ok(())
 }

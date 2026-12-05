@@ -127,10 +127,21 @@ impl Store for JsonlStore {
                 open.insert(session.clone(), BufWriter::with_capacity(16 * 1024, file));
             }
             let w = open.get_mut(&session).unwrap();
-            w.write_all(&buf)?;
-            w.flush()?;
-            if sync {
-                w.get_ref().sync_data()?;
+            let written = w.write_all(&buf).and_then(|()| w.flush()).and_then(|()| {
+                if sync {
+                    w.get_ref().sync_data()
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(e) = written {
+                // Part of the batch may be in the file, and the rest still buffered. Drop the
+                // buffer unwritten, so the file is opened again, and a torn last line mended,
+                // before the next append.
+                if let Some(w) = open.remove(&session) {
+                    let _ = w.into_parts();
+                }
+                return Err(e.into());
             }
             if let Some(label) = label {
                 // Whole or not at all: a reader never sees half a label.
@@ -412,6 +423,31 @@ mod tests {
         let loaded = store.load(&id).await.unwrap();
         assert_eq!(loaded.len(), 4);
         assert_eq!(loaded[2], e[2]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_is_mended_before_the_next_append() {
+        let dir = tmp("failed-write");
+        let id = SessionId::from("f");
+        let e = entries();
+        let store = JsonlStore::new(&dir).unwrap();
+        store.append(&id, &e[..2]).await.unwrap();
+
+        // A write that tore a line and then failed, in this process: the open writer cannot
+        // write, and the file ends in half an entry.
+        let path = store.path(&id);
+        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(b"{\"id\":\"x\",\"ts\":1,\"type\":\"mess")
+            .unwrap();
+        drop(f);
+        let read_only = BufWriter::new(File::open(&path).unwrap());
+        store.open.lock().unwrap().insert(id.clone(), read_only);
+        assert!(store.append(&id, &e[2..]).await.is_err());
+
+        // The next append opens the file again and drops the torn line first.
+        store.append(&id, &e[2..]).await.unwrap();
+        assert_eq!(JsonlStore::new(&dir).unwrap().load(&id).await.unwrap(), e);
         let _ = std::fs::remove_dir_all(dir);
     }
 
