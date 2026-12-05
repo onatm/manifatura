@@ -310,6 +310,7 @@ mod tests {
             Record::Header {
                 v: 1,
                 agent: "a".into(),
+                lineage: None,
             },
         );
         let m = Entry::new(

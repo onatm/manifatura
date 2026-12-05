@@ -52,6 +52,8 @@ The second argument, `HookCx`, reads the session and asks the loop for changes:
 | `compact(compactor, focus)` | Compacts before the next model call. |
 | `custom(kind, data)` | Records data of the app's own, never sent to the model. |
 | `fail(reason)` | Fails the turn. |
+| `child(agent)` | Starts another agent in a child session ([Sessions started by other sessions](sessions.md#sessions-started-by-other-sessions)). |
+| `agent()`, `lineage()`, `root()` | The session's agent, and where the session comes from when another one started it. |
 | `env()`, `abort()`, `status()`, `entries()` | The env, the abort signal, the model and context use, the session's entries. |
 
 Changes are applied at the loop's next safe point: before a model call or at the end of the turn, never between a tool call and its result.
@@ -157,6 +159,31 @@ let agent = Agent::new("…").on(|e: hook::StepEnd, _cx| async move {
     }
 });
 ```
+
+### Review each turn with another agent
+
+A hook can start another agent. Here a reviewer reads each reply in a child session, and what it finds goes back to the writer as a follow-up:
+
+```rust
+let reviewer = Agent::new("Review the answer. Reply with the fixes to make, or 'none'.").name("reviewer");
+let agent = Agent::new("…").on(move |e: hook::TurnEnd, cx| {
+    let reviewer = reviewer.clone();
+    async move {
+        if cx.lineage().is_some() {
+            return hook::Next::Done; // a child reviews nothing
+        }
+        let Ok(turn) = cx.child(&reviewer).prompt(e.message.text()).await else {
+            return hook::Next::Done;
+        };
+        match turn.wait().await {
+            Ok(review) if review.text.trim() != "none" => hook::Next::FollowUp(review.text),
+            _ => hook::Next::Done,
+        }
+    }
+});
+```
+
+The turn waits while the reviewer runs, and a reviewer that is never satisfied keeps it going: count the rounds in state, as `examples/review-hook.rs` does. What else to know before starting agents from hooks is in [Sessions started by other sessions](sessions.md#sessions-started-by-other-sessions).
 
 ### Keep going until the tests pass
 

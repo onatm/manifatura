@@ -15,8 +15,8 @@ use serde_json::Value;
 use crate::agent::Agent;
 use crate::env::Env;
 use crate::provider::Abort;
-use crate::record::SessionId;
-use crate::runtime::Runtime;
+use crate::record::{Lineage, Origin, SessionId};
+use crate::runtime::{Runtime, Session, open_child};
 use crate::types::{Grammar, TEXT_INPUT, ToolSpec};
 
 /// What a tool hands back to the model (flue's `{output, terminate}` envelope).
@@ -486,6 +486,9 @@ pub struct ToolCx {
     pub(crate) env: Arc<dyn Env>,
     pub(crate) runtime: Runtime,
     pub(crate) agent: Agent,
+    /// The lineage of the session the call runs in.
+    pub(crate) lineage: Option<Lineage>,
+    pub(crate) turn: Option<String>,
 }
 
 impl std::fmt::Debug for ToolCx {
@@ -511,6 +514,8 @@ impl ToolCx {
             env: crate::env::no_env_arc(),
             runtime: Runtime::builder().build(),
             agent: Agent::new(""),
+            lineage: None,
+            turn: None,
         }
     }
 
@@ -548,6 +553,38 @@ impl ToolCx {
     /// Fires when the turn is aborted; long-running tools should stop early.
     pub fn abort(&self) -> &Abort {
         &self.abort
+    }
+
+    /// Opens a new session started by this call, running `agent`: a child, as
+    /// [`Session::child`](crate::Session::child) describes, whose lineage names this call. Its
+    /// turns are aborted when this turn is.
+    ///
+    /// The call waits for what it awaits: a child prompted here holds the tool batch until it
+    /// replies. The child is stored like any session, and its events go to its own
+    /// subscribers, not this session's.
+    pub fn child(&self, agent: &Agent) -> Session {
+        open_child(
+            self.runtime.inner(),
+            &self.session,
+            self.lineage.clone(),
+            agent,
+            Origin::Tool {
+                call: self.call_id.clone(),
+            },
+            self.turn.clone(),
+            Some(self.abort.clone()),
+        )
+    }
+
+    /// Where the session the call runs in comes from, when another session started it.
+    pub fn lineage(&self) -> Option<&Lineage> {
+        self.lineage.as_ref()
+    }
+
+    /// The top-level session the call's session descends from: that session itself when no
+    /// other session started it.
+    pub fn root(&self) -> &SessionId {
+        self.lineage.as_ref().map_or(&self.session, |l| &l.root)
     }
 
     /// Reads session state. Sees this call's own writes, and otherwise the state as it was

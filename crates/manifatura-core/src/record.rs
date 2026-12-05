@@ -113,6 +113,10 @@ pub enum Record {
         v: u32,
         /// The name of the agent that started the session.
         agent: String,
+        /// The session that started this one, for a session started by another
+        /// ([`Session::child`](crate::Session::child)).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lineage: Option<Lineage>,
     },
     /// A message of the conversation.
     Message {
@@ -179,6 +183,48 @@ impl Record {
     }
 }
 
+/// Where a session that another one started comes from, kept in its header.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Lineage {
+    /// The session that started it.
+    pub parent: SessionId,
+    /// The top-level session it descends from: its parent's root, or its parent when that was
+    /// started by no other session.
+    pub root: SessionId,
+    /// How many sessions it is below its root: 1 for a child of a top-level session.
+    pub depth: u32,
+    /// What in the parent started it.
+    pub origin: Origin,
+    /// The parent's turn it was started in, if one was running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+}
+
+/// What started a child session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "from", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Origin {
+    /// A tool call ([`ToolCx::child`](crate::ToolCx::child)).
+    Tool {
+        /// The call's id.
+        call: String,
+    },
+    /// A hook ([`HookCx::child`](crate::HookCx::child)).
+    Hook,
+    /// The app ([`Session::child`](crate::Session::child)).
+    App,
+}
+
+/// The lineage in a session's header: `None` for a session no other session started.
+pub fn lineage(entries: &[Entry]) -> Option<&Lineage> {
+    match &entries.first()?.record {
+        Record::Header { lineage, .. } => lineage.as_ref(),
+        _ => None,
+    }
+}
+
 /// What a store lists about a session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -192,6 +238,9 @@ pub struct SessionMeta {
     /// Its name, from the last [`Record::Label`] ([`Session::set_label`](crate::Session::set_label)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The session that started it, from its header; `None` for a top-level session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineage: Option<Lineage>,
 }
 
 /// A store failed. Keeps the error that caused it, when there is one, as its
@@ -367,6 +416,7 @@ impl SessionMeta {
             agent: None,
             updated: 0,
             label: None,
+            lineage: None,
         }
     }
 }
@@ -387,6 +437,7 @@ pub fn session_meta(id: SessionId, log: &[Entry]) -> SessionMeta {
         agent,
         updated: log.last().map(|e| e.ts).unwrap_or(0),
         label,
+        lineage: lineage(log).cloned(),
     }
 }
 

@@ -12,9 +12,12 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 #### Breaking
 
 - `manifatura-agent` is now `manifatura-core`: depend on `manifatura-core` and write `manifatura_core::` in place of `manifatura_agent::`. Nothing else changes, and code that uses the `manifatura` facade is unaffected. `manifatura-agent` is no longer published.
+- `Record::Header` has a `lineage` field: add `lineage: None` where you build one, or `..` in patterns. `SessionMeta` has a `lineage` field too.
 
 #### Changes
 
+- Sessions can start sessions: `Session::child(&agent)` from the app, `ToolCx::child(&agent)` from a tool, `HookCx::child(&agent)` from a hook. A child is an ordinary session in the same runtime and store, whose header records its `Lineage` (`parent`, `root`, `depth`, `origin`, `turn`); a child started from a tool or a hook is aborted with the turn that started it. `Session::lineage`, `HookCx::lineage` and `ToolCx::lineage` read it, `HookCx::root` and `ToolCx::root` give the top-level session, `SessionMeta::lineage` lists it, and `lineage(entries)` reads it from a session's entries.
+- `HookCx::agent` returns the session's agent, e.g. to start a child like it.
 - `Session::branch` records the choice as a `Record::Branch`, so a session reopens on the branch it was left on, even when nothing was sent after the switch. Sessions written before open as they did. `RECORD_VERSION` is 2: earlier versions of manifatura cannot read a session that holds a `Branch` record, and opening a session written by a newer version fails with an error saying so.
 - A session adds entries to its context only once the store has them. When an append fails, the session reads the store again before its next job, so the next entry never follows one the store does not have, and reopening the session shows what the live one did.
 

@@ -603,6 +603,7 @@ async fn a_log_without_branches_reopens_at_its_last_entry() {
         Record::Header {
             v: 1,
             agent: "x".into(),
+            lineage: None,
         },
     );
     let msg = |parent: &Entry, text: &str| {
@@ -630,6 +631,7 @@ async fn a_session_from_a_newer_version_is_refused() {
         Record::Header {
             v: RECORD_VERSION + 1,
             agent: "x".into(),
+            lineage: None,
         },
     );
     store.append(&id, &[header]).await.unwrap();
