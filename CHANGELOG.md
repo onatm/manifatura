@@ -15,6 +15,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 #### Changes
 
+- `Session::branch` records the choice as a `Record::Branch`, so a session reopens on the branch it was left on, even when nothing was sent after the switch. Sessions written before open as they did. `RECORD_VERSION` is 2: earlier versions of manifatura cannot read a session that holds a `Branch` record, and opening a session written by a newer version fails with an error saying so.
 - A session adds entries to its context only once the store has them. When an append fails, the session reads the store again before its next job, so the next entry never follows one the store does not have, and reopening the session shows what the live one did.
 
 ### manifatura-store

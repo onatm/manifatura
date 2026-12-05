@@ -32,6 +32,7 @@ fn kinds(entries: &[Entry]) -> Vec<&'static str> {
             Record::Custom { .. } => "custom",
             Record::Label { .. } => "label",
             Record::ModelChange { .. } => "model",
+            Record::Branch { .. } => "branch",
             _ => "other",
         })
         .collect()
@@ -524,6 +525,117 @@ async fn a_partly_stored_batch_is_read_back_before_the_next_job() {
     s.prompt("b").await.unwrap().wait().await.unwrap();
     assert_eq!(p.requests()[1].messages.last().unwrap().text(), "b");
     assert_consistent(&s, store, &agent).await;
+}
+
+/// The id of the entry holding the message `text`.
+fn entry_of(entries: &[Entry], text: &str) -> String {
+    entries
+        .iter()
+        .find(|e| matches!(&e.record, Record::Message { message } if message.text() == text))
+        .unwrap()
+        .id
+        .clone()
+}
+
+#[tokio::test]
+async fn a_branch_is_where_the_session_reopens() {
+    let store = mem();
+    let id = SessionId::new();
+    let agent = Agent::new("x");
+    let p = ScriptedProvider::new().text("r1").text("r2");
+    let s = runtime(&p, store.clone()).session(&agent, id.clone());
+    s.prompt("a").await.unwrap().wait().await.unwrap();
+    s.prompt("b").await.unwrap().wait().await.unwrap();
+    let r1 = entry_of(&s.entries().await.unwrap(), "r1");
+    s.branch(Some(r1.clone())).await.unwrap();
+    // A setting recorded after the branch does not move where the session reopens.
+    s.set_model("other").await.unwrap();
+    drop(s);
+
+    let p = ScriptedProvider::new().text("r3");
+    let s = runtime(&p, store.clone()).session(&agent, id.clone());
+    assert_eq!(texts(&s.history().await.unwrap()), ["a", "r1"]);
+    s.prompt("c").await.unwrap().wait().await.unwrap();
+    assert_eq!(texts(&p.requests()[0].messages), ["a", "r1", "c"]);
+    let entries = s.entries().await.unwrap();
+    let c = entries
+        .iter()
+        .find(|e| entry_of(&entries, "c") == e.id)
+        .unwrap();
+    assert_eq!(c.parent_id.as_deref(), Some(r1.as_str()));
+    drop(s);
+
+    // Entries after a branch follow on from it, and the session reopens at the last of them.
+    let s = runtime(&ScriptedProvider::new(), store).session(&agent, id);
+    assert_eq!(texts(&s.history().await.unwrap()), ["a", "r1", "c", "r3"]);
+}
+
+#[tokio::test]
+async fn an_empty_branch_is_where_the_session_reopens() {
+    let store = mem();
+    let id = SessionId::new();
+    let agent = Agent::new("x");
+    let p = ScriptedProvider::new().text("r1");
+    let s = runtime(&p, store.clone()).session(&agent, id.clone());
+    s.prompt("a").await.unwrap().wait().await.unwrap();
+    s.branch(None).await.unwrap();
+    drop(s);
+
+    let p = ScriptedProvider::new().text("r2");
+    let s = runtime(&p, store).session(&agent, id);
+    assert!(s.history().await.unwrap().is_empty());
+    s.prompt("b").await.unwrap().wait().await.unwrap();
+    assert_eq!(texts(&p.requests()[0].messages), ["b"]);
+    let entries = s.entries().await.unwrap();
+    let b = entries
+        .iter()
+        .find(|e| entry_of(&entries, "b") == e.id)
+        .unwrap();
+    assert_eq!(b.parent_id, None);
+}
+
+#[tokio::test]
+async fn a_log_without_branches_reopens_at_its_last_entry() {
+    let store = mem();
+    let id = SessionId::from("old");
+    let header = Entry::new(
+        None,
+        Record::Header {
+            v: 1,
+            agent: "x".into(),
+        },
+    );
+    let msg = |parent: &Entry, text: &str| {
+        Entry::new(
+            Some(parent.id.clone()),
+            Record::Message {
+                message: Message::user(text),
+            },
+        )
+    };
+    let a = msg(&header, "a");
+    let b = msg(&a, "b");
+    let c = msg(&a, "c");
+    store.append(&id, &[header, a, b, c]).await.unwrap();
+    let s = runtime(&ScriptedProvider::new(), store).session(&Agent::new("x"), id);
+    assert_eq!(texts(&s.history().await.unwrap()), ["a", "c"]);
+}
+
+#[tokio::test]
+async fn a_session_from_a_newer_version_is_refused() {
+    let store = mem();
+    let id = SessionId::from("new");
+    let header = Entry::new(
+        None,
+        Record::Header {
+            v: RECORD_VERSION + 1,
+            agent: "x".into(),
+        },
+    );
+    store.append(&id, &[header]).await.unwrap();
+    let s = runtime(&ScriptedProvider::new(), store).session(&Agent::new("x"), id);
+    let err = s.history().await.unwrap_err().to_string();
+    assert!(err.contains("newer manifatura"), "{err}");
 }
 
 #[tokio::test]
