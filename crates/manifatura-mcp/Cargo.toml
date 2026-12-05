@@ -16,7 +16,7 @@ documentation = "https://docs.rs/manifatura-mcp"
 oauth = ["rmcp/auth"]
 
 [dependencies]
-manifatura-agent.workspace = true
+manifatura-core.workspace = true
 reqwest.workspace = true
 rmcp = { version = "3.11.0", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest-tls-no-provider"] }
 rustls.workspace = true

@@ -1,7 +1,7 @@
 //! Incremental server-sent events decoder (M0 finding 6: no crate needed).
 
 use futures_util::StreamExt;
-use manifatura_agent::{Abort, StreamEvent};
+use manifatura_core::{Abort, StreamEvent};
 use tokio::sync::mpsc;
 
 #[derive(Default)]

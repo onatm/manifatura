@@ -86,7 +86,7 @@ impl From<Error> for String {
 
 /// Where the tokens of servers signed in to are kept, by server name and with the URL they are
 /// for. [`Tokens`] keeps them in a file; implement it to keep them in a keychain or a database.
-#[manifatura_agent::async_trait]
+#[manifatura_core::async_trait]
 pub trait TokenStore: Send + Sync {
     /// `name`'s tokens, when there are some for `url`.
     async fn load(&self, name: &str, url: &str) -> Result<Option<StoredCredentials>, Error>;
@@ -101,7 +101,7 @@ pub trait TokenStore: Send + Sync {
     async fn remove(&self, name: &str) -> Result<bool, Error>;
 }
 
-#[manifatura_agent::async_trait]
+#[manifatura_core::async_trait]
 impl<S: TokenStore + ?Sized> TokenStore for Arc<S> {
     async fn load(&self, name: &str, url: &str) -> Result<Option<StoredCredentials>, Error> {
         (**self).load(name, url).await
@@ -190,7 +190,7 @@ impl Tokens {
     }
 }
 
-#[manifatura_agent::async_trait]
+#[manifatura_core::async_trait]
 impl TokenStore for Tokens {
     async fn load(&self, name: &str, url: &str) -> Result<Option<StoredCredentials>, Error> {
         Ok(self
@@ -241,7 +241,7 @@ fn store_error(e: Error) -> AuthError {
     AuthError::CredentialStoreError(e.to_string())
 }
 
-#[manifatura_agent::async_trait]
+#[manifatura_core::async_trait]
 impl<S: TokenStore + 'static> CredentialStore for ServerTokens<S> {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
         self.tokens

@@ -1,6 +1,6 @@
 //! Input repair for models that get JSON types wrong.
 
-use manifatura_agent::{Hooks, ToolSpec, hook};
+use manifatura_core::{Hooks, ToolSpec, hook};
 use serde_json::{Value, json};
 
 /// Coerces each call's input against its tool's schema before later hooks see it: `"30"` for

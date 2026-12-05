@@ -16,7 +16,7 @@ The examples need a model: see the [README](README.md#quick-start).
 
 ## What fits
 
-manifatura stays small on purpose. The loop holds mechanism; policy belongs in hooks, and most new behaviour fits as a bundle in `kit` or in your own crate rather than in the core. Before adding to `manifatura-agent`, ask whether a hook could do it.
+manifatura stays small on purpose. The loop holds mechanism; policy belongs in hooks, and most new behaviour fits as a bundle in `kit` or in your own crate rather than in the core. Before adding to `manifatura-core`, ask whether a hook could do it.
 
 - Keep the core's dependencies as they are: `serde`, `tokio`, `futures-util`, `async-trait` and `schemars`.
 - Anything that touches files, processes or the clock in the core or `kit` goes through `Env`, `Store` or `Provider`, or is passed in by the app.

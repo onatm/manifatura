@@ -1,13 +1,13 @@
 //! Compaction policy: a summarising [`Compactor`], and the hooks that decide when to use it.
-//! The core only compacts when asked ([`Session::compact`](manifatura_agent::Session::compact),
-//! [`HookCx::compact`](manifatura_agent::HookCx::compact)); these bundles are how an app asks.
+//! The core only compacts when asked ([`Session::compact`](manifatura_core::Session::compact),
+//! [`HookCx::compact`](manifatura_core::HookCx::compact)); these bundles are how an app asks.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
-use manifatura_agent::{
+use manifatura_core::{
     CompactCx, CompactPlan, Compactor, Content, Effort, ErrorKind, Hooks, Message, ModelRequest,
     Role, StopReason, StreamEvent, estimate_tokens, hook,
 };
@@ -148,7 +148,7 @@ pub fn auto(threshold: f32, compactor: Arc<dyn Compactor>) -> Hooks {
 
 /// In what is sent (the session keeps the originals): tool results longer than `max_chars`
 /// before the most recent `keep_recent` tokens shrink to their first 200 characters and a note.
-/// Results of tools that [keep their results](manifatura_agent::ToolBuilder::keep_results)
+/// Results of tools that [keep their results](manifatura_core::ToolBuilder::keep_results)
 /// stay whole.
 pub fn trim_results(keep_recent: u64, max_chars: usize) -> Hooks {
     Hooks::new().on(move |mut e: hook::Context, cx| async move {
@@ -190,7 +190,7 @@ pub fn trim_results(keep_recent: u64, max_chars: usize) -> Hooks {
 /// Results of the current turn and the `keep_turns` before it go whole; older ones become a
 /// one-line stub, so the model knows the call ran and can run it again. A turn starts at each
 /// user message. Short results, errors, and the results of tools that
-/// [keep them](manifatura_agent::ToolBuilder::keep_results) always go whole.
+/// [keep them](manifatura_core::ToolBuilder::keep_results) always go whole.
 ///
 /// A turn that grows past `ceiling` of the window drops its own oldest results too, down to
 /// `floor`, in one batch: the point it dropped up to is kept in the session state, so later

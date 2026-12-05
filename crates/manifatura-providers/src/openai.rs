@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use futures_util::stream::BoxStream;
-use manifatura_agent::{
+use manifatura_core::{
     Abort, Content, ErrorKind, Message, ModelRequest, Provider, ProviderError, Response, Role,
     StopReason, StreamEvent, system_note_text,
 };
@@ -342,7 +342,7 @@ impl OpenAi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifatura_agent::{ToolChoice, ToolSpec};
+    use manifatura_core::{ToolChoice, ToolSpec};
 
     #[test]
     fn tool_choice_is_sent_only_with_tools() {

@@ -61,7 +61,7 @@ jobs:
           cargo check -p manifatura-tools --no-default-features --features pty
           cargo check -p manifatura-tools --no-default-features
           cargo check -p manifatura-providers
-          cargo check -p manifatura-agent
+          cargo check -p manifatura-core
 
   msrv:
     runs-on: ubuntu-latest

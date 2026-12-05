@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
-use manifatura_agent::testing::{ScriptedProvider, reply};
-use manifatura_agent::*;
+use manifatura_core::testing::{ScriptedProvider, reply};
+use manifatura_core::*;
 use manifatura_kit::{self as kit, Answer, compaction};
 use schemars::JsonSchema;
 use serde::Deserialize;

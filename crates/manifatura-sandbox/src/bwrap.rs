@@ -5,11 +5,11 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use manifatura_agent::ExecSpec;
+use manifatura_core::ExecSpec;
 
 use crate::Settings;
 
-/// What the backend is called in [`describe`](manifatura_agent::Env::describe).
+/// What the backend is called in [`describe`](manifatura_core::Env::describe).
 pub(crate) const NAME: &str = "bubblewrap";
 
 /// Where `/tmp` is.

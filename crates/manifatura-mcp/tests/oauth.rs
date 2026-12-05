@@ -361,7 +361,7 @@ async fn a_command_does_not_sign_in() {
 #[derive(Clone, Default)]
 struct Kept(Arc<Mutex<HashMap<String, (String, StoredCredentials)>>>);
 
-#[manifatura_agent::async_trait]
+#[manifatura_core::async_trait]
 impl TokenStore for Kept {
     async fn load(&self, name: &str, url: &str) -> Result<Option<StoredCredentials>, oauth::Error> {
         let kept = self.0.lock().unwrap();

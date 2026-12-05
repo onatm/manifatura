@@ -6,8 +6,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
-use manifatura_agent::testing::ScriptedProvider;
-use manifatura_agent::*;
+use manifatura_core::testing::ScriptedProvider;
+use manifatura_core::*;
 use manifatura_kit::compaction;
 use manifatura_kit::context::SystemPrompt;
 use manifatura_skills::{SKILL_TOOL, Skill, SkillSet, Skills, Source, SystemPromptExt, Visibility};

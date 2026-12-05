@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use manifatura_agent::{DirEntry, Env, ExecSpec, Process, Stat, Tool, ToolCx, ToolResult};
+use manifatura_core::{DirEntry, Env, ExecSpec, Process, Stat, Tool, ToolCx, ToolResult};
 use manifatura_tools::Local;
 use manifatura_tools::*;
 use serde_json::{Value, json};
@@ -267,7 +267,7 @@ async fn apply_patch_adds_updates_moves_and_deletes_or_changes_nothing() {
 
 #[tokio::test]
 async fn a_spawned_program_talks_over_its_pipes() {
-    use manifatura_agent::{Env, SpawnSpec};
+    use manifatura_core::{Env, SpawnSpec};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let dir = std::env::temp_dir().join(format!("mf-spawn-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

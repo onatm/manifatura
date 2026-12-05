@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use manifatura_agent::{Env, FileKind, Stat, Tool, ToolCx, ToolError};
+use manifatura_core::{Env, FileKind, Stat, Tool, ToolCx, ToolError};
 use schemars::JsonSchema;
 use serde::Deserialize;
 

@@ -54,7 +54,7 @@ pub fn tail_of(text: &str, cut_before: bool, max_lines: usize, max_bytes: usize)
 /// The last `budget` bytes of a file in `env`, as lines within `max_lines` and `budget`, and
 /// the file's size. A file that cannot be read is empty.
 pub async fn tail_file(
-    env: &dyn manifatura_agent::Env,
+    env: &dyn manifatura_core::Env,
     path: &std::path::Path,
     max_lines: usize,
     budget: usize,

@@ -29,7 +29,7 @@
 #![warn(missing_debug_implementations, missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-pub use manifatura_agent::*;
+pub use manifatura_core::*;
 
 #[cfg(feature = "kit")]
 pub use manifatura_kit as kit;
@@ -71,7 +71,7 @@ pub use serde_json;
 /// follows the features: with `skills`, [`SystemPromptExt`](skills::SystemPromptExt) gives
 /// `SystemPrompt` its `skills` method.
 pub mod prelude {
-    pub use manifatura_agent::{
+    pub use manifatura_core::{
         Agent, Env, Event, Hooks, Message, Runtime, Session, SessionId, Tool, ToolCx, ToolError,
         ToolResult, hook,
     };

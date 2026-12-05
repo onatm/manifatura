@@ -24,9 +24,7 @@ use std::sync::Arc;
 
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
-use manifatura_agent::{
-    Abort, ErrorKind, ModelInfo, ModelRequest, Provider, Response, StreamEvent,
-};
+use manifatura_core::{Abort, ErrorKind, ModelInfo, ModelRequest, Provider, Response, StreamEvent};
 
 #[cfg(feature = "openai")]
 pub use openai::OpenAi;

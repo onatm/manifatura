@@ -13,7 +13,7 @@ documentation = "https://docs.rs/manifatura-sandbox"
 
 [dependencies]
 async-trait.workspace = true
-manifatura-agent.workspace = true
+manifatura-core.workspace = true
 
 [dev-dependencies]
 manifatura-tools = { workspace = true, features = ["pty"] }

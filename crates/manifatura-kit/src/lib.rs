@@ -1,9 +1,9 @@
 //! Hook bundles for the Manifatura loop. Nothing here runs unless an app adds it; everything is
-//! built only on the public API of `manifatura-agent`.
+//! built only on the public API of `manifatura-core`.
 //!
 //! | Item | What it is |
 //! | --- | --- |
-//! | [`Summarizer`] | A [`Compactor`](manifatura_agent::Compactor) that asks a model for a summary |
+//! | [`Summarizer`] | A [`Compactor`](manifatura_core::Compactor) that asks a model for a summary |
 //! | [`compaction::drop_old_results`] | A `Context` hook: leaves the results of older turns out of what is sent |
 //! | [`compaction::trim_results`] | A `Context` hook: stubs old, long tool results in what is sent |
 //! | [`compaction::on_overflow`] | A `ModelError` hook: compacts once and retries |
@@ -21,7 +21,7 @@
 //! [`system_delta`] last, after every hook that changes the instructions or tools.
 //!
 //! ```
-//! use manifatura_agent::Agent;
+//! use manifatura_core::Agent;
 //! use manifatura_kit as kit;
 //!
 //! let agent = Agent::new("You help.")

@@ -2,8 +2,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use manifatura_agent::testing::{ScriptedProvider, reply};
-use manifatura_agent::*;
+use manifatura_core::testing::{ScriptedProvider, reply};
+use manifatura_core::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};

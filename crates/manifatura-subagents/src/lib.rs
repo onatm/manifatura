@@ -17,8 +17,8 @@
 //! the parent's for it; a child with a prompt or tools of its own does not.
 //!
 //! ```no_run
-//! # fn demo(mut tools: Vec<manifatura_agent::Tool>) {
-//! use manifatura_agent::Agent;
+//! # fn demo(mut tools: Vec<manifatura_core::Tool>) {
+//! use manifatura_core::Agent;
 //! use manifatura_kit::context::SystemPrompt;
 //! use manifatura_subagents::{Subagent, Subagents};
 //!
@@ -46,7 +46,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use manifatura_agent::{
+use manifatura_core::{
     Abort, Agent, Effort, Entry, Error, Event, Hooks, Message, Record, Role, Runtime, Session,
     SessionId, SessionStatus, Tool, ToolChoice, ToolCx, ToolHandler, ToolResult, ToolSpec, hook,
     new_id,
@@ -74,7 +74,7 @@ const ROOT_KEY: &str = "subagents.root";
 /// The top-level session the hook's session descends from: itself for a session no subagent
 /// started. For sharing what applies to a whole tree of sessions, such as "always" answers
 /// (`manifatura_policy::Policy::session_tree`).
-pub fn root(cx: &manifatura_agent::HookCx) -> String {
+pub fn root(cx: &manifatura_core::HookCx) -> String {
     cx.state::<String>(ROOT_KEY)
         .unwrap_or_else(|| cx.session_id().as_str().to_owned())
 }

@@ -25,7 +25,7 @@ type HookFn<E> = Arc<dyn Fn(E, HookCx) -> BoxFuture<'static, <E as HookEvent>::O
 /// function returning `Hooks`.
 ///
 /// ```
-/// use manifatura_agent::{Hooks, hook};
+/// use manifatura_core::{Hooks, hook};
 ///
 /// fn no_shell() -> Hooks {
 ///     Hooks::new().on(|e: hook::ToolCall, _cx| async move {

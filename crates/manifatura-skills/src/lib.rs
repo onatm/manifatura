@@ -15,8 +15,8 @@
 //! [`Skills`] says where to look. Everything is read through the session's [`Env`]:
 //!
 //! ```no_run
-//! # async fn demo(env: &dyn manifatura_agent::Env, mut tools: Vec<manifatura_agent::Tool>) {
-//! use manifatura_agent::Agent;
+//! # async fn demo(env: &dyn manifatura_core::Env, mut tools: Vec<manifatura_core::Tool>) {
+//! use manifatura_core::Agent;
 //! use manifatura_kit::compaction;
 //! use manifatura_kit::context::SystemPrompt;
 //! use manifatura_skills::{Skills, SystemPromptExt};
@@ -47,7 +47,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use manifatura_agent::{Env, FileKind, Hooks, Tool, ToolError, ToolResult, hook};
+use manifatura_core::{Env, FileKind, Hooks, Tool, ToolError, ToolResult, hook};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -448,7 +448,7 @@ impl SkillSet {
 
     /// The [`SKILL_TOOL`] tool, which returns a skill's instructions by name; `None` when
     /// there are no skills. The names are an enum in its schema, so the model cannot ask for
-    /// one that does not exist. It [keeps its results](manifatura_agent::ToolBuilder::keep_results),
+    /// one that does not exist. It [keeps its results](manifatura_core::ToolBuilder::keep_results),
     /// as a skill's instructions apply for the rest of the task.
     pub fn tool(&self) -> Option<Tool> {
         let names: Vec<&str> = self.for_model().map(|s| s.name.as_str()).collect();

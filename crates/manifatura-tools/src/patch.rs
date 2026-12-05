@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use manifatura_agent::{Env, Grammar, Tool, ToolCx, ToolError};
+use manifatura_core::{Env, Grammar, Tool, ToolCx, ToolError};
 
 use crate::files::{display, not_found, stat_file};
 

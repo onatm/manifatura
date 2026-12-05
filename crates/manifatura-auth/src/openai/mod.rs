@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use manifatura_agent::{Effort, ErrorKind, ProviderError};
+use manifatura_core::{Effort, ErrorKind, ProviderError};
 use manifatura_providers::responses::{BearerFuture, Credentials, Responses};
 use serde::Serialize;
 use serde_json::Value;

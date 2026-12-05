@@ -5,6 +5,14 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
+## Unreleased
+
+### manifatura-core
+
+#### Breaking
+
+- `manifatura-agent` is now `manifatura-core`: depend on `manifatura-core` and write `manifatura_core::` in place of `manifatura_agent::`. Nothing else changes, and code that uses the `manifatura` facade is unaffected. `manifatura-agent` is no longer published.
+
 ## 0.6.1
 
 ### manifatura-policy

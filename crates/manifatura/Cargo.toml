@@ -28,10 +28,10 @@ pty = ["tools", "manifatura-tools/pty"]
 sandbox = ["dep:manifatura-sandbox"]
 policy = ["dep:manifatura-policy", "kit"]
 snapshots = ["dep:manifatura-snapshots"]
-testing = ["manifatura-agent/testing"]
+testing = ["manifatura-core/testing"]
 
 [dependencies]
-manifatura-agent.workspace = true
+manifatura-core.workspace = true
 manifatura-auth = { workspace = true, optional = true }
 manifatura-kit = { workspace = true, optional = true }
 manifatura-mcp = { workspace = true, optional = true }

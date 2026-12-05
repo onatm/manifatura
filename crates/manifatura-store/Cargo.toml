@@ -13,7 +13,7 @@ documentation = "https://docs.rs/manifatura-store"
 
 [dependencies]
 async-trait.workspace = true
-manifatura-agent.workspace = true
+manifatura-core.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use manifatura_agent::{Env, ExecSpec, TtySize};
+use manifatura_core::{Env, ExecSpec, TtySize};
 use manifatura_sandbox::Sandbox;
 use manifatura_tools::Local;
 
@@ -43,7 +43,7 @@ impl Drop for Ws {
 async fn run(env: &dyn Env, script: &str, unsandboxed: bool) -> (i32, String) {
     let out = env
         .temp_dir()
-        .join(format!("out-{}", manifatura_agent::new_id()));
+        .join(format!("out-{}", manifatura_core::new_id()));
     let mut p = env
         .exec(ExecSpec {
             argv: vec!["/bin/bash".into(), "-c".into(), script.into()],
@@ -272,7 +272,7 @@ async fn terminals_work_in_the_sandbox() {
 
 #[tokio::test]
 async fn a_spawned_program_runs_in_the_sandbox() {
-    use manifatura_agent::SpawnSpec;
+    use manifatura_core::SpawnSpec;
     use tokio::io::{AsyncBufReadExt, BufReader};
     let ws = Ws::new("spawn");
     let env = ws.sandbox();

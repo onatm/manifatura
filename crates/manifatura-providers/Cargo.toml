@@ -19,7 +19,7 @@ responses = []
 
 [dependencies]
 futures-util.workspace = true
-manifatura-agent.workspace = true
+manifatura-core.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true

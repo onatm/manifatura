@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use manifatura_agent::{ExecSpec, Tool, ToolCx, ToolHandler, ToolResult, ToolSpec};
+use manifatura_core::{ExecSpec, Tool, ToolCx, ToolHandler, ToolResult, ToolSpec};
 use serde_json::Value;
 
 use crate::truncate::{MAX_BYTES, MAX_LINES, tail_file};
@@ -52,7 +52,7 @@ impl ToolHandler for ScriptTool {
         let dir = env
             .temp_dir()
             .join("scripts")
-            .join(&manifatura_agent::new_id()[..12]);
+            .join(&manifatura_core::new_id()[..12]);
         let (out, err) = (dir.join("stdout"), dir.join("stderr"));
         if let Err(e) = env
             .write(&dir.join("input.json"), input.to_string().as_bytes())

@@ -7,7 +7,7 @@
 //! program.
 //!
 //! ```no_run
-//! let agent = manifatura_agent::Agent::new("You are a coding agent.")
+//! let agent = manifatura_core::Agent::new("You are a coding agent.")
 //!     .tools(manifatura_tools::file_tools());
 //! ```
 
@@ -27,7 +27,7 @@ pub mod truncate;
 
 use std::path::{Path, PathBuf};
 
-use manifatura_agent::{Env, Tool};
+use manifatura_core::{Env, Tool};
 
 pub use files::read;
 #[cfg(feature = "local")]
