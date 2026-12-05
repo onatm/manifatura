@@ -6,6 +6,10 @@
 //! handed to the OS, so it survives a killed process; nothing calls `fsync` unless
 //! [`JsonlStore::sync`] asks for it, so sessions do not wear flash storage.
 //!
+//! One process writes a session at a time: the store holds a lock on `<session-id>.lock` while
+//! it writes the session, so another process that opens it gets a [`StoreError::conflict`]
+//! naming the process that holds it.
+//!
 //! ```sh
 //! jq -c 'select(.type == "message") | .message' ~/.local/share/app/sessions/<id>.jsonl
 //! ```
@@ -30,7 +34,17 @@ const MAX_OPEN: usize = 32;
 pub struct JsonlStore {
     dir: PathBuf,
     sync: bool,
-    open: Arc<Mutex<HashMap<SessionId, BufWriter<File>>>>,
+    open: Arc<Mutex<Files>>,
+}
+
+/// What a store keeps open.
+#[derive(Default)]
+struct Files {
+    /// Handles for appends.
+    writers: HashMap<SessionId, BufWriter<File>>,
+    /// The locks this store holds, with the number of claims on each: 0 for one taken by an
+    /// append alone.
+    locks: HashMap<SessionId, (File, usize)>,
 }
 
 impl std::fmt::Debug for JsonlStore {
@@ -70,6 +84,11 @@ impl JsonlStore {
         self.dir.join(format!("{session}.jsonl"))
     }
 
+    /// The file a process writing `session` holds a lock on.
+    pub fn lock_path(&self, session: &SessionId) -> PathBuf {
+        self.dir.join(format!("{session}.lock"))
+    }
+
     /// The file holding `session`'s latest label, which [`list`](Store::list) reads.
     pub fn label_path(&self, session: &SessionId) -> PathBuf {
         self.dir.join(format!("{session}.label"))
@@ -86,9 +105,7 @@ impl JsonlStore {
 
     async fn blocking<T: Send + 'static>(
         &self,
-        f: impl FnOnce(&mut HashMap<SessionId, BufWriter<File>>) -> Result<T, StoreError>
-        + Send
-        + 'static,
+        f: impl FnOnce(&mut Files) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
         let open = self.open.clone();
         tokio::task::spawn_blocking(move || f(&mut open.lock().unwrap()))
@@ -113,7 +130,10 @@ impl Store for JsonlStore {
         let label_path = self.label_path(session);
         let session = session.clone();
         let sync = self.sync;
-        self.blocking(move |open| {
+        let lock_path = self.lock_path(&session);
+        self.blocking(move |files| {
+            hold(&mut files.locks, &session, &lock_path)?;
+            let open = &mut files.writers;
             if !open.contains_key(&session) {
                 if open.len() >= MAX_OPEN {
                     open.clear();
@@ -157,8 +177,8 @@ impl Store for JsonlStore {
     async fn load(&self, session: &SessionId) -> Result<Vec<Entry>, StoreError> {
         let path = self.checked_path(session)?;
         let session = session.clone();
-        self.blocking(move |open| {
-            if let Some(w) = open.get_mut(&session) {
+        self.blocking(move |files| {
+            if let Some(w) = files.writers.get_mut(&session) {
                 w.flush()?;
             }
             read_entries(&path)
@@ -169,11 +189,16 @@ impl Store for JsonlStore {
     async fn delete(&self, session: &SessionId) -> Result<bool, StoreError> {
         let path = self.checked_path(session)?;
         let label = self.label_path(session);
+        let lock_path = self.lock_path(session);
         let session = session.clone();
-        self.blocking(move |open| {
+        self.blocking(move |files| {
+            // Not a session another process is writing.
+            hold(&mut files.locks, &session, &lock_path)?;
             // A handle kept open would write the file back on the next append.
-            open.remove(&session);
+            files.writers.remove(&session);
             let _ = std::fs::remove_file(&label);
+            let _ = std::fs::remove_file(&lock_path);
+            files.locks.remove(&session);
             match std::fs::remove_file(&path) {
                 Ok(()) => Ok(true),
                 Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
@@ -185,8 +210,8 @@ impl Store for JsonlStore {
 
     async fn list(&self) -> Result<Vec<SessionMeta>, StoreError> {
         let dir = self.dir.clone();
-        self.blocking(move |open| {
-            for w in open.values_mut() {
+        self.blocking(move |files| {
+            for w in files.writers.values_mut() {
                 w.flush()?;
             }
             let mut out = Vec::new();
@@ -210,10 +235,80 @@ impl Store for JsonlStore {
         })
         .await
     }
+
+    async fn claim(&self, session: &SessionId) -> Result<(), StoreError> {
+        self.checked_path(session)?;
+        let lock_path = self.lock_path(session);
+        let session = session.clone();
+        self.blocking(move |files| {
+            hold(&mut files.locks, &session, &lock_path)?.1 += 1;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn release(&self, session: &SessionId) {
+        let session = session.clone();
+        let _ = self
+            .blocking(move |files| {
+                if let Some((_, claims)) = files.locks.get_mut(&session) {
+                    if *claims > 1 {
+                        *claims -= 1;
+                    } else {
+                        // Closing the file lets the lock go.
+                        files.locks.remove(&session);
+                    }
+                }
+                Ok(())
+            })
+            .await;
+    }
 }
 
 /// Reads a session file. A torn final line (a crash mid-append) is ignored; corruption
 /// anywhere else is an error.
+/// Takes the lock on `session` for this store, unless it holds it already. Another process
+/// holding it is a [`StoreError::conflict`]; a file system without locks lets every process
+/// write.
+fn hold<'a>(
+    locks: &'a mut HashMap<SessionId, (File, usize)>,
+    session: &SessionId,
+    path: &Path,
+) -> Result<&'a mut (File, usize), StoreError> {
+    use std::fs::TryLockError;
+    use std::io::{Read, Seek};
+    if !locks.contains_key(session) {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)?;
+        match file.try_lock() {
+            Ok(()) => {
+                // Who holds it, for the message another process gets.
+                file.set_len(0)?;
+                write!(file, "{}", std::process::id())?;
+            }
+            Err(TryLockError::WouldBlock) => {
+                let mut pid = String::new();
+                let _ = file.rewind().and_then(|_| file.read_to_string(&mut pid));
+                let by = match pid.trim() {
+                    "" => "another process".to_string(),
+                    pid => format!("another process ({pid})"),
+                };
+                return Err(StoreError::conflict(format!(
+                    "session {session} is open for writing in {by}"
+                )));
+            }
+            Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Unsupported => {}
+            Err(TryLockError::Error(e)) => return Err(e.into()),
+        }
+        locks.insert(session.clone(), (file, 0));
+    }
+    Ok(locks.get_mut(session).unwrap())
+}
+
 fn read_entries(path: &Path) -> Result<Vec<Entry>, StoreError> {
     let file = match File::open(path) {
         Ok(f) => f,
@@ -338,12 +433,13 @@ mod tests {
         // Every append reaches the file, without waiting for a load or a sync.
         let on_disk = std::fs::read_to_string(store.path(&id)).unwrap();
         assert_eq!(on_disk.lines().count(), 2);
-        JsonlStore::new(&dir)
-            .unwrap()
-            .sync(true)
-            .append(&id, &e[2..])
-            .await
-            .unwrap();
+        // The process ends, and another one appends.
+        let path = store.path(&id);
+        let label_path = store.label_path(&id);
+        drop(store);
+        let other = JsonlStore::new(&dir).unwrap().sync(true);
+        other.append(&id, &e[2..]).await.unwrap();
+        drop(other);
 
         // A fresh store (new process) reads the same entries.
         let again = JsonlStore::new(&dir).unwrap();
@@ -360,12 +456,12 @@ mod tests {
             Some("named")
         );
 
-        let text = std::fs::read_to_string(store.path(&id)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
         let first: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
         assert_eq!(first["type"], "header");
         // Deleting takes the label with it.
         assert!(again.delete(&id).await.unwrap());
-        assert!(!store.label_path(&id).exists() && again.list().await.unwrap().is_empty());
+        assert!(!label_path.exists() && again.list().await.unwrap().is_empty());
         assert!(!again.delete(&id).await.unwrap());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -417,8 +513,10 @@ mod tests {
         assert_eq!(JsonlStore::new(&dir).unwrap().load(&id).await.unwrap(), e);
 
         // A last entry that was written whole but lost its newline is kept.
-        let text = std::fs::read_to_string(store.path(&id)).unwrap();
-        std::fs::write(store.path(&id), text.trim_end()).unwrap();
+        let path = store.path(&id);
+        drop(store);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.trim_end()).unwrap();
         let store = JsonlStore::new(&dir).unwrap();
         store.append(&id, &e[..1]).await.unwrap();
         let loaded = store.load(&id).await.unwrap();
@@ -443,12 +541,85 @@ mod tests {
             .unwrap();
         drop(f);
         let read_only = BufWriter::new(File::open(&path).unwrap());
-        store.open.lock().unwrap().insert(id.clone(), read_only);
+        store
+            .open
+            .lock()
+            .unwrap()
+            .writers
+            .insert(id.clone(), read_only);
         assert!(store.append(&id, &e[2..]).await.is_err());
 
         // The next append opens the file again and drops the torn line first.
         store.append(&id, &e[2..]).await.unwrap();
         assert_eq!(JsonlStore::new(&dir).unwrap().load(&id).await.unwrap(), e);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn one_process_writes_a_session_at_a_time() {
+        let dir = tmp("one-writer");
+        let id = SessionId::from("w");
+        let e = entries();
+        // Two stores on one directory stand for two processes: each holds its own locks.
+        let first = JsonlStore::new(&dir).unwrap();
+        let second = JsonlStore::new(&dir).unwrap();
+        first.claim(&id).await.unwrap();
+        first.append(&id, &e[..1]).await.unwrap();
+
+        let err = second.append(&id, &e[1..]).await.unwrap_err();
+        assert!(err.is_conflict(), "{err}");
+        assert!(
+            err.to_string().contains(&std::process::id().to_string()),
+            "{err}"
+        );
+        assert!(second.claim(&id).await.unwrap_err().is_conflict());
+        assert!(second.delete(&id).await.unwrap_err().is_conflict());
+        // Reading needs no claim.
+        assert_eq!(second.load(&id).await.unwrap(), e[..1]);
+
+        first.release(&id).await;
+        second.append(&id, &e[1..]).await.unwrap();
+        assert_eq!(first.load(&id).await.unwrap(), e);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn claims_are_counted() {
+        let dir = tmp("claims");
+        let id = SessionId::from("c");
+        let first = JsonlStore::new(&dir).unwrap();
+        let second = JsonlStore::new(&dir).unwrap();
+        first.claim(&id).await.unwrap();
+        first.claim(&id).await.unwrap();
+        first.release(&id).await;
+        assert!(second.claim(&id).await.unwrap_err().is_conflict());
+        first.release(&id).await;
+        second.claim(&id).await.unwrap();
+        // Deleting a session this store holds lets it go.
+        assert!(!second.delete(&id).await.unwrap());
+        assert!(!second.lock_path(&id).exists());
+        first.claim(&id).await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_second_runtime_cannot_open_a_session_another_writes() {
+        use manifatura_core::{Agent, Error, Runtime};
+        let dir = tmp("two-runtimes");
+        let id = SessionId::from("r");
+        let first = Runtime::builder()
+            .store(JsonlStore::new(&dir).unwrap())
+            .build();
+        let second = Runtime::builder()
+            .store(JsonlStore::new(&dir).unwrap())
+            .build();
+        let agent = Agent::new("x");
+        let open = first.session(&agent, id.clone());
+        open.history().await.unwrap();
+        match second.session(&agent, id.clone()).history().await {
+            Err(Error::Store(e)) => assert!(e.is_conflict(), "{e}"),
+            other => panic!("{other:?}"),
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -269,6 +269,7 @@ fn open(rt: &Arc<RtInner>, agent: &Agent, id: SessionId, lineage: Option<Lineage
         stale: AtomicBool::new(false),
         new_lineage: lineage,
         lineage: OnceLock::new(),
+        claimed: AtomicBool::new(false),
     });
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(worker(shared.clone(), rx));
@@ -387,6 +388,8 @@ pub(crate) struct Shared {
     new_lineage: Option<Lineage>,
     /// Where the session comes from, as its header says; set once it is loaded.
     lineage: OnceLock<Option<Lineage>>,
+    /// Whether the store granted this session's claim, to release when it closes.
+    claimed: AtomicBool,
 }
 
 /// Messages for the running turn.
@@ -458,6 +461,8 @@ impl Shared {
             .init
             .get_or_init(|| async {
                 let store = &self.rt.store;
+                store.claim(&self.id).await?;
+                self.claimed.store(true, Ordering::SeqCst);
                 let mut entries = store.load(&self.id).await?;
                 if let Some(Record::Header { v, .. }) = entries.first().map(|e| &e.record)
                     && *v > RECORD_VERSION
@@ -1035,6 +1040,10 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
                 );
             }
         }
+    }
+    // Every handle is gone: the session is closed.
+    if shared.claimed.swap(false, Ordering::SeqCst) {
+        shared.rt.store.release(&shared.id).await;
     }
 }
 

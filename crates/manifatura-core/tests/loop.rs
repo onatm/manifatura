@@ -640,6 +640,61 @@ async fn a_session_from_a_newer_version_is_refused() {
     assert!(err.contains("newer manifatura"), "{err}");
 }
 
+/// A store that records claims and releases.
+#[derive(Default)]
+struct Claims {
+    inner: MemoryStore,
+    log: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl Store for Claims {
+    async fn append(&self, session: &SessionId, entries: &[Entry]) -> Result<(), StoreError> {
+        self.inner.append(session, entries).await
+    }
+    async fn load(&self, session: &SessionId) -> Result<Vec<Entry>, StoreError> {
+        self.inner.load(session).await
+    }
+    async fn list(&self) -> Result<Vec<SessionMeta>, StoreError> {
+        self.inner.list().await
+    }
+    async fn claim(&self, session: &SessionId) -> Result<(), StoreError> {
+        if session.as_str() == "taken" {
+            return Err(StoreError::conflict("taken elsewhere"));
+        }
+        self.log.lock().unwrap().push(format!("claim {session}"));
+        Ok(())
+    }
+    async fn release(&self, session: &SessionId) {
+        self.log.lock().unwrap().push(format!("release {session}"));
+    }
+}
+
+#[tokio::test]
+async fn a_session_claims_its_store_when_opened_and_releases_it_when_closed() {
+    let store = Arc::new(Claims::default());
+    let rt = runtime(&ScriptedProvider::new().text("r"), store.clone());
+    let s = rt.session(&Agent::new("x"), SessionId::from("s"));
+    let again = s.clone();
+    s.prompt("a").await.unwrap().wait().await.unwrap();
+    assert_eq!(*store.log.lock().unwrap(), ["claim s"]);
+    drop(s);
+    drop(again);
+    for _ in 0..100 {
+        if store.log.lock().unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(*store.log.lock().unwrap(), ["claim s", "release s"]);
+
+    let taken = rt.session(&Agent::new("x"), SessionId::from("taken"));
+    match taken.history().await {
+        Err(Error::Store(e)) => assert!(e.is_conflict()),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn model_and_reasoning_changes_persist() {
     let store = mem();
