@@ -49,6 +49,39 @@ impl Drop for Ws {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_restore_previewed_from_a_recovery_point_can_be_undone() {
+    let ws = Ws::new("undo");
+    ws.write("kept.txt", "same\n");
+    ws.write("a.txt", "old\n");
+    let env: &dyn Env = ws.env.as_ref();
+    let earlier = ws.snapshots.take(env).await.unwrap();
+    ws.write("a.txt", "new\n");
+    ws.write("added.txt", "fresh\n");
+
+    // The recovery point, and what restoring `earlier` will change, from it.
+    let now = ws.snapshots.take(env).await.unwrap();
+    let mut preview = ws.snapshots.diff(env, &now, &earlier).await.unwrap();
+    preview.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(
+        preview,
+        [
+            (Change::Modified, "a.txt".to_string()),
+            (Change::Deleted, "added.txt".to_string()),
+        ]
+    );
+
+    ws.snapshots.restore(env, &earlier).await.unwrap();
+    assert_eq!(ws.read("a.txt").as_deref(), Some("old\n"));
+    assert_eq!(ws.read("added.txt"), None);
+
+    // Undoing the restore puts the files back as they were before it.
+    ws.snapshots.restore(env, &now).await.unwrap();
+    assert_eq!(ws.read("a.txt").as_deref(), Some("new\n"));
+    assert_eq!(ws.read("added.txt").as_deref(), Some("fresh\n"));
+    assert_eq!(ws.read("kept.txt").as_deref(), Some("same\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_restore_undoes_changes_additions_and_deletions() {
     let ws = Ws::new("restore");
     ws.write(".gitignore", "target/\n");

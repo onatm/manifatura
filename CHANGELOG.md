@@ -48,6 +48,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 ### manifatura-snapshots
 
+- `Snapshots::diff(env, from, to)` lists how one snapshot differs from another. With a snapshot taken just before a restore as `from`, it previews the restore without another snapshot, and that snapshot is the recovery point that undoes it.
 - A child session's turns take no snapshots, whatever started it: they work in the parent's files. Before, only subagents' turns were skipped, by their `subagents.depth` state.
 
 ### manifatura-store
