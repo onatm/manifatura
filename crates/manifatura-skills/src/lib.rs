@@ -604,19 +604,7 @@ struct Frontmatter {
 
 /// The frontmatter and the body of a `SKILL.md`.
 fn split(text: &str) -> Result<(Frontmatter, String), String> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let rest = text
-        .strip_prefix("---")
-        .filter(|r| r.starts_with('\n') || r.starts_with("\r\n"))
-        .ok_or("no frontmatter")?;
-    let (yaml, body) = match rest.find("\n---") {
-        Some(end) => {
-            let after = &rest[end + 4..];
-            let body = after.split_once('\n').map_or("", |(_, b)| b);
-            (&rest[..end], body)
-        }
-        None => return Err("the frontmatter is not closed".into()),
-    };
+    let (yaml, body) = manifatura_kit::agents::split_frontmatter(text)?;
     let front: Frontmatter = serde_norway::from_str(yaml)
         .or_else(|_| serde_norway::from_str(&quote_values(yaml)))
         .map_err(|e| format!("could not read the frontmatter: {e}"))?;

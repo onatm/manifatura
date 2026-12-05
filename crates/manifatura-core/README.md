@@ -28,7 +28,7 @@ let agent = Agent::new("…").on(move |e: hook::TurnEnd, cx| {
 });
 ```
 
-The turn waits while the child runs, every child is stored, and its events go to its own subscribers. The guide, [Sessions started by other sessions](https://github.com/onatm/manifatura/blob/main/docs/sessions.md#sessions-started-by-other-sessions), says what to keep in mind.
+The turn waits while the child runs, every child is stored, and its events go to its own subscribers. The guide, [Agents that start agents](https://github.com/onatm/manifatura/blob/main/docs/child-agents.md), says what to keep in mind.
 
 Most programs depend on [`manifatura`](https://crates.io/crates/manifatura) instead, which re-exports this crate at its root.
 

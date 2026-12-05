@@ -78,20 +78,7 @@ Stores implement `Store`: `JsonlStore` writes one file per session, `MemoryStore
 
 ### Sessions started by other sessions
 
-A session can start another agent in a session of its own, a child: the app with `Session::child(&agent)`, a tool with `ToolCx::child(&agent)`, a hook with `HookCx::child(&agent)`. A child is an ordinary session, prompted, subscribed to and reopened like any other, in the same runtime and store. Its id is its parent's, a dot, the agent's name and a few random characters, and its header records its `Lineage`: the parent, the top-level session it descends from (`root`), how deep it is, and what started it (`Origin::Tool { call }`, `Origin::Hook` or `Origin::App`) in which turn. `lineage()` on a session, a `HookCx` or a `ToolCx` reads it, `root()` gives the top-level session, and `SessionMeta::lineage` has it for every session a store lists.
-
-```rust
-let helper = Agent::new("Answer one question about the code.").name("explore");
-let child = session.child(&helper).await?;
-let reply = child.prompt("Where is the session tree projected?").await?.wait().await?;
-```
-
-A child started from a tool or a hook is aborted with the turn that started it. Beyond that, the core decides nothing about children:
-
-- **The parent waits for what it awaits.** A tool or hook that waits for a child's reply holds the parent's turn at that point. To let the turn go on, start the child with `tokio::spawn` and report back through state, a note or a follow-up, or not at all.
-- **Every child is stored.** Children are sessions in the store like any other. Lineage tells them apart: `SessionMeta::lineage` is `None` for a top-level session.
-- **Events stay with each session.** A child's events go to its own subscribers, not its parent's: subscribe to the child to show what it does.
-- **Depth is yours to limit.** A child runs its agent's hooks. A hook that starts children, on an agent that its children run too, starts them in its children as well: check `cx.lineage()` (`depth`, or whether there is one at all) before starting another.
+A session can start another agent in a session of its own, a child: the app with `Session::child(&agent)`, a tool with `ToolCx::child(&agent)`, a hook with `HookCx::child(&agent)`. A child is an ordinary session whose header records where it comes from (its `Lineage`). [Agents that start agents](child-agents.md) covers them, and what to know before starting them from tools and hooks.
 
 ### Going back
 

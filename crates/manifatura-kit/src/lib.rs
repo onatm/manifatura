@@ -15,6 +15,8 @@
 //! | [`repair`] | Coerces tool inputs to the schema |
 //! | [`system_delta`] | Keeps the first system prompt; later changes become notes |
 //! | [`Titler`] | Asks a model for a session's title from its first request, kept as its label |
+//! | [`task`] | The `task` tool: hands a self-contained task to a subagent in a child session |
+//! | [`agents`] | Agents written as Markdown files, and building an agent from another |
 //!
 //! Order matters where bundles look at the same calls: add [`catalog`] before bundles that look
 //! at tool names, such as [`approve`], so they see the real tool rather than `run_tool`; add
@@ -33,12 +35,14 @@
 #![warn(missing_debug_implementations, missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+pub mod agents;
 mod approve;
 mod catalog;
 pub mod compaction;
 pub mod context;
 mod repair;
 mod system_delta;
+pub mod task;
 pub mod title;
 mod tools;
 

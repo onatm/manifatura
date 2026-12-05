@@ -646,7 +646,8 @@ impl Policy {
 
     /// The tree of sessions a session belongs to, named by `f`: an "always" answer in one holds
     /// in every session of its tree while the policy lives, such as a session and its
-    /// subagents (`manifatura_subagents::root`). Default: each session on its own. Answers are
+    /// children: `.session_tree(|cx| cx.root().to_string())` ([`HookCx::root`]). Default: each
+    /// session on its own. Answers are
     /// also kept in the session that gave them.
     pub fn session_tree(self, f: impl Fn(&HookCx) -> String + Send + Sync + 'static) -> Self {
         self.edit(|i| i.session_tree = Some(Arc::new(f)))

@@ -8,13 +8,12 @@
 //!
 //! | Feature | Module |
 //! | --- | --- |
-//! | `kit` (default) | [`kit`]: hook bundles (compaction, approvals, catalog, input repair, system delta) and session titles |
+//! | `kit` (default) | [`kit`]: hook bundles (compaction, approvals, catalog, input repair, system delta), session titles, the `task` tool for subagents, and agents written as Markdown |
 //! | `providers-openai` (default) | [`providers`]: llama.cpp and other OpenAI-compatible servers (Chat Completions) |
 //! | `providers-responses` | [`providers::responses`]: OpenAI's Responses API, with pluggable credentials |
 //! | `store-jsonl` (default) | [`store`] |
 //! | `tools` (default) | [`tools`]: file tools, managed shell commands and [`tools::Local`], the env on this machine |
 //! | `skills` (default) | [`skills`]: [Agent Skills](https://agentskills.io), a catalog for the prompt and a `skill` tool |
-//! | `subagents` | [`subagents`]: a `task` tool that hands a self-contained task to a subagent |
 //! | `mcp` | [`mcp`]: MCP servers' tools, over stdio or HTTP |
 //! | `pty` | Terminal support for [`tools::Local`]. [`tools::exec`] runs commands without a terminal with just `tools`. |
 //! | `mcp-oauth` | `mcp::oauth`: signing in to MCP servers that ask for OAuth |
@@ -48,9 +47,6 @@ pub use manifatura_mcp as mcp;
 
 #[cfg(feature = "skills")]
 pub use manifatura_skills as skills;
-
-#[cfg(feature = "subagents")]
-pub use manifatura_subagents as subagents;
 
 #[cfg(feature = "auth")]
 pub use manifatura_auth as auth;

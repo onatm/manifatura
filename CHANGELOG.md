@@ -7,6 +7,12 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 ## Unreleased
 
+### manifatura
+
+#### Breaking
+
+- The `subagents` feature and `manifatura::subagents` are gone: the `task` tool is `manifatura::kit::task`, behind `kit` (on by default), and agent definitions are `manifatura::kit::agents`.
+
 ### manifatura-core
 
 #### Breaking
@@ -20,6 +26,28 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `HookCx::agent` returns the session's agent, e.g. to start a child like it.
 - `Session::branch` records the choice as a `Record::Branch`, so a session reopens on the branch it was left on, even when nothing was sent after the switch. Sessions written before open as they did. `RECORD_VERSION` is 2: earlier versions of manifatura cannot read a session that holds a `Branch` record, and opening a session written by a newer version fails with an error saying so.
 - A session adds entries to its context only once the store has them. When an append fails, the session reads the store again before its next job, so the next entry never follows one the store does not have, and reopening the session shows what the live one did.
+
+### manifatura-kit
+
+#### Breaking
+
+- `manifatura-subagents` is now part of this crate, and is no longer published:
+  - `manifatura_subagents::{Subagent, Progress, TASK_TOOL, CUSTOM_KIND, parent, DEFAULT_MAX_STEPS, DEFAULT_MAX_RESULT_BYTES}` are in `kit::task`, and `Subagents` is `kit::task::Task`, with the same methods, `run` included.
+  - `Definition` and `keep_tools` are in `kit::agents`.
+  - `DEPTH_KEY`, `AGENT_KEY` and `root` are gone. A child's depth, parent and root are in its lineage: `cx.lineage()`, `cx.root()`, `Session::lineage`. A hook reads its subagent's name with `cx.agent_name()`.
+
+#### Changes
+
+- `task` children are core child sessions (`ToolCx::child`, or `Session::child` for `Task::run`), so their lineage names the parent, the root, the depth and the task call. `task::parent` reads the lineage, or the `subagent` record of a session written before.
+- `agents::split_frontmatter` splits a Markdown file into its YAML frontmatter and body.
+
+### manifatura-policy
+
+- `Policy::session_tree(|cx| cx.root().to_string())` shares "always" answers across a session and its children, using the core's lineage.
+
+### manifatura-snapshots
+
+- A child session's turns take no snapshots, whatever started it: they work in the parent's files. Before, only subagents' turns were skipped, by their `subagents.depth` state.
 
 ### manifatura-store
 
