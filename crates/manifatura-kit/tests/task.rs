@@ -1,14 +1,12 @@
-//! `manifatura-subagents` with a scripted model: what the child is sent, what comes back, and what
+//! The `task` tool with a scripted model: what the child is sent, what comes back, and what
 //! the parent and child share.
 
 use std::sync::{Arc, Mutex};
 
 use manifatura_core::testing::ScriptedProvider;
 use manifatura_core::*;
-use manifatura_subagents::{
-    AGENT_KEY, CUSTOM_KIND, DEPTH_KEY, Definition, Subagent, Subagents, TASK_TOOL, keep_tools,
-    parent,
-};
+use manifatura_kit::agents::{Definition, keep_tools};
+use manifatura_kit::task::{CUSTOM_KIND, Subagent, TASK_TOOL, Task, parent};
 use serde_json::{Value, json};
 
 /// A tool that marks `approval.grep` as always allowed, as an approval hook would.
@@ -62,7 +60,7 @@ async fn a_child_like_its_parent_sends_the_same_prompt_and_reports_back() {
         )
         .text("main is in src/main.rs:1")
         .text("It is in src/main.rs.");
-    let tools = vec![grant(), Subagents::new([explore()]).tool()];
+    let tools = vec![grant(), Task::new([explore()]).tool()];
     let agent = Agent::new("You are a coding agent.")
         .name("app")
         .tools(tools);
@@ -118,6 +116,26 @@ async fn a_child_like_its_parent_sends_the_same_prompt_and_reports_back() {
 }
 
 #[test]
+fn a_session_written_before_lineage_names_its_parent_by_its_record() {
+    let header = Entry::new(
+        None,
+        Record::Header {
+            v: 1,
+            agent: "explore".into(),
+            lineage: None,
+        },
+    );
+    let link = Entry::new(
+        Some(header.id.clone()),
+        Record::Custom {
+            kind: CUSTOM_KIND.into(),
+            data: json!({ "parent": "top", "call_id": "c1", "agent": "explore" }),
+        },
+    );
+    assert_eq!(parent(&[header, link]), Some(SessionId::from("top")));
+}
+
+#[test]
 fn access_is_not_a_definition_key() {
     let error =
         Definition::parse("---\nname: reviewer\ndescription: Review\naccess: read_only\n---\n")
@@ -132,7 +150,7 @@ async fn every_session_of_a_tree_names_the_same_root() {
     let nested = Subagent::shaped("nested", "Nests.", move |parent| {
         let seen = seen.clone();
         Ok(parent.on(move |_: hook::TurnStart, cx| {
-            seen.lock().unwrap().push(manifatura_subagents::root(&cx));
+            seen.lock().unwrap().push(cx.root().as_str().to_owned());
             async {}
         }))
     });
@@ -142,7 +160,7 @@ async fn every_session_of_a_tree_names_the_same_root() {
         .text("Bottom.")
         .text("Middle.")
         .text("Top.");
-    let agent = Agent::new("x").tools([Subagents::new([nested]).max_depth(2).tool()]);
+    let agent = Agent::new("x").tools([Task::new([nested]).max_depth(2).tool()]);
     let rt = Runtime::builder().provider(provider).build();
     let session = rt.session(&agent, SessionId::from("top"));
     session.prompt("Go").await.unwrap().wait().await.unwrap();
@@ -167,7 +185,7 @@ async fn a_child_cannot_start_a_subagent_past_the_depth_limit() {
         )
         .text("I looked myself.")
         .text("Done.");
-    let agent = Agent::new("x").tools([Subagents::new([explore()]).tool()]);
+    let agent = Agent::new("x").tools([Task::new([explore()]).tool()]);
     let rt = Runtime::builder().provider(provider.clone()).build();
     let session = rt.session(&agent, SessionId::from("top"));
     session.prompt("Go").await.unwrap().wait().await.unwrap();
@@ -181,11 +199,9 @@ async fn a_child_cannot_start_a_subagent_past_the_depth_limit() {
     );
     assert_eq!(child_ids(&rt).await.len(), 1);
     let child = rt.session(&agent, child_ids(&rt).await.remove(0));
-    assert_eq!(child.state::<usize>(DEPTH_KEY).await.unwrap(), Some(1));
-    assert_eq!(
-        child.state::<String>(AGENT_KEY).await.unwrap().as_deref(),
-        Some("explore")
-    );
+    let lineage = child.lineage().await.unwrap().unwrap();
+    assert_eq!(lineage.depth, 1);
+    assert!(matches!(lineage.origin, Origin::Tool { .. }));
 }
 
 #[tokio::test]
@@ -198,7 +214,7 @@ async fn approvals_are_shared_both_ways() {
         .call("grant", json!({}))
         .text("Granted.")
         .text("Done.");
-    let agent = Agent::new("x").tools([grant(), Subagents::new([explore()]).tool()]);
+    let agent = Agent::new("x").tools([grant(), Task::new([explore()]).tool()]);
     let rt = Runtime::builder().provider(provider).build();
     let session = rt.session(&agent, SessionId::from("top"));
     session.set_state("approval.read", true).await.unwrap();
@@ -239,7 +255,7 @@ async fn a_child_that_runs_out_of_steps_reports_what_it_had() {
         ))
         .text("Done.");
     let sub = explore().max_steps(1);
-    let agent = Agent::new("x").tools([grant(), Subagents::new([sub]).tool()]);
+    let agent = Agent::new("x").tools([grant(), Task::new([sub]).tool()]);
     let rt = Runtime::builder().provider(provider).build();
     let session = rt.session(&agent, SessionId::from("top"));
     session.prompt("Go").await.unwrap().wait().await.unwrap();
@@ -267,7 +283,7 @@ async fn a_subagent_of_its_own_runs_its_agent_and_events_are_observed() {
         "Reviews code.",
         Agent::new("You review code.").tools([grant()]),
     );
-    let task = Subagents::new([reviewer]).on_event({
+    let task = Task::new([reviewer]).on_event({
         let seen = seen.clone();
         move |p| {
             if let Event::ActionStarted { name, .. } = &p.event {
@@ -298,7 +314,7 @@ async fn bad_calls_are_errors_the_model_can_fix() {
             (TASK_TOOL, json!({"agent": "explore"})),
         ])
         .text("Done.");
-    let agent = Agent::new("x").tools([Subagents::new([explore()]).tool()]);
+    let agent = Agent::new("x").tools([Task::new([explore()]).tool()]);
     let rt = Runtime::builder().provider(provider).build();
     let session = rt.session(&agent, SessionId::from("top"));
     session.prompt("Go").await.unwrap().wait().await.unwrap();
@@ -318,7 +334,7 @@ async fn long_reports_are_cut() {
         .call(TASK_TOOL, json!({"agent": "explore", "prompt": "x"}))
         .text(&"é".repeat(100))
         .text("Done.");
-    let agent = Agent::new("x").tools([Subagents::new([explore()]).max_result_bytes(51).tool()]);
+    let agent = Agent::new("x").tools([Task::new([explore()]).max_result_bytes(51).tool()]);
     let rt = Runtime::builder().provider(provider).build();
     let session = rt.session(&agent, SessionId::from("top"));
     session.prompt("Go").await.unwrap().wait().await.unwrap();
@@ -362,7 +378,7 @@ async fn aborting_the_parent_aborts_the_child() {
             Ok::<_, ToolError>("stopped".to_string())
         },
     );
-    let agent = Agent::new("x").tools([wait, Subagents::new([explore()]).tool()]);
+    let agent = Agent::new("x").tools([wait, Task::new([explore()]).tool()]);
     let rt = Runtime::builder().provider(provider.clone()).build();
     let session = rt.session(&agent, SessionId::from("top"));
     let mut turn = session.prompt("Go").await.unwrap();
@@ -381,7 +397,7 @@ async fn an_app_can_run_a_subagent_itself() {
     let provider = ScriptedProvider::new()
         .call("grant", json!({}))
         .text("main is in src/main.rs:1");
-    let task = Subagents::new([explore()]);
+    let task = Task::new([explore()]);
     let agent = Agent::new("You are a coding agent.").tools([grant(), task.tool()]);
     let rt = Runtime::builder().provider(provider.clone()).build();
     let session = rt.session(&agent, SessionId::from("top"));
@@ -417,6 +433,8 @@ async fn an_app_can_run_a_subagent_itself() {
         child.state::<bool>("approval.read").await.unwrap(),
         Some(true)
     );
+    let lineage = child.lineage().await.unwrap().unwrap();
+    assert_eq!((lineage.origin, lineage.depth), (Origin::App, 1));
 
     let unknown = task
         .run(&session, "nobody", "x", &Abort::new(), |_| {})
@@ -447,7 +465,7 @@ async fn a_child_counts_its_steps_and_writes_its_report_on_the_last() {
         .text("Here is what I found.")
         .text("Done.");
     let sub = explore().max_steps(4);
-    let agent = Agent::new("x").tools([grant(), Subagents::new([sub]).tool()]);
+    let agent = Agent::new("x").tools([grant(), Task::new([sub]).tool()]);
     let rt = Runtime::builder().provider(provider.clone()).build();
     let session = rt.session(&agent, SessionId::from("top"));
     session.prompt("Go").await.unwrap().wait().await.unwrap();
@@ -484,10 +502,9 @@ async fn a_child_runs_on_its_parents_model_or_its_own_and_stops_at_the_default_l
         provider = provider.call("grant", json!({}));
     }
     let provider = provider.text("Found it.").text("Done.");
-    let agent = Agent::new("x").model("base").tools([
-        grant(),
-        Subagents::new([explore()]).default_max_steps(3).tool(),
-    ]);
+    let agent = Agent::new("x")
+        .model("base")
+        .tools([grant(), Task::new([explore()]).default_max_steps(3).tool()]);
     let rt = Runtime::builder().provider(provider.clone()).build();
     let session = rt.session(&agent, SessionId::from("top"));
     // The parent session switched model and effort; its child follows.
@@ -509,7 +526,7 @@ async fn a_child_runs_on_its_parents_model_or_its_own_and_stops_at_the_default_l
         .text("Found it.")
         .text("Done.");
     let sub = explore().model("small").effort(Effort::Low);
-    let agent = Agent::new("x").model("base").tools([Subagents::new([sub])
+    let agent = Agent::new("x").model("base").tools([Task::new([sub])
         .on_event(|progress| {
             assert_eq!(progress.status.model.as_deref(), Some("small"));
             assert_eq!(progress.status.reasoning, Some(Effort::Low));
@@ -578,7 +595,7 @@ async fn run_one(sub: Subagent) -> Vec<ModelRequest> {
         grant(),
         echo("look"),
         echo("exa__search").with_remote_origin("exa", "search"),
-        Subagents::new([sub]).tool(),
+        Task::new([sub]).tool(),
     ]);
     let rt = Runtime::builder().provider(provider.clone()).build();
     rt.session(&agent, SessionId::from("top"))

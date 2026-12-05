@@ -52,7 +52,7 @@ The second argument, `HookCx`, reads the session and asks the loop for changes:
 | `compact(compactor, focus)` | Compacts before the next model call. |
 | `custom(kind, data)` | Records data of the app's own, never sent to the model. |
 | `fail(reason)` | Fails the turn. |
-| `child(agent)` | Starts another agent in a child session ([Sessions started by other sessions](sessions.md#sessions-started-by-other-sessions)). |
+| `child(agent)` | Starts another agent in a child session ([Agents that start agents](child-agents.md)). |
 | `agent()`, `lineage()`, `root()` | The session's agent, and where the session comes from when another one started it. |
 | `env()`, `abort()`, `status()`, `entries()` | The env, the abort signal, the model and context use, the session's entries. |
 
@@ -183,7 +183,7 @@ let agent = Agent::new("…").on(move |e: hook::TurnEnd, cx| {
 });
 ```
 
-The turn waits while the reviewer runs, and a reviewer that is never satisfied keeps it going: count the rounds in state, as `examples/review-hook.rs` does. What else to know before starting agents from hooks is in [Sessions started by other sessions](sessions.md#sessions-started-by-other-sessions).
+The turn waits while the reviewer runs, and a reviewer that is never satisfied keeps it going: count the rounds in state, as `examples/review-hook.rs` does. What else to know before starting agents from hooks is in [Agents that start agents](child-agents.md#what-to-know-before-starting-children).
 
 ### Keep going until the tests pass
 

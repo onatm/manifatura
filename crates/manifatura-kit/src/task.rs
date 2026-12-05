@@ -1,12 +1,13 @@
-//! Subagents for manifatura: a [`TASK_TOOL`] tool that hands a self-contained task to another
-//! agent and returns its report.
+//! The [`TASK_TOOL`] tool: hands a self-contained task to another agent, a subagent, and returns
+//! its report.
 //!
 //! A subagent can do anything its agent's tools allow: explore and report, or carry out one part
-//! of a larger change. Each call opens a child session in the same runtime and store, sends the
-//! task as its first prompt and waits for the reply; several calls in one batch run in parallel
-//! unless the tool is [`sequential`](Subagents::sequential). The child starts with none of the parent's conversation, so
-//! whatever it reads and searches stays out of the parent's context: only its final reply comes
-//! back, as the tool's result. Aborting the parent's turn aborts the child.
+//! of a larger change. Each call opens a child session ([`ToolCx::child`]) in the same runtime and
+//! store, sends the task as its first prompt and waits for the reply; several calls in one batch
+//! run in parallel unless the tool is [`sequential`](Task::sequential). The child starts with
+//! none of the parent's conversation, so whatever it reads and searches stays out of the parent's
+//! context: only its final reply comes back, as the tool's result. Aborting the parent's turn
+//! aborts the child.
 //!
 //! A [`Subagent`] is an agent of its own ([`Subagent::new`]), one built from the calling
 //! session's agent when the task starts ([`Subagent::shaped`]: its hooks and current tools,
@@ -14,13 +15,14 @@
 //! ([`Subagent::like_parent`]): the same instructions, tools and hooks, with a
 //! [`brief`](Subagent::brief) before the task saying what its role is. A fork sends the same
 //! system prompt and tool declarations, so a provider that caches processed prompts reuses
-//! the parent's for it; a child with a prompt or tools of its own does not.
+//! the parent's for it; a child with a prompt or tools of its own does not. A subagent can also
+//! be written as Markdown ([`agents::Definition`](crate::agents::Definition)).
 //!
 //! ```no_run
 //! # fn demo(mut tools: Vec<manifatura_core::Tool>) {
 //! use manifatura_core::Agent;
 //! use manifatura_kit::context::SystemPrompt;
-//! use manifatura_subagents::{Subagent, Subagents};
+//! use manifatura_kit::task::{Subagent, Task};
 //!
 //! let explore = Subagent::like_parent(
 //!     "explore",
@@ -28,56 +30,36 @@
 //! )
 //! .brief("You are exploring the code for another agent. Report what you found, with path:line.");
 //! // The task tool joins the others, so the prompt carries its guideline.
-//! tools.push(Subagents::new([explore]).tool());
+//! tools.push(Task::new([explore]).tool());
 //! let instructions = SystemPrompt::new("You are a coding agent.").tools(&tools).build();
 //! let agent = Agent::new(instructions).tools(tools);
 //! # }
 //! ```
 //!
 //! A child's tool calls go through its agent's hooks, so approvals ask as they do for the parent;
-//! "always" answers are shared both ways ([`Subagents::share_state`]). Each call appears in the
-//! parent's events as an `action.log` line, and [`Subagents::on_event`] sees every child event.
-//! Subagents nest only as deep as [`Subagents::max_depth`], one level by default.
-
-#![warn(missing_debug_implementations, missing_docs)]
-#![cfg_attr(docsrs, feature(doc_cfg))]
+//! "always" answers are shared both ways ([`Task::share_state`]). Each call appears in the
+//! parent's events as an `action.log` line, and [`Task::on_event`] sees every child event.
+//! Subagents nest only as deep as [`Task::max_depth`], one level by default: a child's depth is
+//! in its [`Lineage`](manifatura_core::Lineage).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use manifatura_core::{
-    Abort, Agent, Effort, Entry, Error, Event, Hooks, Message, Record, Role, Runtime, Session,
-    SessionId, SessionStatus, Tool, ToolChoice, ToolCx, ToolHandler, ToolResult, ToolSpec, hook,
-    new_id,
+    Abort, Agent, Effort, Entry, Error, Event, Hooks, Message, Record, Role, Session, SessionId,
+    SessionStatus, Tool, ToolChoice, ToolCx, ToolHandler, ToolResult, ToolSpec, hook, new_id,
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
+
+use crate::agents::{Definition, keep_tools};
 
 /// The name of the tool that starts a subagent.
 pub const TASK_TOOL: &str = "task";
 
-/// The kind of the custom record that opens every child session, linking it to its parent.
+/// The kind of the custom record that opens every child session the task tool starts: the
+/// parent's id, the task call's id and the subagent's name.
 pub const CUSTOM_KIND: &str = "subagent";
-
-/// The session state key holding how deep a child session is: 1 for a child of a top-level
-/// session.
-pub const DEPTH_KEY: &str = "subagents.depth";
-
-/// The session state key holding the subagent's name in its child session, so hooks can tell
-/// which subagent they run in (e.g. to allow it only some tools).
-pub const AGENT_KEY: &str = "subagents.agent";
-
-/// The session state key holding the top-level session a child descends from ([`root`]).
-const ROOT_KEY: &str = "subagents.root";
-
-/// The top-level session the hook's session descends from: itself for a session no subagent
-/// started. For sharing what applies to a whole tree of sessions, such as "always" answers
-/// (`manifatura_policy::Policy::session_tree`).
-pub fn root(cx: &manifatura_core::HookCx) -> String {
-    cx.state::<String>(ROOT_KEY)
-        .unwrap_or_else(|| cx.session_id().as_str().to_owned())
-}
 
 /// The most model calls a subagent makes when it sets no limit of its own: enough for a
 /// thorough search or a focused change, and a bound on a child that loses its way.
@@ -194,7 +176,7 @@ impl Subagent {
     }
 
     /// The most model calls the child makes (default [`DEFAULT_MAX_STEPS`], or
-    /// [`Subagents::default_max_steps`]; see [`Agent::max_steps`]), the last of them for its
+    /// [`Task::default_max_steps`]; see [`Agent::max_steps`]), the last of them for its
     /// report: from halfway on, each request tells the child which step it is on, and on the
     /// last one it may not call tools ([`ToolChoice::Off`]) and is asked to write its reply
     /// from what it has found.
@@ -205,7 +187,7 @@ impl Subagent {
 
     /// A subagent from a [`Definition`]. By default it is an agent of its own, built from the
     /// calling session's when the task starts: the body is its instructions, and it keeps only
-    /// the tools its `tools` patterns name ([`tool_matches`](manifatura_kit::tool_matches)), or all of them without `tools`.
+    /// the tools its `tools` patterns name ([`tool_matches`](crate::tool_matches)), or all of them without `tools`.
     /// With `fork`, it runs the calling session's own agent, and the body becomes the brief.
     /// Its `max_steps`, `model` and `effort` apply either way. Its `rules` and
     /// `agents_md` are the host's to apply; a host that builds the instructions itself replaces
@@ -251,119 +233,7 @@ impl Subagent {
     }
 }
 
-/// A subagent written as Markdown: YAML frontmatter with a `name` and a `description`, and
-/// optionally `tools` (patterns, as a list), `fork`, `agents_md`, `max_steps`,
-/// `model`, `effort` and `rules`, then the body: the subagent's instructions, or a fork's
-/// brief. Any other key is an error, and so are `tools` or `agents_md` with `fork`.
-///
-/// ```
-/// let def = manifatura_subagents::Definition::parse(
-///     "---\nname: explore\ndescription: Answers one question about the code.\nrules:\n  deny: [\"mcp__github__*\"]\n---\nReport with path:line.\n",
-/// )
-/// .unwrap();
-/// assert_eq!(def.name, "explore");
-/// assert_eq!(def.rules.unwrap()["deny"][0], "mcp__github__*");
-/// assert_eq!(def.body, "Report with path:line.\n");
-/// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Definition {
-    /// Lowercase letters, digits and single hyphens.
-    pub name: String,
-    /// What it is for.
-    pub description: String,
-    /// The most model calls the child makes.
-    pub max_steps: Option<usize>,
-    /// The only tools the child has, as patterns ([`tool_matches`](manifatura_kit::tool_matches)); `None` keeps all of its
-    /// parent's. The others are left out of its agent, so it is never offered them.
-    pub tools: Option<Vec<String>>,
-    /// Whether the child runs its parent's own agent, prompt and tools, with the body as its
-    /// brief, instead of an agent of its own.
-    pub fork: bool,
-    /// Whether the host includes its project instructions (such as `AGENTS.md`) in the
-    /// child's own prompt; default `true`. Meaningless for a fork.
-    pub agents_md: bool,
-    /// Rules for the subagent, as written, for the host to read and apply (as with
-    /// `manifatura-policy`'s agent rules); this crate does not read them.
-    pub rules: Option<Value>,
-    /// The model it runs on; `None` is its parent's.
-    pub model: Option<String>,
-    /// The effort it runs at; `None` is its parent's.
-    pub effort: Option<Effort>,
-    /// The Markdown after the frontmatter.
-    pub body: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Frontmatter {
-    name: Option<String>,
-    #[serde(default)]
-    description: String,
-    max_steps: Option<usize>,
-    tools: Option<Vec<String>>,
-    #[serde(default)]
-    fork: bool,
-    agents_md: Option<bool>,
-    rules: Option<Value>,
-    model: Option<String>,
-    effort: Option<String>,
-}
-
-impl Definition {
-    /// Reads a definition; the error says what is wrong.
-    pub fn parse(text: &str) -> Result<Definition, String> {
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let rest = text
-            .strip_prefix("---")
-            .filter(|r| r.starts_with('\n') || r.starts_with("\r\n"))
-            .ok_or("no frontmatter")?;
-        let Some(end) = rest.find("\n---") else {
-            return Err("the frontmatter is not closed".into());
-        };
-        let body = rest[end + 4..].split_once('\n').map_or("", |(_, b)| b);
-        let front: Frontmatter = serde_norway::from_str(&rest[..end])
-            .map_err(|e| format!("could not read the frontmatter: {e}"))?;
-        let name = front.name.ok_or("the frontmatter has no name")?;
-        let valid = name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-        if name.is_empty() || !valid || name.starts_with('-') || name.ends_with('-') {
-            return Err(format!(
-                "the name {name:?} should be lowercase letters, digits and single hyphens"
-            ));
-        }
-        if front.description.trim().is_empty() {
-            return Err("the frontmatter has no description".into());
-        }
-        let effort = match front.effort.as_deref() {
-            Some(text) => Some(Effort::parse(text).ok_or_else(|| {
-                format!("the effort {text:?} should be off, low, medium, high, xhigh, max or ultra")
-            })?),
-            None => None,
-        };
-        if front.fork && front.tools.is_some() {
-            return Err("a fork runs its parent's tools: leave out `tools` or `fork`".into());
-        }
-        if front.fork && front.agents_md.is_some() {
-            return Err("a fork runs its parent's prompt: leave out `agents_md` or `fork`".into());
-        }
-        Ok(Definition {
-            name,
-            description: front.description.trim().to_string(),
-            max_steps: front.max_steps,
-            tools: front.tools,
-            fork: front.fork,
-            agents_md: front.agents_md.unwrap_or(true),
-            rules: front.rules,
-            model: front.model.filter(|m| !m.trim().is_empty()),
-            effort,
-            body: body.to_string(),
-        })
-    }
-}
-
-/// What a running child did, for [`Subagents::on_event`].
+/// What a running child did, for [`Task::on_event`].
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Progress {
@@ -385,7 +255,7 @@ type Observer = Arc<dyn Fn(&Progress) + Send + Sync>;
 
 /// The subagents a session can start, and how; [`tool`](Self::tool) makes the task tool.
 #[derive(Clone)]
-pub struct Subagents {
+pub struct Task {
     list: Vec<Subagent>,
     max_depth: usize,
     max_result_bytes: usize,
@@ -395,9 +265,9 @@ pub struct Subagents {
     default_max_steps: usize,
 }
 
-impl std::fmt::Debug for Subagents {
+impl std::fmt::Debug for Task {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Subagents")
+        f.debug_struct("Task")
             .field("list", &self.list)
             .field("max_depth", &self.max_depth)
             .field("max_result_bytes", &self.max_result_bytes)
@@ -407,14 +277,14 @@ impl std::fmt::Debug for Subagents {
     }
 }
 
-impl Subagents {
+impl Task {
     /// These subagents, nesting one level deep and sharing approvals.
     pub fn new(list: impl IntoIterator<Item = Subagent>) -> Self {
         Self {
             list: list.into_iter().collect(),
             max_depth: 1,
             max_result_bytes: DEFAULT_MAX_RESULT_BYTES,
-            share: vec![manifatura_kit::approval_key("")],
+            share: vec![crate::approval_key("")],
             sequential: false,
             observer: None,
             default_max_steps: DEFAULT_MAX_STEPS,
@@ -495,7 +365,7 @@ impl Subagents {
             }),
         );
         let sequential = self.sequential;
-        Tool::from_handler(spec, Task(Arc::new(self.clone())))
+        Tool::from_handler(spec, TaskCall(Arc::new(self.clone())))
             .with_sequential(sequential)
             .with_keep_results(true)
             .with_guideline(
@@ -510,9 +380,13 @@ impl Subagents {
     }
 }
 
-/// The session that started `entries`' session as a subagent, read from its [`CUSTOM_KIND`]
-/// record; `None` for a session no task tool started.
+/// The session that started `entries`' session: from its [`Lineage`](manifatura_core::Lineage),
+/// or, for a session written before sessions had one, from its [`CUSTOM_KIND`] record. `None`
+/// for a top-level session.
 pub fn parent(entries: &[Entry]) -> Option<SessionId> {
+    if let Some(lineage) = manifatura_core::lineage(entries) {
+        return Some(lineage.parent.clone());
+    }
     entries.iter().find_map(|e| match &e.record {
         Record::Custom { kind, data } if kind == CUSTOM_KIND => {
             data["parent"].as_str().map(SessionId::from)
@@ -521,10 +395,10 @@ pub fn parent(entries: &[Entry]) -> Option<SessionId> {
     })
 }
 
-struct Task(Arc<Subagents>);
+struct TaskCall(Arc<Task>);
 
 #[async_trait]
-impl ToolHandler for Task {
+impl ToolHandler for TaskCall {
     async fn call(&self, input: Value, cx: ToolCx) -> ToolResult {
         let Some(prompt) = input["prompt"].as_str().filter(|p| !p.trim().is_empty()) else {
             return ToolResult::error("missing `prompt`: the complete task");
@@ -533,9 +407,10 @@ impl ToolHandler for Task {
             .runtime()
             .session(cx.agent(), cx.session_id().clone())
             .status();
-        let origin = Origin {
-            runtime: cx.runtime().clone(),
+        let origin = Caller {
+            spawn: Spawn::Call(&cx),
             session: cx.session_id().clone(),
+            depth: cx.lineage().map_or(0, |l| l.depth),
             agent: cx.agent().clone(),
             model: status.model,
             effort: status.reasoning,
@@ -553,10 +428,12 @@ impl ToolHandler for Task {
     }
 }
 
-/// Where a child is started from: a task call, or an app ([`Subagents::run`]).
-struct Origin<'a> {
-    runtime: Runtime,
+/// Where a child is started from: a task call, or an app ([`Task::run`]).
+struct Caller<'a> {
+    spawn: Spawn<'a>,
     session: SessionId,
+    /// How deep the caller's session is.
+    depth: u32,
     agent: Agent,
     /// What the parent session runs on now.
     model: Option<String>,
@@ -567,7 +444,13 @@ struct Origin<'a> {
     log: &'a (dyn Fn(String) + Send + Sync),
 }
 
-impl Subagents {
+/// What opens the child.
+enum Spawn<'a> {
+    Call(&'a ToolCx),
+    App(&'a Session),
+}
+
+impl Task {
     /// Runs the subagent `agent` on `prompt` as a child of `parent`, as a task call would, for an
     /// app that starts one itself, such as a `/explore` command. The result is what the task
     /// call would return; the app decides how the parent learns of it (e.g. in its next
@@ -589,9 +472,14 @@ impl Subagents {
             Ok(state) => state,
             Err(e) => return ToolResult::error(format!("could not read the parent session: {e}")),
         };
-        let origin = Origin {
-            runtime: parent.runtime(),
+        let depth = match parent.lineage().await {
+            Ok(lineage) => lineage.map_or(0, |l| l.depth),
+            Err(e) => return ToolResult::error(format!("could not read the parent session: {e}")),
+        };
+        let origin = Caller {
+            spawn: Spawn::App(parent),
             session: parent.id().clone(),
+            depth,
             agent: parent.agent().clone(),
             model: parent.status().model,
             effort: parent.status().reasoning,
@@ -614,7 +502,7 @@ impl Subagents {
         &self,
         name: &str,
         prompt: &str,
-        origin: Origin<'_>,
+        origin: Caller<'_>,
     ) -> (ToolResult, Vec<(String, Value)>) {
         let fail = |text: String| (ToolResult::error(text), Vec::new());
         if prompt.trim().is_empty() {
@@ -627,18 +515,12 @@ impl Subagents {
                 names.join(", ")
             ));
         };
-        let depth = origin
-            .state
-            .get(DEPTH_KEY)
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize;
-        if depth >= self.max_depth {
+        if origin.depth as usize >= self.max_depth {
             return fail(
                 "a subagent cannot start another subagent here; do this task yourself".into(),
             );
         }
 
-        // A child like its parent runs on what its parent session runs on now, unless it says.
         // A child like its parent, or built from it, runs on what its parent session runs on now.
         let parent_agent = || {
             let mut agent = origin.agent.clone();
@@ -668,13 +550,14 @@ impl Subagents {
         let n = sub.max_steps.unwrap_or(self.default_max_steps);
         agent = agent.max_steps(n).hooks(budget(n));
         let parent = origin.session;
-        let child_id = SessionId::from(format!(
-            "{}.{}-{}",
-            parent.as_str(),
-            sub.name,
-            &new_id()[..8]
-        ));
-        let child = origin.runtime.session(&agent, child_id.clone());
+        let child = match origin.spawn {
+            Spawn::Call(cx) => cx.child(&agent),
+            Spawn::App(session) => match session.child(&agent).await {
+                Ok(child) => child,
+                Err(e) => return fail(format!("could not start subagent `{name}`: {e}")),
+            },
+        };
+        let child_id = child.id().clone();
 
         let setup = async {
             child
@@ -683,15 +566,6 @@ impl Subagents {
                     json!({ "parent": parent.as_str(), "call_id": origin.call_id, "agent": sub.name }),
                 )
                 .await?;
-            child.set_state(DEPTH_KEY, depth + 1).await?;
-            child.set_state(AGENT_KEY, &sub.name).await?;
-            let root = origin
-                .state
-                .get(ROOT_KEY)
-                .and_then(Value::as_str)
-                .unwrap_or(parent.as_str())
-                .to_owned();
-            child.set_state(ROOT_KEY, root).await?;
             for (key, value) in &origin.state {
                 if self.shares(key) {
                     child.set_state(key.clone(), value.clone()).await?;
@@ -779,7 +653,7 @@ impl Subagents {
     }
 
     fn shares(&self, key: &str) -> bool {
-        key != ROOT_KEY && self.share.iter().any(|p| key.starts_with(p.as_str()))
+        self.share.iter().any(|p| key.starts_with(p.as_str()))
     }
 }
 
@@ -833,18 +707,4 @@ fn cut(text: &str, max: usize) -> String {
         &text[..end],
         text.len() - end
     )
-}
-
-/// `agent` with only the tools some pattern names; all of them for `None`.
-pub fn keep_tools(agent: Agent, patterns: Option<&[String]>) -> Agent {
-    let Some(patterns) = patterns else {
-        return agent;
-    };
-    let drop: Vec<String> = agent
-        .tool_list()
-        .iter()
-        .filter(|t| !patterns.iter().any(|p| manifatura_kit::tool_matches(p, t)))
-        .map(|t| t.name().to_owned())
-        .collect();
-    drop.iter().fold(agent, |a, name| a.without_tool(name))
 }

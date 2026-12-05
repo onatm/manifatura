@@ -52,8 +52,9 @@ async fn ask(call: ToolCall) -> kit::Answer {
 - **Deferred tools.** Tools marked deferred stay out of the prompt, and `kit::catalog` lets the model search for them and run them. Useful with MCP servers that bring dozens of tools.
 - **`AGENTS.md` context.** `kit::context` finds `AGENTS.md` (or `CLAUDE.md`) files from the repository root down, and builds a system prompt from them and the tools' own guidelines.
 - **Skills.** `skills` loads [Agent Skills](https://agentskills.io) from `.agents/skills`, your own directories or the binary itself. The prompt lists them, the model loads one with the `skill` tool when a task calls for it, and your UI can start one with `/name`.
-- **Subagents.** `subagents` gives the model a `task` tool that hands a self-contained task to another agent, or to a copy of itself, in a child session, and returns only its report. A subagent can be limited to some tools and a number of steps, keeping its last step for the report; it can be written as Markdown, and your app can start one itself, as with a `/explore` command. Approvals are shared with the caller, and subagents nest as deep as you allow.
-- **Small.** About 19,000 lines across thirteen crates, a core that depends on `serde`, `tokio` and little else, and a facade that puts each block behind a feature.
+- **Agents start agents.** From a tool, a hook or your app, a session can start another agent in a child session that records where it comes from: a reviewer at the end of each turn, an explorer behind a `/explore` command.
+- **Subagents.** `kit::task` gives the model a `task` tool that hands a self-contained task to another agent, or to a copy of itself, in a child session, and returns only its report. A subagent can be limited to some tools and a number of steps, keeping its last step for the report; it can be written as Markdown, and your app can start one itself. Approvals are shared with the caller, and subagents nest as deep as you allow.
+- **Small.** About 19,000 lines across twelve crates, a core that depends on `serde`, `tokio` and little else, and a facade that puts each block behind a feature.
 
 ## Install
 
@@ -66,14 +67,13 @@ manifatura needs Rust 1.91 or newer. `Local` runs commands on Unix: Linux and ma
 
 | Feature | Default | What it adds |
 | --- | --- | --- |
-| `kit` | yes | `manifatura::kit`: approvals, compaction, the catalog, input repair, `AGENTS.md` context, session titles |
+| `kit` | yes | `manifatura::kit`: approvals, compaction, the catalog, input repair, `AGENTS.md` context, session titles, the `task` tool for subagents |
 | `providers-openai` | yes | `manifatura::providers`: llama.cpp and other OpenAI-compatible servers |
 | `providers-responses` | no | `manifatura::providers::responses`: OpenAI's Responses API, with pluggable credentials |
 | `auth` | no | `manifatura::auth`: signing in to a model vendor, such as OpenAI's Sign in with ChatGPT |
 | `skills` | yes | `manifatura::skills`: Agent Skills, a catalog for the prompt and the `skill` tool |
 | `store-jsonl` | yes | `manifatura::store`: sessions as JSON lines |
 | `tools` | yes | `manifatura::tools`: file tools, `exec_command`, `write_stdin` and `Local` |
-| `subagents` | no | `manifatura::subagents`: the `task` tool and child sessions |
 | `snapshots` | no | `manifatura::snapshots`: the files as each turn found them, to restore later |
 | `policy` | no | `manifatura::policy`: allow, ask and deny rules for tools and shell command prefixes |
 | `sandbox` | no | `manifatura::sandbox`: an env whose commands run in a sandbox (macOS Seatbelt, Linux bubblewrap), writing only to the workspace, without the network |
@@ -129,9 +129,8 @@ Hooks registered on the runtime run before the agent's own, each in the order ad
 | --- | --- |
 | [`manifatura`](https://docs.rs/manifatura) | The facade: the core, with each block behind a feature |
 | [`manifatura-core`](https://docs.rs/manifatura-core) | The loop, typed hooks, sessions, and the `Provider`, `Env` and `Store` traits |
-| [`manifatura-kit`](https://docs.rs/manifatura-kit) | Hook bundles, `AGENTS.md` context and session titles |
+| [`manifatura-kit`](https://docs.rs/manifatura-kit) | Hook bundles, `AGENTS.md` context, session titles, the `task` tool and agents written as Markdown |
 | [`manifatura-skills`](https://docs.rs/manifatura-skills) | Agent Skills: discovery, the prompt catalog and the `skill` tool |
-| [`manifatura-subagents`](https://docs.rs/manifatura-subagents) | Subagents: the `task` tool and child sessions |
 | [`manifatura-providers`](https://docs.rs/manifatura-providers) | llama.cpp and other OpenAI-compatible providers, and OpenAI's Responses API, streamed over SSE |
 | [`manifatura-auth`](https://docs.rs/manifatura-auth) | Signing in to a model vendor: OpenAI's Sign in with ChatGPT |
 | [`manifatura-store`](https://docs.rs/manifatura-store) | Sessions as JSON lines |
@@ -153,7 +152,7 @@ The guides are on [manifatura.dev](https://manifatura.dev), and in [`docs/`](doc
 - [Models](docs/models.md): providers, and writing your own
 - [System prompts](docs/system-prompts.md): `AGENTS.md` files, tool guidelines, keeping the prompt cache warm
 - [Skills](docs/skills.md): Agent Skills from `.agents/skills` and your own, loaded when a task calls for them (`skills` feature)
-- [Subagents](docs/subagents.md): handing a task to another agent in a child session (`subagents` feature)
+- [Agents that start agents](docs/child-agents.md): child sessions from a tool, a hook or your app, and the `task` tool for subagents
 - [API reference](https://docs.rs/manifatura) on docs.rs
 
 ## Used by

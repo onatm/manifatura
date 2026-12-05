@@ -843,7 +843,6 @@ dependencies = [
  "manifatura-skills",
  "manifatura-snapshots",
  "manifatura-store",
- "manifatura-subagents",
  "manifatura-tools",
  "schemars",
  "serde_json",
@@ -898,6 +897,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "serde_norway",
  "tokio",
 ]
 
@@ -980,19 +980,6 @@ dependencies = [
  "async-trait",
  "manifatura-core",
  "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "manifatura-subagents"
-version = "0.6.1"
-dependencies = [
- "async-trait",
- "manifatura-core",
- "manifatura-kit",
- "serde",
- "serde_json",
- "serde_norway",
  "tokio",
 ]
 

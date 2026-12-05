@@ -33,9 +33,6 @@ use serde_json::json;
 /// The kind of the custom record a snapshot is kept in: `{"tree": "<id>"}`, or `{"error": "…"}` when it failed.
 pub const KIND: &str = "snapshot";
 
-/// The state key a subagent's session has; its turns take no snapshots of their own.
-const SUBAGENT_DEPTH: &str = "subagents.depth";
-
 /// Snapshots of an env's working directory in a git repository at `dir`.
 #[derive(Clone, Debug)]
 pub struct Snapshots {
@@ -87,14 +84,15 @@ impl Snapshots {
     }
 
     /// A `TurnStart` hook that snapshots the working directory as the turn starts and records the tree in the
-    /// session (a custom [`KIND`] record, right after the turn's message), so [`before`] finds it. A subagent's
-    /// turns take none. A failed snapshot is recorded with its error and does not stop the turn.
+    /// session (a custom [`KIND`] record, right after the turn's message), so [`before`] finds it. A child
+    /// session's turns (one another session started) take none: they work in its parent's files. A failed snapshot is recorded with its error and does not stop the turn.
     pub fn hooks(&self) -> Hooks {
         let snapshots = self.clone();
         Hooks::new().on(move |_: hook::TurnStart, cx| {
             let snapshots = snapshots.clone();
             async move {
-                if cx.state::<u64>(SUBAGENT_DEPTH).unwrap_or(0) > 0 {
+                // A child session works in its parent's files: the parent's snapshots cover it.
+                if cx.lineage().is_some() {
                     return;
                 }
                 match snapshots.take(cx.env().as_ref()).await {

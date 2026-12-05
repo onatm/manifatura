@@ -39,7 +39,7 @@ A `Request` carries the session, the call, its `scope` (what "always" allows for
 | `AllowAndRememberIn(place)` | As `AllowAndRemember`, kept in the named one of the request's places. |
 | `Deny(reason)` | Refuse it; the reason goes back to the model. |
 
-When the turn is aborted, the request is cancelled and the call denied. Requests live in memory: a process that stops leaves none, and the turns that waited are interrupted. Each answer is recorded in the session as a custom `approval` record, which the model never sees. "Always" answers live in session state under `approval.`, which [subagents](subagents.md) share with their parent.
+When the turn is aborted, the request is cancelled and the call denied. Requests live in memory: a process that stops leaves none, and the turns that waited are interrupted. Each answer is recorded in the session as a custom `approval` record, which the model never sees. "Always" answers live in session state under `approval.`, which [subagents](child-agents.md#approvals-and-state) share with their parent.
 
 ## Policy
 
@@ -79,7 +79,7 @@ let policy = Policy::new()
 
 `Policy::limit(source, when)` keeps one source's `allow` rules from applying to the calls `when` picks, while its `ask` and `deny` rules still do: a project's rules may allow commands in a sandbox but not let them out of it. `Policy::remove_source` drops a source's rules from a policy in use, and `Policy::replace_source` swaps them for others at once, as when a source is trusted or no longer is.
 
-`Policy::session_tree` names the tree of sessions an "always" answer holds in, such as a session and its subagents (`subagents::root`). `Policy::denies_tool` says whether a `deny` rule refuses every call of a tool, and `Policy::hide_denied` is a `Step` hook that leaves such tools out of every model call, worked out again at each step so a rule added or removed mid-session counts at the next call; a rule with a command prefix hides nothing. Register it after the hooks that add tools and before `kit::catalog`, so a hidden deferred tool cannot be found or run either. The call is still checked when made: hiding is not the guarantee. A request names the agent making the call (`Request::agent`).
+`Policy::session_tree` names the tree of sessions an "always" answer holds in, such as a session and its children (`|cx| cx.root().to_string()`, [`HookCx::root`](child-agents.md#child-sessions)). `Policy::denies_tool` says whether a `deny` rule refuses every call of a tool, and `Policy::hide_denied` is a `Step` hook that leaves such tools out of every model call, worked out again at each step so a rule added or removed mid-session counts at the next call; a rule with a command prefix hides nothing. Register it after the hooks that add tools and before `kit::catalog`, so a hidden deferred tool cannot be found or run either. The call is still checked when made: hiding is not the guarantee. A request names the agent making the call (`Request::agent`).
 
 ```rust
 use manifatura::policy::{Decision, Policy, Rules};
