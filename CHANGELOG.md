@@ -5,6 +5,16 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
+## Unreleased
+
+### manifatura-core
+
+- A new session is stored with its first record. Opening one and reading it (`history`, `path`, `lineage`) no longer writes its header, and its store is claimed only when the session is first written. A session the store already has is still claimed when it is first read.
+
+### manifatura-store
+
+- `JsonlStore` removes a session's `.lock` file when it lets the session go, instead of leaving one behind for every session ever opened.
+
 ## 0.7.0
 
 ### manifatura

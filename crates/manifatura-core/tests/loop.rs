@@ -514,6 +514,8 @@ async fn a_partly_stored_batch_is_read_back_before_the_next_job() {
     let rt = runtime(&p, store.clone());
     let agent = Agent::new("x").tool(lookup());
     let s = rt.session(&agent, SessionId::new());
+    // The session's first write, with its header, goes before the batch that fails.
+    s.set_label("partly").await.unwrap();
     store.armed.store(true, Ordering::SeqCst);
     assert!(s.prompt("a").await.unwrap().wait().await.is_err());
 
@@ -688,11 +690,42 @@ async fn a_session_claims_its_store_when_opened_and_releases_it_when_closed() {
     }
     assert_eq!(*store.log.lock().unwrap(), ["claim s", "release s"]);
 
+    // A new session claims nothing until it writes: reading it is free, writing it conflicts.
     let taken = rt.session(&Agent::new("x"), SessionId::from("taken"));
-    match taken.history().await {
+    assert_eq!(taken.history().await.unwrap(), []);
+    match taken.set_label("mine").await {
         Err(Error::Store(e)) => assert!(e.is_conflict()),
         other => panic!("{other:?}"),
     }
+    assert_eq!(store.log.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_session_nothing_was_written_to_leaves_nothing_in_the_store() {
+    let store = mem();
+    let rt = runtime(&ScriptedProvider::new().text("r"), store.clone());
+    let agent = Agent::new("x").name("writer");
+    let s = rt.session(&agent, SessionId::from("empty"));
+    assert_eq!(s.history_so_far().await.unwrap(), []);
+    assert!(s.path().await.unwrap().is_empty());
+    assert_eq!(s.lineage().await.unwrap(), None);
+    assert!(store.list().await.unwrap().is_empty());
+
+    // The first record brings the header with it.
+    s.prompt("a").await.unwrap().wait().await.unwrap();
+    let entries = store.load(s.id()).await.unwrap();
+    assert!(matches!(
+        &entries[0].record,
+        Record::Header { agent, .. } if agent == "writer"
+    ));
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|e| matches!(e.record, Record::Header { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(store.list().await.unwrap().len(), 1);
 }
 
 #[tokio::test]

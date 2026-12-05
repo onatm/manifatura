@@ -692,7 +692,7 @@ pub(crate) async fn append(
         }
         entries.push(e);
     }
-    if let Err(e) = shared.rt.store.append(&shared.id, &entries).await {
+    if let Err(e) = shared.store(&entries).await {
         // Some of the batch may be stored: the session reads the store again before its next job.
         shared.mark_stale();
         return Err(e);
