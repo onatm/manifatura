@@ -5,6 +5,46 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
+## Unreleased
+
+### rho
+
+- Choosing a model or effort in a session where nothing has been sent no longer saves the session. The choice is recorded with the first message.
+- rho's prompt no longer says the user approves every command run outside the sandbox. It says your rules and auto mode decide whether a call runs, asks or is refused, and that a call being allowed is not a go-ahead to make a change.
+- A session open in another rho is no longer written by two at once. Sending to it, or resuming it, says it is open in another rho and suggests `/new` or `/sessions`.
+- A screen that falls behind the session no longer drops what it missed. It reads the conversation again and picks up a turn still running. It shows background commands that exited in the meantime. A message caught partway through, there or when opening a running subagent, shows whole once it is stored, not just the end that streamed.
+- `/rewind` no longer holds up the screen while it works. It snapshots the files and notes where the conversation is before changing either, then reports each step it finished. It waits while subagents run, and while background commands run when the files go back. The first row of `/rewind` undoes the last rewind, putting back what it changed, even when it stopped partway.
+- `/auto` runs the session without asking: commands leaving the sandbox, typing into them, MCP tools and anything else that would ask. Auto mode is the session's: it is never saved, and `/new`, `/sessions` and resuming turn it off. The footer shows `auto` while it is on.
+- Guards ask whatever your rules allow, in the sandbox or out, auto mode or not; only a `deny` comes first: deleting files recursively (`rm -r`, `find -delete`, …), throwing away git changes or history (`git reset --hard`, force pushes, `git clean -f`, …), running as another user, writing to a disk, changing permissions recursively, running downloaded code (`curl … | sh`), and MCP tools that delete or send. They look inside `$(…)`, `bash -c` and past `xargs` and `env`. Their prompt offers no rule to remember, and `/rules` lists them.
+- Opening a subagent no longer drops subagents that finished while others still run from the session's transcript, beside it or after going back. The session's view and transcript are set aside as they are instead of being rebuilt from records that hold a batch's results only once all its calls are done.
+- rho's prompt now says to show affected items (services, files, tenants) as a table with a row for each, including every item a subagent reports, and that a timeline, a total or a few examples does not replace it.
+- A subagent runs with a prompt of its own: its file's body, the guidelines of the tools it has, your `AGENTS.md` (unless `agents_md: false`), and the skills when it can load them. The task is its first message. `fork: true` runs the session's own prompt and tools instead, with the body before the task, as every subagent did before.
+- `tools:` in an agent file lists the only tools the subagent has, as names or patterns such as `mcp__datadog__*`; the others are never offered to it. A name that is no tool rho has is reported at start.
+- A tool a `deny` rule refuses as a whole is never offered, to the main agent or a subagent, and `find_tools` does not list it.
+- Agent files take `rules:` (`ask` and `deny` for that subagent only). Grants for a subagent go under `[rules.agents.<name>]` in your config.
+- `access: read_only` in agent files is gone, with rho's read-only subagents: give a subagent only the tools it needs and `deny` what it must not run. A file that still has `access` is reported at start and left out.
+- A command leaving the sandbox asks unless a rule in your `config.toml` allows it, even one that only reads.
+- A prompt from a subagent names it, and "allow for the session" from any of a session's subagents holds for the whole session and its other subagents.
+- A workspace's `.rho/config.toml` can now `allow` tools, once you trust the workspace: rho lists those rules at start and `/trust` applies them. Trust covers exactly the rules trusted; changed rules wait for `/trust` again, and `/trust off` stops. Its `ask` and `deny` rules apply as before.
+- `.rho/config.local.toml` holds your own rules for a workspace, without trust unless git tracks it. "Always allow" offers **in this workspace**, which writes there, or **everywhere**, which writes your `config.toml`.
+- Neither workspace file can let a command out of the sandbox; only your `config.toml` can allow that, so a prompt to leave the sandbox offers to remember only **everywhere**.
+- `[rules]` takes `[rules.agents.<name>]`, and `/rules` lists each file with its trust.
+- MCP approvals are rules: "always allow" at an MCP prompt adds `mcp__<server>__<tool>` to `.rho/config.local.toml` or `config.toml`, and `approve = true` asks over any rule. `/mcp grants`, `/mcp revoke` and `/mcp trust-read` are gone, with the grant files under `workspace-grants/`, which rho no longer reads.
+- `/rules` lists each rule's source and rho's defaults, in the order they are checked.
+
+- Normal transcript mode groups successful lookups from Slack, KnowledgeBase, and Atlassian into expandable rows. Failures, writes, and unrecognized calls stay visible individually.
+- In tmux, mouse and keyboard copy send text through tmux's clipboard integration. A streamed reply selects as one block (Alt-↑↓), and copying or attaching that block includes the full reply.
+- Rho includes usage guidance from connected MCP servers before selecting tools, including tools discovered through `find_tools`. Open conversations pick up updated guidance on reconnect and stop using it when the server is disabled.
+- A message submitted during startup waits for all MCP servers to finish connecting, then sends in its original conversation with the connected tools available. You can browse sessions while it waits.
+- The command bar is centered and capped at 120 columns on wide terminals.
+- Picker columns stay aligned as you search or move the selection. `/mcp` separates status, tool count, discovery, runtime, target, and enabled state; on narrow terminals the selected server's details appear below the list.
+- Selecting with the mouse takes a block's text, not its edge: a drag over an answer copies the answer as written, its wrapped lines joined again. The wheel, or dragging past the top or bottom, scrolls while you select, letting go elsewhere no longer moves the selection's end, and a third click copies the block it is on.
+- Only a block that leaves something out (a call's output, grouped exploration, a long thought, a subagent's report cut short) lights up under the pointer and opens on a click; answers, your messages, plans and patches no longer do.
+- `/rewind` and `/sessions` show each subagent's calls under its task, as resuming does, and say so when a session's edits cannot be read.
+- A failed `update_plan` no longer changes the sidebar's plan, live or resumed; a running subagent with one call says "1 call"; `/theme` recolours plans already on the screen.
+- The task panel's highlight stays on its task when a command finishes and the list reorders.
+- Quitting while a subagent is shown leaves the session's own transcript in the shell; a block above the screen changing height no longer moves what a scrolled-up reader sees; `/models` and `/effort` say rho is still connecting instead of doing nothing.
+
 ## 0.7.0
 
 ### manifatura
