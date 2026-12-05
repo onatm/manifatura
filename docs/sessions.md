@@ -103,7 +103,17 @@ let parent = path.iter().find(|e| e.id == id).and_then(|e| e.parent_id.clone());
 session.branch(parent).await?;
 ```
 
-`Snapshots::changes` lists what differs from a snapshot, for a preview. Snapshots run `git` through the env; for a repository in a directory a sandbox keeps commands from writing to, use `Snapshots::unsandboxed(true)` on an env that allows it.
+`Snapshots::changes` lists what differs from a snapshot, for a preview. To be able to undo a restore, take a snapshot first: it is the recovery point, `Snapshots::diff(env, &now, &tree)` previews the restore from it without taking another, and restoring it puts the files back.
+
+```rust
+let now = snapshots.take(env).await?;                  // the recovery point
+let preview = snapshots.diff(env, &now, &tree).await?; // what the restore will change
+snapshots.restore(env, &tree).await?;
+// Later, to undo it:
+snapshots.restore(env, &now).await?;
+```
+
+ Snapshots run `git` through the env; for a repository in a directory a sandbox keeps commands from writing to, use `Snapshots::unsandboxed(true)` on an env that allows it.
 
 ## Compaction
 

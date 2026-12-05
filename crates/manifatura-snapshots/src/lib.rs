@@ -141,7 +141,17 @@ impl Snapshots {
         Ok(out)
     }
 
-    async fn diff(&self, env: &dyn Env, from: &str, to: &str) -> io::Result<Vec<(Change, String)>> {
+    /// How snapshot `to` differs from snapshot `from`, path by path, as
+    /// [`changes`](Self::changes) gives it. With a snapshot of the working directory taken now
+    /// as `from` and an earlier one as `to`, it is what a [`restore`](Self::restore) of `to`
+    /// would change, without taking another snapshot; `from` is then the recovery point that
+    /// puts the files back as they are now.
+    pub async fn diff(
+        &self,
+        env: &dyn Env,
+        from: &str,
+        to: &str,
+    ) -> io::Result<Vec<(Change, String)>> {
         let out = self
             .git(
                 env,
