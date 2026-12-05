@@ -297,6 +297,7 @@ New: the test helpers, moved out of `manifatura-core`.
 
 ### rho
 
+- rho's prompt no longer says the user approves every command run outside the sandbox. It says your rules and auto mode decide whether a call runs, asks or is refused, and that a call being allowed is not a go-ahead to make a change.
 - A session open in another rho is no longer written by two at once. Sending to it, or resuming it, says it is open in another rho and suggests `/new` or `/sessions`.
 - A screen that falls behind the session no longer drops what it missed. It reads the conversation again and picks up a turn still running. It shows background commands that exited in the meantime. A message caught partway through, there or when opening a running subagent, shows whole once it is stored, not just the end that streamed.
 - `/rewind` no longer holds up the screen while it works. It snapshots the files and notes where the conversation is before changing either, then reports each step it finished. It waits while subagents run, and while background commands run when the files go back. `/rewind undo`, or the picker's first row, puts back what the last rewind changed, even one that stopped partway.
