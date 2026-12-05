@@ -249,6 +249,7 @@ pub struct SessionMeta {
 pub struct StoreError {
     message: String,
     source: Option<Arc<dyn std::error::Error + Send + Sync>>,
+    conflict: bool,
 }
 
 impl StoreError {
@@ -257,7 +258,21 @@ impl StoreError {
         Self {
             message: message.into(),
             source: None,
+            conflict: false,
         }
+    }
+
+    /// The session is another's to write, such as another process's ([`Store::claim`]).
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            conflict: true,
+            ..Self::new(message)
+        }
+    }
+
+    /// Whether the session is another's to write ([`conflict`](Self::conflict)).
+    pub fn is_conflict(&self) -> bool {
+        self.conflict
     }
 
     /// `message`, caused by `source`.
@@ -268,6 +283,7 @@ impl StoreError {
         Self {
             message: message.into(),
             source: Some(Arc::new(source)),
+            conflict: false,
         }
     }
 
@@ -332,6 +348,21 @@ pub trait Store: Send + Sync {
             "this store cannot delete sessions ({session})"
         )))
     }
+
+    /// Claims `session` for writing, before a [`Session`](crate::Session) first reads it. A
+    /// store that others share (a directory two processes use) refuses a session another
+    /// holds with a [`StoreError::conflict`]. Claims are counted: each is undone by one
+    /// [`release`](Self::release). The default claims nothing.
+    async fn claim(&self, session: &SessionId) -> Result<(), StoreError> {
+        let _ = session;
+        Ok(())
+    }
+
+    /// Undoes a [`claim`](Self::claim), when the session that made it closes. The default does
+    /// nothing.
+    async fn release(&self, session: &SessionId) {
+        let _ = session;
+    }
 }
 
 #[async_trait]
@@ -347,6 +378,12 @@ impl<S: Store + ?Sized> Store for Arc<S> {
     }
     async fn delete(&self, session: &SessionId) -> Result<bool, StoreError> {
         (**self).delete(session).await
+    }
+    async fn claim(&self, session: &SessionId) -> Result<(), StoreError> {
+        (**self).claim(session).await
+    }
+    async fn release(&self, session: &SessionId) {
+        (**self).release(session).await
     }
 }
 

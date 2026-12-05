@@ -23,6 +23,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 #### Changes
 
 - Sessions can start sessions: `Session::child(&agent)` from the app, `ToolCx::child(&agent)` from a tool, `HookCx::child(&agent)` from a hook. A child is an ordinary session in the same runtime and store, whose header records its `Lineage` (`parent`, `root`, `depth`, `origin`, `turn`); a child started from a tool or a hook is aborted with the turn that started it. `Session::lineage`, `HookCx::lineage` and `ToolCx::lineage` read it, `HookCx::root` and `ToolCx::root` give the top-level session, `SessionMeta::lineage` lists it, and `lineage(entries)` reads it from a session's entries.
+- `Store::claim` and `Store::release`: a session claims its store when first used and releases it when its last handle is dropped, so a store that several processes share can let one write a session at a time. Both have defaults that do nothing. `StoreError::conflict` and `StoreError::is_conflict` say that a session is another's to write.
 - `HookCx::agent` returns the session's agent, e.g. to start a child like it.
 - `Session::branch` records the choice as a `Record::Branch`, so a session reopens on the branch it was left on, even when nothing was sent after the switch. Sessions written before open as they did. `RECORD_VERSION` is 2: earlier versions of manifatura cannot read a session that holds a `Branch` record, and opening a session written by a newer version fails with an error saying so.
 - A session adds entries to its context only once the store has them. When an append fails, the session reads the store again before its next job, so the next entry never follows one the store does not have, and reopening the session shows what the live one did.
@@ -51,6 +52,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 ### manifatura-store
 
+- One process writes a session at a time: `JsonlStore` holds a lock on `<session-id>.lock` (`JsonlStore::lock_path`) while it writes a session, and another process that opens it, appends to it or deletes it gets a `StoreError::conflict` naming the process that holds it. Loading and listing need no lock.
 - `JsonlStore` mends a file after a write fails partway, before its next append, instead of writing onto the torn line.
 
 ## 0.6.1

@@ -76,6 +76,8 @@ When a session is opened, its history is read from the store. Tool calls left wi
 
 Stores implement `Store`: `JsonlStore` writes one file per session, `MemoryStore` keeps them in memory. `rt.store().list()` lists sessions, with the agent named in each and when it last changed.
 
+One process writes a session at a time. A session claims it in the store when first used (`Store::claim`) and releases it when its last handle is dropped. `JsonlStore` holds a lock on `<id>.lock` meanwhile, so a second process that opens the session gets a `StoreError` whose `is_conflict()` is true, naming the process that holds it; reading the session with `store.load` needs no claim.
+
 ### Sessions started by other sessions
 
 A session can start another agent in a session of its own, a child: the app with `Session::child(&agent)`, a tool with `ToolCx::child(&agent)`, a hook with `HookCx::child(&agent)`. A child is an ordinary session whose header records where it comes from (its `Lineage`). [Agents that start agents](child-agents.md) covers them, and what to know before starting them from tools and hooks.
