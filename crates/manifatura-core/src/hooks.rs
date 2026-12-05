@@ -11,12 +11,13 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::agent::Agent;
 use crate::compact::Compactor;
 use crate::env::Env;
 use crate::hook::HookEvent;
 use crate::provider::Abort;
-use crate::record::{Entry, SessionId};
-use crate::runtime::{Error, SessionStatus, Shared};
+use crate::record::{Entry, Lineage, Origin, SessionId};
+use crate::runtime::{Error, Session, SessionStatus, Shared};
 use crate::tool::Tool;
 
 type HookFn<E> = Arc<dyn Fn(E, HookCx) -> BoxFuture<'static, <E as HookEvent>::Out> + Send + Sync>;
@@ -160,6 +161,40 @@ impl HookCx {
     /// The name of the agent the session runs ([`Agent::name`](crate::Agent::name)).
     pub fn agent_name(&self) -> &str {
         self.shared.agent.agent_name()
+    }
+
+    /// The agent the session runs, e.g. for a hook that starts a child like it.
+    pub fn agent(&self) -> &Agent {
+        &self.shared.agent
+    }
+
+    /// Opens a new session started by this hook, running `agent`: a child, as
+    /// [`Session::child`](crate::Session::child) describes, whose lineage names the running
+    /// turn. Its turns are aborted when that turn is.
+    ///
+    /// The session waits for what the hook awaits: a child prompted here holds the turn at this
+    /// point until it replies, so start it without waiting (`tokio::spawn`) where the turn
+    /// should go on. The child is stored like any session, and its events go to its own
+    /// subscribers. A child runs its agent's hooks: a hook that starts children from an agent
+    /// that has the same hook should stop at some depth ([`lineage`](Self::lineage)).
+    pub fn child(&self, agent: &Agent) -> Session {
+        self.shared.child(
+            agent,
+            Origin::Hook,
+            self.turn.clone(),
+            Some(self.abort.clone()),
+        )
+    }
+
+    /// Where the session comes from, when another session started it.
+    pub fn lineage(&self) -> Option<&Lineage> {
+        self.shared.lineage()
+    }
+
+    /// The top-level session this one descends from: itself when no other session started it.
+    /// For what applies to a whole tree of sessions, such as answers shared between them.
+    pub fn root(&self) -> &SessionId {
+        self.shared.root()
     }
 
     /// The running turn, if any.

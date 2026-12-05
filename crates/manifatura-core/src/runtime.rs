@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use futures_util::{FutureExt, StreamExt};
 use serde::de::DeserializeOwned;
@@ -20,7 +20,8 @@ use crate::hook::{self, HookEvent};
 use crate::hooks::{HookCx, Hooks, Ops};
 use crate::provider::{Abort, Provider};
 use crate::record::{
-    Entry, MemoryStore, RECORD_VERSION, Record, SessionId, Store, StoreError, new_id,
+    Entry, Lineage, MemoryStore, Origin, RECORD_VERSION, Record, SessionId, Store, StoreError,
+    new_id,
 };
 use crate::turn::{self, TurnJob};
 use crate::types::{
@@ -209,6 +210,10 @@ impl RuntimeBuilder {
 }
 
 impl Runtime {
+    pub(crate) fn inner(&self) -> &Arc<RtInner> {
+        &self.inner
+    }
+
     pub(crate) fn from_inner(inner: Arc<RtInner>) -> Self {
         Self { inner }
     }
@@ -232,17 +237,21 @@ impl Runtime {
     /// runtime returns that session, with the agent it was opened with. Must be called inside a
     /// tokio runtime.
     pub fn session(&self, agent: &Agent, id: SessionId) -> Session {
-        open(&self.inner, agent, id)
+        open(&self.inner, agent, id, None)
     }
 }
 
-fn open(rt: &Arc<RtInner>, agent: &Agent, id: SessionId) -> Session {
+fn open(rt: &Arc<RtInner>, agent: &Agent, id: SessionId, lineage: Option<Lineage>) -> Session {
     let mut sessions = rt.sessions.lock().unwrap();
     sessions.retain(|_, r| r.shared.strong_count() > 0);
     if let Some(r) = sessions.get(&id)
         && let (Some(tx), Some(shared)) = (r.tx.upgrade(), r.shared.upgrade())
     {
-        return Session { tx, shared };
+        return Session {
+            tx,
+            shared,
+            link: None,
+        };
     }
     let hooks = rt.hooks.clone().and(agent.hooks.clone());
     let shared = Arc::new(Shared {
@@ -258,6 +267,8 @@ fn open(rt: &Arc<RtInner>, agent: &Agent, id: SessionId) -> Session {
         queue: Mutex::default(),
         ops: Mutex::default(),
         stale: AtomicBool::new(false),
+        new_lineage: lineage,
+        lineage: OnceLock::new(),
     });
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(worker(shared.clone(), rx));
@@ -268,7 +279,50 @@ fn open(rt: &Arc<RtInner>, agent: &Agent, id: SessionId) -> Session {
             shared: Arc::downgrade(&shared),
         },
     );
-    Session { tx, shared }
+    Session {
+        tx,
+        shared,
+        link: None,
+    }
+}
+
+/// Opens a new session started from `parent`, whose lineage is `parent_lineage`, with its own
+/// lineage in its header. Its turns are aborted with `link`.
+pub(crate) fn open_child(
+    rt: &Arc<RtInner>,
+    parent: &SessionId,
+    parent_lineage: Option<Lineage>,
+    agent: &Agent,
+    origin: Origin,
+    turn: Option<String>,
+    link: Option<Abort>,
+) -> Session {
+    let (root, depth) = match parent_lineage {
+        Some(l) => (l.root, l.depth + 1),
+        None => (parent.clone(), 1),
+    };
+    let lineage = Lineage {
+        parent: parent.clone(),
+        root,
+        depth,
+        origin,
+        turn,
+    };
+    let name: String = agent
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let id = SessionId::from(format!("{}.{name}-{}", parent.as_str(), &new_id()[..8]));
+    let mut child = open(rt, agent, id, Some(lineage));
+    child.link = link;
+    child
 }
 
 struct NoProvider;
@@ -329,6 +383,10 @@ pub(crate) struct Shared {
     /// Set when an append failed: the store may hold part of the batch, so the context is
     /// projected from the store again before the next job.
     stale: AtomicBool,
+    /// For a new child, what its header will say.
+    new_lineage: Option<Lineage>,
+    /// Where the session comes from, as its header says; set once it is loaded.
+    lineage: OnceLock<Option<Lineage>>,
 }
 
 /// Messages for the running turn.
@@ -340,6 +398,36 @@ pub(crate) struct Queue {
 }
 
 impl Shared {
+    /// Where the session comes from; known once it is loaded.
+    pub(crate) fn lineage(&self) -> Option<&Lineage> {
+        self.lineage.get().and_then(Option::as_ref)
+    }
+
+    /// The top-level session this one descends from: itself when no other session started it.
+    pub(crate) fn root(&self) -> &SessionId {
+        self.lineage().map_or(&self.id, |l| &l.root)
+    }
+
+    /// Opens a new session started from this one, with its lineage. Its turns are aborted with
+    /// `link`.
+    pub(crate) fn child(
+        &self,
+        agent: &Agent,
+        origin: Origin,
+        turn: Option<String>,
+        link: Option<Abort>,
+    ) -> Session {
+        open_child(
+            &self.rt,
+            &self.id,
+            self.lineage().cloned(),
+            agent,
+            origin,
+            turn,
+            link,
+        )
+    }
+
     /// Records that an append failed: the store may hold part of it.
     pub(crate) fn mark_stale(&self) {
         self.stale.store(true, Ordering::SeqCst);
@@ -387,6 +475,7 @@ impl Shared {
                         Record::Header {
                             v: RECORD_VERSION,
                             agent: self.agent.name.clone(),
+                            lineage: self.new_lineage.clone(),
                         },
                     );
                     store
@@ -394,6 +483,7 @@ impl Shared {
                         .await?;
                     entries.push(header);
                 }
+                let _ = self.lineage.set(crate::record::lineage(&entries).cloned());
                 *self.initial.lock().unwrap() = Some((entries, resumed));
                 Ok(())
             })
@@ -496,6 +586,8 @@ enum Job {
 pub struct Session {
     tx: mpsc::UnboundedSender<Job>,
     shared: Arc<Shared>,
+    /// For a child: aborting this aborts the child's turns.
+    link: Option<Abort>,
 }
 
 impl std::fmt::Debug for Session {
@@ -535,6 +627,7 @@ impl Session {
                 id: id.clone(),
                 input: input.into(),
                 abort: abort.clone(),
+                link: self.link.clone(),
                 done,
             }))
             .map_err(|_| Error::Closed)?;
@@ -598,6 +691,32 @@ impl Session {
             .send(Job::Branch { leaf: entry, done })
             .map_err(|_| Error::Closed)?;
         rx.await.unwrap_or(Err(Error::Closed))
+    }
+
+    /// Opens a new session started from this one by the app, running `agent`: a child, whose
+    /// header records its [`Lineage`] (this session, its root, its depth). Its id is this one's,
+    /// a dot, the agent's name and a few random characters. It is an ordinary session: prompt
+    /// it, subscribe to it, open it again by id. A tool or a hook starts one with
+    /// [`ToolCx::child`](crate::ToolCx::child) or [`HookCx::child`](crate::HookCx::child).
+    ///
+    /// ```no_run
+    /// # async fn demo(session: manifatura_core::Session) -> Result<(), manifatura_core::Error> {
+    /// use manifatura_core::Agent;
+    ///
+    /// let explore = Agent::new("Answer one question about the code.").name("explore");
+    /// let child = session.child(&explore).await?;
+    /// let reply = child.prompt("Where is the tree projected?").await?.wait().await?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn child(&self, agent: &Agent) -> Result<Session, Error> {
+        self.shared.init().await?;
+        Ok(self.shared.child(agent, Origin::App, None, None))
+    }
+
+    /// Where this session comes from, when another session started it.
+    pub async fn lineage(&self) -> Result<Option<Lineage>, Error> {
+        self.shared.init().await?;
+        Ok(self.shared.lineage().cloned())
     }
 
     /// Uses `model` for this session from the next model call on, and records the choice.
@@ -862,12 +981,23 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
         match job {
             Job::Turn(job) => {
                 shared.queue.lock().unwrap().running = true;
+                // A child's turn is aborted with what started it.
+                let linked = job.link.clone().map(|link| {
+                    let abort = job.abort.clone();
+                    tokio::spawn(async move {
+                        link.aborted().await;
+                        abort.abort();
+                    })
+                });
                 let result = AssertUnwindSafe(turn::run(&shared, live, &job))
                     .catch_unwind()
                     .await
                     .unwrap_or_else(|_| {
                         Err(Error::Failed("internal error: the turn panicked".into()))
                     });
+                if let Some(linked) = linked {
+                    linked.abort();
+                }
                 // A turn that ends normally has already stopped running with its queue empty;
                 // one that failed or was aborted drops what was queued for it.
                 *shared.queue.lock().unwrap() = Queue::default();

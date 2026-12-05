@@ -33,6 +33,8 @@ pub(crate) struct TurnJob {
     pub id: String,
     pub input: String,
     pub abort: Abort,
+    /// For a child's turn: aborting this aborts the turn.
+    pub link: Option<Abort>,
     pub done: oneshot::Sender<Result<Reply, Error>>,
 }
 
@@ -533,6 +535,8 @@ async fn run_one(
         env: shared.env().clone(),
         runtime: Runtime::from_inner(shared.rt.clone()),
         agent: shared.agent.clone(),
+        lineage: shared.lineage().cloned(),
+        turn: Some(turn.to_string()),
         log: {
             let events = shared.events.clone();
             let (turn, call_id) = (turn.to_string(), call.id.clone());

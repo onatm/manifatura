@@ -46,8 +46,8 @@ pub use hook::HookEvent;
 pub use hooks::{HookCx, Hooks};
 pub use provider::{Abort, Provider};
 pub use record::{
-    Entry, MemoryStore, RECORD_VERSION, Record, SessionId, SessionMeta, Store, StoreError, new_id,
-    session_meta,
+    Entry, Lineage, MemoryStore, Origin, RECORD_VERSION, Record, SessionId, SessionMeta, Store,
+    StoreError, lineage, new_id, session_meta,
 };
 pub use runtime::{Error, Reply, Runtime, RuntimeBuilder, Session, SessionStatus, Turn};
 pub use tool::{
