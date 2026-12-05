@@ -239,10 +239,7 @@ async fn signs_in_refreshes_and_lists_models() {
     assert_eq!(models.len(), 1);
     assert_eq!(models[0].slug, "m-1");
     assert_eq!(models[0].context_window, Some(500_000));
-    assert_eq!(
-        models[0].default_effort,
-        Some(manifatura_agent::Effort::Low)
-    );
+    assert_eq!(models[0].default_effort, Some(manifatura_core::Effort::Low));
     let efforts: Vec<_> = models[0]
         .efforts
         .iter()
@@ -251,8 +248,8 @@ async fn signs_in_refreshes_and_lists_models() {
     assert_eq!(
         efforts,
         [
-            (manifatura_agent::Effort::Low, "Fast"),
-            (manifatura_agent::Effort::XHigh, "Deep")
+            (manifatura_core::Effort::Low, "Fast"),
+            (manifatura_core::Effort::XHigh, "Deep")
         ],
         "levels manifatura does not know are left out"
     );

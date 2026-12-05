@@ -431,7 +431,7 @@ impl ToolChoice {
 /// its field directly.
 ///
 /// ```
-/// use manifatura_agent::{Effort, Message, ModelRequest};
+/// use manifatura_core::{Effort, Message, ModelRequest};
 ///
 /// let req = ModelRequest::new("local/model", vec![Message::user("Summarise this.")])
 ///     .system("You write short summaries.")

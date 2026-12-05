@@ -1,7 +1,7 @@
 //! Naming tools in rules and lists: the name a tool from an MCP server goes by, and patterns
 //! that name tools.
 
-use manifatura_agent::Tool;
+use manifatura_core::Tool;
 
 /// The name rules and lists use for a tool from an MCP server, `mcp__<server>__<tool>`, whatever
 /// name the model calls it by; `None` for any other tool.

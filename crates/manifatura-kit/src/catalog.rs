@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use manifatura_agent::{Hooks, Tool, ToolCall, ToolCx, ToolHandler, ToolResult, ToolSpec, hook};
+use manifatura_core::{Hooks, Tool, ToolCall, ToolCx, ToolHandler, ToolResult, ToolSpec, hook};
 use serde_json::{Value, json};
 
 /// The name of the tool the model searches the catalog with.

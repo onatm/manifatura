@@ -1,10 +1,10 @@
 //! Session titles: a model names a session from its first request, as coding agents name their
 //! sessions in their lists, and the name is kept as its label
-//! ([`Session::set_label`](manifatura_agent::Session::set_label)), which stores list
-//! ([`SessionMeta::label`](manifatura_agent::SessionMeta::label)).
+//! ([`Session::set_label`](manifatura_core::Session::set_label)), which stores list
+//! ([`SessionMeta::label`](manifatura_core::SessionMeta::label)).
 //!
 //! ```no_run
-//! # async fn run(session: manifatura_agent::Session) {
+//! # async fn run(session: manifatura_core::Session) {
 //! use manifatura_kit::Titler;
 //!
 //! // While the first turn runs: a small model names it, else the request's first line does.
@@ -14,7 +14,7 @@
 //! ```
 
 use futures_util::StreamExt;
-use manifatura_agent::{
+use manifatura_core::{
     Abort, Effort, Message, ModelRequest, Provider, Session, StopReason, StreamEvent,
 };
 

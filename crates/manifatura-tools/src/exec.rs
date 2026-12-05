@@ -5,7 +5,7 @@
 //! on (those of OpenAI's Codex), and work with any model.
 //!
 //! ```no_run
-//! use manifatura_agent::Agent;
+//! use manifatura_core::Agent;
 //! use manifatura_tools::exec::Exec;
 //!
 //! let exec = Exec::new();
@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use manifatura_agent::{
+use manifatura_core::{
     Env, ExecSpec, Hooks, ProcessInput, SessionId, Tool, ToolCall, ToolCx, ToolError, TtySize, hook,
 };
 use schemars::JsonSchema;
@@ -404,7 +404,7 @@ impl Exec {
         let job = env
             .temp_dir()
             .join("exec")
-            .join(&manifatura_agent::new_id()[..12]);
+            .join(&manifatura_core::new_id()[..12]);
         let output = job.join("output");
         env.write(&job.join("command"), i.cmd.as_bytes()).await?;
         let mut vars = self.0.env.clone();
@@ -583,7 +583,7 @@ impl Exec {
         };
         let mut out = format!(
             "Chunk ID: {}\nWall time: {:.4} seconds\n",
-            &manifatura_agent::new_id()[..6],
+            &manifatura_core::new_id()[..6],
             began.elapsed().as_secs_f64()
         );
         match exit {

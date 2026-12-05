@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use async_trait::async_trait;
-use manifatura_agent::{DirEntry, Env, ExecSpec, FileKind, Process, SpawnSpec, Spawned, Stat};
+use manifatura_core::{DirEntry, Env, ExecSpec, FileKind, Process, SpawnSpec, Spawned, Stat};
 use tokio::io::AsyncWriteExt;
 
 const ALLOWED_VARS: &[&str] = &["PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM"];
@@ -43,7 +43,7 @@ impl Local {
         let temp = std::env::temp_dir().join(format!(
             "mf-{}-{}",
             std::process::id(),
-            &manifatura_agent::new_id()[..6]
+            &manifatura_core::new_id()[..6]
         ));
         std::fs::create_dir_all(&temp)?;
         Ok(Self {

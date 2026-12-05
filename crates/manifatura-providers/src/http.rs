@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
-use manifatura_agent::{Abort, ErrorKind, ProviderError, Response, StreamEvent};
+use manifatura_core::{Abort, ErrorKind, ProviderError, Response, StreamEvent};
 use tokio::sync::mpsc;
 
 const ATTEMPTS: u32 = 4;

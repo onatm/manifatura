@@ -16,7 +16,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use futures_util::stream::BoxStream;
-use manifatura_agent::{
+use manifatura_core::{
     Abort, Content, ErrorKind, Grammar, Message, ModelRequest, Phase, Provider, ProviderError,
     Response, Role, StopReason, StreamEvent, TEXT_INPUT, ToolFormat, ToolSpec, system_note_text,
 };
@@ -561,7 +561,7 @@ impl Responses {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifatura_agent::ToolChoice;
+    use manifatura_core::ToolChoice;
 
     fn req() -> ModelRequest {
         ModelRequest::new(

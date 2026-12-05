@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use manifatura_agent::testing::ScriptedProvider;
-use manifatura_agent::{Agent, Env, Message, Runtime, SessionId, Tool, ToolCx, ToolResult};
+use manifatura_core::testing::ScriptedProvider;
+use manifatura_core::{Agent, Env, Message, Runtime, SessionId, Tool, ToolCx, ToolResult};
 use manifatura_tools::Local;
 use manifatura_tools::exec::{Exec, ExecEvent, is_escalation};
 use serde_json::{Value, json};
@@ -221,7 +221,7 @@ fn escalation_adds_its_fields_only_when_on() {
     assert!(p.get("sandbox_permissions").is_some() && p.get("justification").is_some());
     assert!(p.get("cmd").is_some(), "the usual fields stay");
 
-    let call = |input: Value| manifatura_agent::ToolCall {
+    let call = |input: Value| manifatura_core::ToolCall {
         id: "c".into(),
         name: "exec_command".into(),
         input,
@@ -278,7 +278,7 @@ async fn an_escalated_command_runs_outside_the_sandbox() {
         .await;
     assert!(r.contains("session ID 2"), "the failed attempt was 1: {r}");
     assert!(ws.exec.processes(&ws.session)[0].escalated);
-    let typing = |chars: &str| manifatura_agent::ToolCall {
+    let typing = |chars: &str| manifatura_core::ToolCall {
         id: "c".into(),
         name: "write_stdin".into(),
         input: json!({"session_id": 2, "chars": chars}),

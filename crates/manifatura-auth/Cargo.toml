@@ -13,7 +13,7 @@ documentation = "https://docs.rs/manifatura-auth"
 
 [dependencies]
 base64 = "0.23.1"
-manifatura-agent.workspace = true
+manifatura-core.workspace = true
 manifatura-providers = { workspace = true, features = ["responses"] }
 reqwest.workspace = true
 ring = "0.17.14"

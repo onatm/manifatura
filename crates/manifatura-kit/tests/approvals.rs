@@ -1,4 +1,4 @@
-use manifatura_agent::{Abort, SessionId, ToolCall};
+use manifatura_core::{Abort, SessionId, ToolCall};
 use manifatura_kit::{Answer, ApprovalEvent, Approvals, Request};
 use serde_json::json;
 

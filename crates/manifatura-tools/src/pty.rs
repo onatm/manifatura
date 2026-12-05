@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use manifatura_agent::{ExecSpec, Process, ProcessInput, TtySize};
+use manifatura_core::{ExecSpec, Process, ProcessInput, TtySize};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::local::signal_group;

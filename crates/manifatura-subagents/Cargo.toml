@@ -13,7 +13,7 @@ documentation = "https://docs.rs/manifatura-subagents"
 
 [dependencies]
 async-trait.workspace = true
-manifatura-agent.workspace = true
+manifatura-core.workspace = true
 manifatura-kit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -21,7 +21,7 @@ serde_norway.workspace = true
 tokio = { workspace = true, features = ["macros"] }
 
 [dev-dependencies]
-manifatura-agent = { workspace = true, features = ["testing"] }
+manifatura-core = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }
 
 [package.metadata.docs.rs]

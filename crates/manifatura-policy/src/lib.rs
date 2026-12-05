@@ -16,12 +16,12 @@
 //!     .rules("config.toml", &rules).unwrap()
 //!     .tool_default("read", Decision::Allow)
 //!     .default(Decision::Ask);
-//! let agent = manifatura_agent::Agent::new("…").hooks(policy.hooks(&approvals));
+//! let agent = manifatura_core::Agent::new("…").hooks(policy.hooks(&approvals));
 //! ```
 //!
 //! Rules come from any number of sources (config files, say), each [`Entry`] keeping where it
 //! came from. A rule applies to every agent, or only to the agent it names: the hook reads the
-//! agent from the session ([`HookCx::agent_name`](manifatura_agent::HookCx::agent_name)). A rule
+//! agent from the session ([`HookCx::agent_name`](manifatura_core::HookCx::agent_name)). A rule
 //! names a tool by the name the model calls it or by its alias, `mcp__<server>__<tool>` for a
 //! tool from an MCP server ([`Policy::tool_alias`]).
 //!
@@ -50,7 +50,7 @@ pub mod shell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 
-use manifatura_agent::{HookCx, Hooks, SessionId, Tool, ToolCall, hook};
+use manifatura_core::{HookCx, Hooks, SessionId, Tool, ToolCall, hook};
 use manifatura_kit::{
     Answer, Approvals, Request, approval_key, call_scope, denial, name_matches, record,
 };

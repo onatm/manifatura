@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-pub use manifatura_agent::{Entry, MemoryStore, Record, SessionId, SessionMeta, Store, StoreError};
+pub use manifatura_core::{Entry, MemoryStore, Record, SessionId, SessionMeta, Store, StoreError};
 
 /// Open file handles kept for appends. Beyond this, idle handles are closed, so an app with
 /// many sessions does not run out of descriptors.
@@ -189,7 +189,7 @@ impl Store for JsonlStore {
                     continue;
                 };
                 let mut meta =
-                    manifatura_agent::session_meta(SessionId::from(id), &read_header(&path)?);
+                    manifatura_core::session_meta(SessionId::from(id), &read_header(&path)?);
                 meta.updated = modified_ms(&path).unwrap_or(0);
                 meta.label = std::fs::read_to_string(path.with_extension("label")).ok();
                 out.push(meta);
@@ -285,7 +285,7 @@ fn modified_ms(path: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifatura_agent::Message;
+    use manifatura_core::Message;
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("mf-store-{name}-{}", std::process::id()));

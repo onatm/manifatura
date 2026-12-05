@@ -5,7 +5,7 @@
 //! picks the point:
 //!
 //! ```
-//! use manifatura_agent::{Agent, hook};
+//! use manifatura_core::{Agent, hook};
 //!
 //! let agent = Agent::new("…").on(|e: hook::ToolCall, _cx| async move {
 //!     if e.call.name == "exec_command" {

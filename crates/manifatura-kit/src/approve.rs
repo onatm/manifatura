@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use manifatura_agent::{Abort, Hooks, SessionId, ToolCall, hook};
+use manifatura_core::{Abort, Hooks, SessionId, ToolCall, hook};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot};
 
@@ -76,7 +76,7 @@ where
 /// `scope` is the same. The scope is what the person agreed to, so a UI should show it:
 ///
 /// ```
-/// # use manifatura_agent::ToolCall;
+/// # use manifatura_core::ToolCall;
 /// // Edits are allowed per tool, commands one at a time.
 /// let scope = |call: &ToolCall| match call.name.as_str() {
 ///     "exec_command" => manifatura_kit::call_scope(call),
@@ -242,7 +242,7 @@ pub enum ApprovalEvent {
 /// [`answer`](Self::answer). Cheap to clone; one is usually shared by a runtime's sessions.
 ///
 /// ```no_run
-/// # use manifatura_agent::{Agent, ToolCall};
+/// # use manifatura_core::{Agent, ToolCall};
 /// use manifatura_kit::{Answer, ApprovalEvent, Approvals};
 ///
 /// let approvals = Approvals::new();
@@ -324,7 +324,7 @@ impl Approvals {
     /// for an answer. When `abort` fires first, the request is cancelled and the answer is a
     /// denial.
     pub async fn ask(&self, mut request: Request, abort: &Abort) -> Answer {
-        request.id = manifatura_agent::new_id();
+        request.id = manifatura_core::new_id();
         let id = request.id.clone();
         let session = request.session.clone();
         let (tx, rx) = oneshot::channel();
@@ -387,7 +387,7 @@ impl Approvals {
 }
 
 /// Records an answer in the session, as a custom `approval` record the model never sees.
-pub fn record(cx: &manifatura_agent::HookCx, call: &ToolCall, answer: &Answer) {
+pub fn record(cx: &manifatura_core::HookCx, call: &ToolCall, answer: &Answer) {
     cx.custom(
         "approval",
         serde_json::json!({ "call_id": call.id, "tool": call.name, "answer": answer }),

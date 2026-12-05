@@ -3,8 +3,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use manifatura_agent::testing::ScriptedProvider;
-use manifatura_agent::*;
+use manifatura_core::testing::ScriptedProvider;
+use manifatura_core::*;
 use manifatura_subagents::{
     AGENT_KEY, CUSTOM_KIND, DEPTH_KEY, Definition, Subagent, Subagents, TASK_TOOL, keep_tools,
     parent,

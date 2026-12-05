@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
-use manifatura_agent::testing::ScriptedProvider;
-use manifatura_agent::{Agent, Content, Role, Runtime, SessionId, Tool, ToolCall};
+use manifatura_core::testing::ScriptedProvider;
+use manifatura_core::{Agent, Content, Role, Runtime, SessionId, Tool, ToolCall};
 use manifatura_kit::{Answer, ApprovalEvent, Approvals};
 use manifatura_policy::{Context, Decision, Entry, Policy, Rule, Rules};
 use serde_json::{Value, json};
@@ -199,7 +199,7 @@ async fn run_as(
         .unwrap()
         .into_iter()
         .filter_map(|e| match e.record {
-            manifatura_agent::Record::Message { message } if message.role == Role::Tool => {
+            manifatura_core::Record::Message { message } if message.role == Role::Tool => {
                 message.content.into_iter().find_map(|c| match c {
                     Content::ToolResult {
                         output, is_error, ..
@@ -555,7 +555,7 @@ async fn run_tool_in(
         .unwrap()
         .into_iter()
         .filter_map(|e| match e.record {
-            manifatura_agent::Record::Message { message } if message.role == Role::Tool => {
+            manifatura_core::Record::Message { message } if message.role == Role::Tool => {
                 message.content.into_iter().find_map(|c| match c {
                     Content::ToolResult { is_error, .. } => Some(!is_error),
                     _ => None,
@@ -725,7 +725,7 @@ async fn a_hidden_deferred_tool_is_left_out_of_the_catalog_and_cannot_be_run() {
 }
 
 /// The output of the first tool result in `req`, and whether it is an error.
-fn results_of(req: &manifatura_agent::ModelRequest) -> (String, bool) {
+fn results_of(req: &manifatura_core::ModelRequest) -> (String, bool) {
     req.messages
         .iter()
         .flat_map(|m| &m.content)

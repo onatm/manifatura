@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use manifatura_agent::testing::ScriptedProvider;
-use manifatura_agent::{Agent, Env, Record, Role, Runtime, SessionId, Tool};
+use manifatura_core::testing::ScriptedProvider;
+use manifatura_core::{Agent, Env, Record, Role, Runtime, SessionId, Tool};
 use manifatura_snapshots::{Change, Snapshots, before};
 use manifatura_tools::Local;
 use serde_json::json;

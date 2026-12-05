@@ -6,11 +6,11 @@
 //! passes in.
 //!
 //! The agent's tools are chosen first, built-ins by name or tools of its own, so that the prompt
-//! can carry their [guidelines](manifatura_agent::Tool::guideline):
+//! can carry their [guidelines](manifatura_core::Tool::guideline):
 //!
 //! ```no_run
-//! # async fn demo(env: &dyn manifatura_agent::Env, tools: Vec<manifatura_agent::Tool>) {
-//! use manifatura_agent::Agent;
+//! # async fn demo(env: &dyn manifatura_core::Env, tools: Vec<manifatura_core::Tool>) {
+//! use manifatura_core::Agent;
 //! use manifatura_kit::context::{ContextFiles, SystemPrompt};
 //!
 //! // e.g. manifatura_tools::file_tools(), plus tools of the agent's own
@@ -33,7 +33,7 @@
 
 use std::path::{Path, PathBuf};
 
-use manifatura_agent::{Env, Tool};
+use manifatura_core::{Env, Tool};
 
 /// The file names looked for in each directory, in order; the first that exists is used.
 pub const DEFAULT_NAMES: &[&str] = &["AGENTS.md", "CLAUDE.md"];
@@ -159,7 +159,7 @@ async fn exists(env: &dyn Env, path: &Path) -> bool {
 }
 
 async fn is_file(env: &dyn Env, path: &Path) -> bool {
-    matches!(env.stat(path).await, Ok(Some(s)) if s.kind == manifatura_agent::FileKind::File)
+    matches!(env.stat(path).await, Ok(Some(s)) if s.kind == manifatura_core::FileKind::File)
 }
 
 fn truncate(mut text: String, max: usize) -> String {

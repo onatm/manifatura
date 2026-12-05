@@ -128,7 +128,7 @@ Hooks registered on the runtime run before the agent's own, each in the order ad
 | Crate | What it is |
 | --- | --- |
 | [`manifatura`](https://docs.rs/manifatura) | The facade: the core, with each block behind a feature |
-| [`manifatura-agent`](https://docs.rs/manifatura-agent) | The loop, typed hooks, sessions, and the `Provider`, `Env` and `Store` traits |
+| [`manifatura-core`](https://docs.rs/manifatura-core) | The loop, typed hooks, sessions, and the `Provider`, `Env` and `Store` traits |
 | [`manifatura-kit`](https://docs.rs/manifatura-kit) | Hook bundles, `AGENTS.md` context and session titles |
 | [`manifatura-skills`](https://docs.rs/manifatura-skills) | Agent Skills: discovery, the prompt catalog and the `skill` tool |
 | [`manifatura-subagents`](https://docs.rs/manifatura-subagents) | Subagents: the `task` tool and child sessions |

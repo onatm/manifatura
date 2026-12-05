@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
-use manifatura_agent::{DirEntry, Env, ExecSpec, FileKind, Process, Stat};
+use manifatura_core::{DirEntry, Env, ExecSpec, FileKind, Process, Stat};
 use manifatura_kit::context::ContextFiles;
 
 /// Files and directories by absolute path; a path ending in `/` is a directory.

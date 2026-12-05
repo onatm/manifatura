@@ -1,5 +1,5 @@
 [package]
-name = "manifatura-agent"
+name = "manifatura-core"
 description = "The core of manifatura: the agent loop, typed hooks, sessions as a tree, and the Provider, Env and Store traits."
 version.workspace = true
 edition.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
-documentation = "https://docs.rs/manifatura-agent"
+documentation = "https://docs.rs/manifatura-core"
 
 [features]
 # `testing`: a scripted provider, for tests of apps and hook bundles.
@@ -24,7 +24,7 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "macros"] }
 
 [dev-dependencies]
-manifatura-agent = { path = ".", features = ["testing"] }
+manifatura-core = { path = ".", features = ["testing"] }
 tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }
 
 [package.metadata.docs.rs]

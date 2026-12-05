@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use manifatura_agent::{Hooks, hook};
+use manifatura_core::{Hooks, hook};
 use serde::{Deserialize, Serialize};
 
 const KEY: &str = "kit.system_delta";

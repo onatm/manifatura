@@ -3,13 +3,13 @@
 //! changed, whether through a file tool or a command.
 //!
 //! ```no_run
-//! use manifatura_agent::Agent;
+//! use manifatura_core::Agent;
 //! use manifatura_snapshots::Snapshots;
 //!
 //! let snapshots = Snapshots::new("/home/me/.local/share/my-app/snapshots/project");
 //! let agent = Agent::new("You are a coding agent.").hooks(snapshots.hooks());
 //! // Later, from the session's entries: the tree a turn started from, and back to it.
-//! # async fn later(snapshots: Snapshots, session: manifatura_agent::Session, env: &dyn manifatura_agent::Env, message_id: &str) -> std::io::Result<()> {
+//! # async fn later(snapshots: Snapshots, session: manifatura_core::Session, env: &dyn manifatura_core::Env, message_id: &str) -> std::io::Result<()> {
 //! let path = session.path().await.unwrap();
 //! if let Some(tree) = manifatura_snapshots::before(&path, message_id) {
 //!     snapshots.restore(env, &tree).await?;
@@ -27,7 +27,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use manifatura_agent::{Entry, Env, ExecSpec, Hooks, Record, Role, hook};
+use manifatura_core::{Entry, Env, ExecSpec, Hooks, Record, Role, hook};
 use serde_json::json;
 
 /// The kind of the custom record a snapshot is kept in: `{"tree": "<id>"}`, or `{"error": "…"}` when it failed.
@@ -211,7 +211,7 @@ impl Snapshots {
 
     /// Runs `argv`, the git command `command`, in the env; its stdout.
     async fn run(&self, env: &dyn Env, argv: Vec<String>, command: &str) -> io::Result<String> {
-        let id = manifatura_agent::new_id();
+        let id = manifatura_core::new_id();
         let (out, err) = (
             env.temp_dir().join(format!("snapshot-{}.out", &id[..12])),
             env.temp_dir().join(format!("snapshot-{}.err", &id[..12])),
@@ -247,7 +247,7 @@ impl Snapshots {
 /// The snapshot taken when the turn of user message `message_id` started, from a session's [`path`]: the
 /// files as they were before that message. `None` when the turn took none.
 ///
-/// [`path`]: manifatura_agent::Session::path
+/// [`path`]: manifatura_core::Session::path
 pub fn before(path: &[Entry], message_id: &str) -> Option<String> {
     let at = path.iter().position(|e| e.id == message_id)?;
     path[at + 1..]

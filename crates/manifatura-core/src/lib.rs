@@ -4,8 +4,8 @@
 //! is registered as hooks by whoever builds on top.
 //!
 //! ```no_run
-//! # async fn demo(provider: impl manifatura_agent::Provider + 'static) -> Result<(), manifatura_agent::Error> {
-//! use manifatura_agent::{Agent, Runtime, SessionId, hook};
+//! # async fn demo(provider: impl manifatura_core::Provider + 'static) -> Result<(), manifatura_core::Error> {
+//! use manifatura_core::{Agent, Runtime, SessionId, hook};
 //!
 //! let agent = Agent::new("You are concise.").on(|e: hook::ToolCall, _cx| async move {
 //!     hook::Decision::Run(e)

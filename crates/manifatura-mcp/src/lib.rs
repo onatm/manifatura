@@ -31,7 +31,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use manifatura_agent::{
+use manifatura_core::{
     Env, Process, SpawnSpec, Tool, ToolCx, ToolHandler, ToolResult, ToolSpec, async_trait,
 };
 use rmcp::ServiceExt;
@@ -873,16 +873,16 @@ mod protocol {
         fn describe(&self) -> String {
             "mock".into()
         }
-        async fn exec(&self, _: manifatura_agent::ExecSpec) -> std::io::Result<Box<dyn Process>> {
+        async fn exec(&self, _: manifatura_core::ExecSpec) -> std::io::Result<Box<dyn Process>> {
             Err(std::io::Error::other("no commands"))
         }
-        async fn spawn(&self, spec: SpawnSpec) -> std::io::Result<manifatura_agent::Spawned> {
+        async fn spawn(&self, spec: SpawnSpec) -> std::io::Result<manifatura_core::Spawned> {
             *self.spawned.lock().unwrap() = Some(spec);
             let (client, server) = tokio::io::duplex(1 << 16);
             let (sr, sw) = tokio::io::split(server);
             tokio::spawn(serve(sr, sw, Arc::default()));
             let (cr, cw) = tokio::io::split(client);
-            Ok(manifatura_agent::Spawned::new(
+            Ok(manifatura_core::Spawned::new(
                 cw,
                 cr,
                 tokio::io::empty(),
@@ -898,13 +898,13 @@ mod protocol {
         async fn stat(
             &self,
             _: &std::path::Path,
-        ) -> std::io::Result<Option<manifatura_agent::Stat>> {
+        ) -> std::io::Result<Option<manifatura_core::Stat>> {
             Ok(None)
         }
         async fn list(
             &self,
             _: &std::path::Path,
-        ) -> std::io::Result<Vec<manifatura_agent::DirEntry>> {
+        ) -> std::io::Result<Vec<manifatura_core::DirEntry>> {
             Ok(Vec::new())
         }
         async fn remove(&self, _: &std::path::Path, _: bool) -> std::io::Result<()> {

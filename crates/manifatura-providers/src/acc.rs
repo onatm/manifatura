@@ -1,6 +1,6 @@
 //! Accumulates streamed blocks into the final assistant message.
 
-use manifatura_agent::{
+use manifatura_core::{
     Content, ErrorKind, Message, Phase, ProviderError, Response, Role, StopReason, TEXT_INPUT,
     Usage,
 };

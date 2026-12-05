@@ -833,8 +833,8 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 name = "manifatura"
 version = "0.6.1"
 dependencies = [
- "manifatura-agent",
  "manifatura-auth",
+ "manifatura-core",
  "manifatura-kit",
  "manifatura-mcp",
  "manifatura-policy",
@@ -850,24 +850,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "manifatura-agent"
-version = "0.6.1"
-dependencies = [
- "async-trait",
- "futures-util",
- "manifatura-agent",
- "schemars",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "manifatura-auth"
 version = "0.6.1"
 dependencies = [
  "base64 0.23.1",
- "manifatura-agent",
+ "manifatura-core",
  "manifatura-providers",
  "reqwest",
  "ring",
@@ -876,6 +863,19 @@ dependencies = [
  "serde_json",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "manifatura-core"
+version = "0.6.1"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "manifatura-core",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -894,7 +894,7 @@ version = "0.6.1"
 dependencies = [
  "async-trait",
  "futures-util",
- "manifatura-agent",
+ "manifatura-core",
  "schemars",
  "serde",
  "serde_json",
@@ -905,7 +905,7 @@ dependencies = [
 name = "manifatura-mcp"
 version = "0.6.1"
 dependencies = [
- "manifatura-agent",
+ "manifatura-core",
  "reqwest",
  "rmcp",
  "rustls",
@@ -918,7 +918,7 @@ dependencies = [
 name = "manifatura-policy"
 version = "0.6.1"
 dependencies = [
- "manifatura-agent",
+ "manifatura-core",
  "manifatura-kit",
  "serde",
  "serde_json",
@@ -932,7 +932,7 @@ name = "manifatura-providers"
 version = "0.6.1"
 dependencies = [
  "futures-util",
- "manifatura-agent",
+ "manifatura-core",
  "reqwest",
  "rustls",
  "serde",
@@ -945,7 +945,7 @@ name = "manifatura-sandbox"
 version = "0.6.1"
 dependencies = [
  "async-trait",
- "manifatura-agent",
+ "manifatura-core",
  "manifatura-tools",
  "tokio",
 ]
@@ -955,7 +955,7 @@ name = "manifatura-skills"
 version = "0.6.1"
 dependencies = [
  "async-trait",
- "manifatura-agent",
+ "manifatura-core",
  "manifatura-kit",
  "serde",
  "serde_json",
@@ -967,7 +967,7 @@ dependencies = [
 name = "manifatura-snapshots"
 version = "0.6.1"
 dependencies = [
- "manifatura-agent",
+ "manifatura-core",
  "manifatura-tools",
  "serde_json",
  "tokio",
@@ -978,7 +978,7 @@ name = "manifatura-store"
 version = "0.6.1"
 dependencies = [
  "async-trait",
- "manifatura-agent",
+ "manifatura-core",
  "serde_json",
  "tokio",
 ]
@@ -988,7 +988,7 @@ name = "manifatura-subagents"
 version = "0.6.1"
 dependencies = [
  "async-trait",
- "manifatura-agent",
+ "manifatura-core",
  "manifatura-kit",
  "serde",
  "serde_json",
@@ -1004,7 +1004,7 @@ dependencies = [
  "globset",
  "ignore",
  "libc",
- "manifatura-agent",
+ "manifatura-core",
  "manifatura-sandbox",
  "portable-pty",
  "regex",
