@@ -21,6 +21,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 ### rho
 
+- A session open in another rho is no longer written by two at once. Sending to it, or resuming it, says it is open in another rho and suggests `/new` or `/sessions`.
 - A screen that falls behind the session no longer drops what it missed. It reads the conversation again and picks up a turn still running. It shows background commands that exited in the meantime. A message caught partway through, there or when opening a running subagent, shows whole once it is stored, not just the end that streamed.
 - `/rewind` no longer holds up the screen while it works. It snapshots the files and notes where the conversation is before changing either, then reports each step it finished. It waits while subagents run, and while background commands run when the files go back. `/rewind undo`, or the picker's first row, puts back what the last rewind changed, even one that stopped partway.
 - `/auto` runs the session without asking: commands leaving the sandbox, typing into them, MCP tools and anything else that would ask. Auto mode is the session's: it is never saved, and `/new`, `/sessions` and resuming turn it off. The footer shows `auto` while it is on.
