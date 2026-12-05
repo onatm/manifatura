@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::types::Message;
 
 /// The version written in each session's header record.
-pub const RECORD_VERSION: u32 = 1;
+pub const RECORD_VERSION: u32 = 2;
 
 /// A session's id: any string, or a new time-ordered one from [`SessionId::new`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -145,6 +145,13 @@ pub enum Record {
         /// The data.
         data: Value,
     },
+    /// The entry the next one follows from now on, as [`Session::branch`](crate::Session::branch)
+    /// chose it; `None` starts a new root. Entries after it follow on from there, so a session
+    /// opens where its last tree entry or its last `Branch` left it, whichever came later.
+    Branch {
+        /// The entry chosen; `None` for an empty context.
+        leaf: Option<String>,
+    },
     /// A human-readable session name.
     Label {
         /// The name.
@@ -162,10 +169,13 @@ pub enum Record {
 }
 
 impl Record {
-    /// Session settings (labels, model changes) stay outside the tree and apply wherever they
-    /// sit in the log.
+    /// Session settings (labels, model changes, the branch chosen) stay outside the tree and
+    /// apply wherever they sit in the log.
     pub fn is_meta(&self) -> bool {
-        matches!(self, Record::Label { .. } | Record::ModelChange { .. })
+        matches!(
+            self,
+            Record::Label { .. } | Record::ModelChange { .. } | Record::Branch { .. }
+        )
     }
 }
 

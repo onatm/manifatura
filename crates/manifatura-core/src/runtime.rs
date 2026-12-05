@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use futures_util::{FutureExt, StreamExt};
@@ -256,7 +257,7 @@ fn open(rt: &Arc<RtInner>, agent: &Agent, id: SessionId) -> Session {
         initial: Mutex::new(None),
         queue: Mutex::default(),
         ops: Mutex::default(),
-        stale: Mutex::default(),
+        stale: AtomicBool::new(false),
     });
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(worker(shared.clone(), rx));
@@ -327,13 +328,7 @@ pub(crate) struct Shared {
     pub(crate) ops: Mutex<Ops>,
     /// Set when an append failed: the store may hold part of the batch, so the context is
     /// projected from the store again before the next job.
-    stale: Mutex<Option<Stale>>,
-}
-
-/// What an append that failed knew: the leaf before it, and the tree entries it tried to add.
-pub(crate) struct Stale {
-    leaf: Option<String>,
-    ids: Vec<String>,
+    stale: AtomicBool,
 }
 
 /// Messages for the running turn.
@@ -345,39 +340,28 @@ pub(crate) struct Queue {
 }
 
 impl Shared {
-    /// Records that an append of `entries` after `leaf` failed.
-    pub(crate) fn mark_stale(&self, leaf: Option<String>, entries: &[Entry]) {
-        let ids = entries
-            .iter()
-            .filter(|e| !e.record.is_meta())
-            .map(|e| e.id.clone())
-            .collect();
-        *self.stale.lock().unwrap() = Some(Stale { leaf, ids });
+    /// Records that an append failed: the store may hold part of it.
+    pub(crate) fn mark_stale(&self) {
+        self.stale.store(true, Ordering::SeqCst);
     }
 
-    /// After a failed append, the context as the store has it: at the last entry of the failed
-    /// batch the store kept, or where it was before the batch when it kept none.
+    /// After a failed append, the context as the store has it, projected as reopening the
+    /// session would: where the last entry the store kept left it.
     async fn reconcile(&self, live: &mut Live) -> Result<(), StoreError> {
-        let Some(stale) = self.stale.lock().unwrap().take() else {
+        if !self.stale.swap(false, Ordering::SeqCst) {
             return Ok(());
-        };
-        let entries = match self.rt.store.load(&self.id).await {
-            Ok(entries) => entries,
-            Err(e) => {
-                *self.stale.lock().unwrap() = Some(stale);
-                return Err(e);
+        }
+        match self.rt.store.load(&self.id).await {
+            Ok(entries) => {
+                *live = Live::project(&entries);
+                self.publish_status(live);
+                Ok(())
             }
-        };
-        let leaf = stale
-            .ids
-            .iter()
-            .rev()
-            .find(|id| entries.iter().any(|e| &e.id == *id))
-            .cloned()
-            .or(stale.leaf);
-        *live = Live::project_at(&entries, leaf.as_deref());
-        self.publish_status(live);
-        Ok(())
+            Err(e) => {
+                self.mark_stale();
+                Err(e)
+            }
+        }
     }
 
     /// Loads the session once and writes the header for a new session.
@@ -387,6 +371,15 @@ impl Shared {
             .get_or_init(|| async {
                 let store = &self.rt.store;
                 let mut entries = store.load(&self.id).await?;
+                if let Some(Record::Header { v, .. }) = entries.first().map(|e| &e.record)
+                    && *v > RECORD_VERSION
+                {
+                    return Err(StoreError::new(format!(
+                        "session {} was written by a newer manifatura (record version {v}; this \
+                         one reads up to {RECORD_VERSION})",
+                        self.id
+                    )));
+                }
                 let resumed = !entries.is_empty();
                 if !resumed {
                     let header = Entry::new(
@@ -596,7 +589,8 @@ impl Session {
     }
 
     /// Continues from an earlier tree entry: the next message becomes its child, starting a
-    /// branch. `None` starts over from an empty context in the same session file.
+    /// branch. `None` starts over from an empty context in the same session file. The choice is
+    /// recorded ([`Record::Branch`]), so the session reopens where it left off.
     pub async fn branch(&self, entry: Option<String>) -> Result<(), Error> {
         self.shared.init().await?;
         let (done, rx) = oneshot::channel();
@@ -894,25 +888,7 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
                 let _ = done.send(r);
             }
             Job::Branch { leaf, done } => {
-                let r = match shared.rt.store.load(&shared.id).await {
-                    Ok(entries) => {
-                        let known = leaf.as_deref().is_none_or(|l| {
-                            entries.iter().any(|e| e.id == l && !e.record.is_meta())
-                        });
-                        if known {
-                            *live = Live::project_at(&entries, leaf.as_deref());
-                            shared.publish_status(live);
-                            Ok(())
-                        } else {
-                            Err(Error::Failed(format!(
-                                "no entry {}",
-                                leaf.unwrap_or_default()
-                            )))
-                        }
-                    }
-                    Err(e) => Err(e.into()),
-                };
-                let _ = done.send(r);
+                let _ = done.send(branch(&shared, live, leaf).await);
             }
             Job::Snapshot { done } => {
                 let _ = done.send(Ok(Snapshot {
@@ -930,6 +906,34 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
             }
         }
     }
+}
+
+/// Moves the session to `leaf`, recorded so that reopening it goes on from there too.
+async fn branch(shared: &Shared, live: &mut Live, leaf: Option<String>) -> Result<(), Error> {
+    let mut entries = shared.rt.store.load(&shared.id).await?;
+    let known = leaf
+        .as_deref()
+        .is_none_or(|l| entries.iter().any(|e| e.id == l && !e.record.is_meta()));
+    if !known {
+        return Err(Error::Failed(format!(
+            "no entry {}",
+            leaf.unwrap_or_default()
+        )));
+    }
+    let e = Entry::new(None, Record::Branch { leaf: leaf.clone() });
+    if let Err(err) = shared
+        .rt
+        .store
+        .append(&shared.id, std::slice::from_ref(&e))
+        .await
+    {
+        shared.mark_stale();
+        return Err(err.into());
+    }
+    entries.push(e);
+    *live = Live::project_at(&entries, leaf.as_deref());
+    shared.publish_status(live);
+    Ok(())
 }
 
 impl Job {

@@ -2,7 +2,8 @@
 //!
 //! The projection walks the path from the leaf to the root and folds tree records in order:
 //! messages, state and compactions (a summary replacing everything before `first_kept`). Meta
-//! records (model changes, labels) apply in log order wherever they sit.
+//! records (model changes, labels) apply in log order wherever they sit. The leaf is where the
+//! log last left it: its last tree entry, or its last [`Record::Branch`], whichever came later.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -55,14 +56,15 @@ pub(crate) fn path_to<'a>(entries: &'a [Entry], leaf: Option<&str>) -> Vec<&'a E
 }
 
 impl Live {
-    /// The context at the last tree entry.
+    /// The context where the log left it: at its last tree entry, or at its last
+    /// [`Record::Branch`] when that came later.
     pub fn project(entries: &[Entry]) -> Self {
-        let leaf = entries
-            .iter()
-            .rev()
-            .find(|e| !e.record.is_meta())
-            .map(|e| e.id.as_str());
-        Self::project_at(entries, leaf)
+        let leaf = entries.iter().rev().find_map(|e| match &e.record {
+            Record::Branch { leaf } => Some(leaf.as_deref()),
+            r if !r.is_meta() => Some(Some(e.id.as_str())),
+            _ => None,
+        });
+        Self::project_at(entries, leaf.flatten())
     }
 
     /// The context at `leaf` (`None`: an empty context whose next entry starts a new root).
@@ -119,7 +121,8 @@ impl Live {
                 }
             }
             Record::Label { name } => self.label = Some(name.clone()),
-            Record::Header { .. } | Record::Custom { .. } => {}
+            // The projection's leaf; an append never applies one.
+            Record::Header { .. } | Record::Custom { .. } | Record::Branch { .. } => {}
         }
     }
 
