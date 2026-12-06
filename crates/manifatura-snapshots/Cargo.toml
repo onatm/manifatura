@@ -14,6 +14,7 @@ documentation = "https://docs.rs/manifatura-snapshots"
 [dependencies]
 manifatura-core.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 manifatura-core = { workspace = true, features = ["testing"] }

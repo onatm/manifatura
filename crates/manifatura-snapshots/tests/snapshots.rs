@@ -176,3 +176,33 @@ async fn each_turn_records_the_files_it_started_from() {
     assert_eq!(ws.read("notes.md").as_deref(), Some("first\n"));
     assert_eq!(before(&path, "no-such-entry"), None);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn snapshots_taken_at_once_in_one_checkout_all_succeed() {
+    let ws = Ws::new("concurrent");
+    for i in 0..50 {
+        ws.write(&format!("src/{i}.rs"), &format!("fn f{i}() {{}}\n"));
+    }
+    let env: Arc<dyn Env> = ws.env.clone();
+    let first = ws.snapshots.take(env.as_ref()).await.unwrap();
+    // Two apps, say, each with a session in this checkout: their snapshots and restores interleave.
+    let mut tasks = Vec::new();
+    for i in 0..8 {
+        let (env, snapshots, first) = (env.clone(), ws.snapshots.clone(), first.clone());
+        tasks.push(tokio::spawn(async move {
+            for _ in 0..4 {
+                if i == 0 {
+                    snapshots.restore(env.as_ref(), &first).await?;
+                } else {
+                    snapshots.take(env.as_ref()).await?;
+                }
+            }
+            std::io::Result::Ok(())
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap().unwrap();
+    }
+    // Nothing changed in the files: every snapshot since is the first.
+    assert_eq!(ws.snapshots.take(env.as_ref()).await.unwrap(), first);
+}

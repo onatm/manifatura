@@ -26,12 +26,16 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use manifatura_core::{Entry, Env, ExecSpec, Hooks, Record, Role, hook};
 use serde_json::json;
 
 /// The kind of the custom record a snapshot is kept in: `{"tree": "<id>"}`, or `{"error": "…"}` when it failed.
 pub const KIND: &str = "snapshot";
+
+/// How long a git call waits for another to let go of the snapshots' index.
+const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// Snapshots of an env's working directory in a git repository at `dir`.
 #[derive(Clone, Debug)]
@@ -126,11 +130,21 @@ impl Snapshots {
             .filter(|(c, _)| *c != Change::Added)
             .map(|(_, p)| p.as_str())
             .collect();
+        // Through an index of its own: the shared one is the snapshots', which another app's may be using.
+        let index = self.dir.join(format!(
+            "index-restore-{}",
+            &manifatura_core::new_id()[..12]
+        ));
         for chunk in back.chunks(100) {
             let mut args = vec!["checkout", tree, "--"];
             args.extend(chunk);
-            self.git(env, &args).await?;
+            let done = self.git_in(env, Some(&index), &args).await;
+            if done.is_err() {
+                let _ = env.remove(&index, false).await;
+            }
+            done?;
         }
+        let _ = env.remove(&index, false).await;
         out.restored = back.iter().map(|p| p.to_string()).collect();
         for (c, path) in &changes {
             if *c == Change::Added {
@@ -187,13 +201,46 @@ impl Snapshots {
         // each call after, so a bare repository serves.
         let dir = self.dir.to_string_lossy().into_owned();
         let argv = ["git", "init", "--quiet", "--bare", &dir];
-        self.run(env, argv.map(String::from).to_vec(), "init")
+        self.run(env, argv.map(String::from).to_vec(), Vec::new(), "init")
             .await
             .map(|_| ())
     }
 
     /// Runs `git` on the snapshot repository, with the env's working directory as its work tree; its stdout.
+    ///
+    /// Snapshots taken at once in one checkout (two apps, each with a session there) share the repository's
+    /// index, which git locks while it writes it: a call that finds it locked waits for the other and tries
+    /// again, for a few seconds, then fails saying so.
     async fn git(&self, env: &dyn Env, args: &[&str]) -> io::Result<String> {
+        let mut wait = Duration::from_millis(10);
+        let mut waited = Duration::ZERO;
+        loop {
+            match self.git_in(env, None, args).await {
+                Err(e) if e.to_string().contains("index.lock") && waited < LOCK_WAIT => {
+                    tokio::time::sleep(wait).await;
+                    waited += wait;
+                    wait = (wait * 2).min(Duration::from_millis(500));
+                }
+                Err(e) if e.to_string().contains("index.lock") => {
+                    return Err(io::Error::other(format!(
+                        "another git is still using the snapshots' index after {}s, or one that \
+                         ended left {} behind: {e}",
+                        LOCK_WAIT.as_secs(),
+                        self.dir.join("index.lock").display()
+                    )));
+                }
+                done => return done,
+            }
+        }
+    }
+
+    /// [`git`](Self::git), once, with `index` in place of the repository's own when given.
+    async fn git_in(
+        &self,
+        env: &dyn Env,
+        index: Option<&Path>,
+        args: &[&str],
+    ) -> io::Result<String> {
         let dir = self.dir.to_string_lossy().into_owned();
         let work = env.cwd().to_string_lossy().into_owned();
         let mut argv: Vec<String> = [
@@ -213,12 +260,28 @@ impl Snapshots {
         .map(|s| s.to_string())
         .collect();
         argv.extend(args.iter().map(|s| s.to_string()));
-        self.run(env, argv, args.first().copied().unwrap_or_default())
+        let vars = index
+            .map(|i| {
+                (
+                    "GIT_INDEX_FILE".to_string(),
+                    i.to_string_lossy().into_owned(),
+                )
+            })
+            .into_iter()
+            .collect();
+        self.run(env, argv, vars, args.first().copied().unwrap_or_default())
             .await
     }
 
     /// Runs `argv`, the git command `command`, in the env; its stdout.
-    async fn run(&self, env: &dyn Env, argv: Vec<String>, command: &str) -> io::Result<String> {
+    async fn run(
+        &self,
+        env: &dyn Env,
+        argv: Vec<String>,
+        mut vars: Vec<(String, String)>,
+        command: &str,
+    ) -> io::Result<String> {
+        vars.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
         let id = manifatura_core::new_id();
         let (out, err) = (
             env.temp_dir().join(format!("snapshot-{}.out", &id[..12])),
@@ -227,7 +290,7 @@ impl Snapshots {
         let mut p = env
             .exec(ExecSpec {
                 argv,
-                env: vec![("GIT_CONFIG_NOSYSTEM".into(), "1".into())],
+                env: vars,
                 stdout: out.clone(),
                 stderr: err.clone(),
                 unsandboxed: self.unsandboxed,
