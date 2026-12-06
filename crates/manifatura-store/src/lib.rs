@@ -8,7 +8,9 @@
 //!
 //! One process writes a session at a time: the store holds a lock on `<session-id>.lock` while
 //! it writes the session, so another process that opens it gets a [`StoreError::conflict`]
-//! naming the process that holds it.
+//! naming the process that holds it. Another `JsonlStore` on the same directory, even in the
+//! same process, conflicts too. Runtimes sharing one store share its claims: keeping them to one
+//! writer per session is the app's job.
 //!
 //! ```sh
 //! jq -c 'select(.type == "message") | .message' ~/.local/share/app/sessions/<id>.jsonl
