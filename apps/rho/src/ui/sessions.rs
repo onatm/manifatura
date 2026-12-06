@@ -1,0 +1,292 @@
+//! Manages the active session, saved sessions, and their titles.
+
+use manifatura::{Session, SessionId};
+
+use super::{
+    App, PendingMessage, StartupReadiness, palette,
+    view::{Item, Level},
+};
+use crate::agent::{fit_effort, recent_sessions, recorded_choice};
+use crate::provider::qualified;
+
+/// The `/sessions` picker: the row selected among those its search finds, and whether it asks to delete that one.
+#[derive(Default)]
+pub(super) struct SessionPicker {
+    pub(super) search: palette::Search,
+    pub(super) delete: bool,
+}
+
+impl App {
+    /// The sessions the picker's search matches, best first: each one's index and where its title matched.
+    pub(super) fn resume_found(&self) -> Vec<(usize, Vec<u32>)> {
+        let texts: Vec<String> = self
+            .sessions
+            .iter()
+            .map(|s| format!("{}\t{}", s.label.as_deref().unwrap_or(s.id.as_str()), s.id))
+            .collect();
+        let query = self
+            .session_pick()
+            .map_or("", |pick| pick.search.query.as_str());
+        palette::search(query, &texts)
+    }
+
+    /// Deletes the picker's session `at` and its subagents. If it was current, starts a new session.
+    pub(super) async fn delete_session(&mut self, at: usize) {
+        use manifatura::Store;
+        let (Some(ready), Some(session)) = (&self.ready, self.sessions.get(at)) else {
+            return;
+        };
+        let id = session.id.clone();
+        let current = id == ready.id;
+        // A background command can wake the current session while the picker is open.
+        if current
+            && (self.main_view_ref().is_busy()
+                || self.abort.is_some()
+                || self.children.iter().any(|child| child.finished.is_none()))
+        {
+            self.view.notice(
+                Level::Info,
+                "Wait for the agent and its subagents before deleting the current session",
+            );
+            return;
+        }
+        let name = session
+            .label
+            .clone()
+            .unwrap_or_else(|| id.as_str().to_owned());
+        // A subagent's session is named after its parent's: `<parent>.<agent>-<id>`.
+        let prefix = format!("{}.", id.as_str());
+        let deleted: Result<(), manifatura::StoreError> = async {
+            for child in ready.store.list().await? {
+                if child.id.as_str().starts_with(&prefix) {
+                    ready.store.delete(&child.id).await?;
+                    ready.exec.kill_all(&child.id);
+                }
+            }
+            ready.store.delete(&id).await?;
+            ready.exec.kill_all(&id);
+            Ok(())
+        }
+        .await;
+        if let Err(error) = deleted {
+            self.view
+                .notice(Level::Error, format!("could not delete {name}: {error}"));
+            return;
+        }
+        self.named.remove(&id);
+        if matches!(&self.pending_message, Some(PendingMessage::ForSession { id: target, .. }) if target == &id)
+        {
+            self.pending_message = None;
+        }
+        self.sessions.remove(at);
+        if current {
+            self.modal = None;
+            self.new_session();
+        }
+        self.view.push(Item::Record {
+            kind: "delete".into(),
+            text: name,
+            note: "with its subagents' sessions".into(),
+        });
+        let left = self.resume_found().len();
+        if self.sessions.is_empty() {
+            if self.session_pick().is_some() {
+                self.modal = None;
+            }
+        } else if let Some(pick) = self.session_pick_mut() {
+            pick.search.selected = pick.search.selected.min(left.saturating_sub(1));
+        }
+    }
+
+    /// Names a session that has no name yet after `request`, in the background: the plan's small model writes a
+    /// title, kept as the session's label for `/sessions`. Once a session, whether or not it works.
+    pub(super) fn name_session(&mut self, request: &str) {
+        let Some(ready) = &self.ready else { return };
+        let session = ready.session();
+        if session.status().label.is_some()
+            || self
+                .sessions
+                .iter()
+                .any(|saved| saved.id == ready.id && saved.label.is_some())
+            || !self.named.insert(session.id().clone())
+        {
+            return;
+        }
+        let titler = crate::agent::titler(&ready.models, &self.model, self.effort);
+        let request = request.to_owned();
+        let titles = self.titles.0.clone();
+        tokio::spawn(async move {
+            match titler.suggest(&session, &request).await {
+                Ok(title) => {
+                    let _ = titles.send((session, title.text().to_owned()));
+                }
+                Err(problem) => {
+                    tracing::debug!("could not name session {}: {problem}", session.id())
+                }
+            }
+        });
+    }
+
+    pub(super) async fn apply_title(&mut self, session: Session, title: String) {
+        if !self.named.contains(session.id()) {
+            return;
+        }
+        if let Err(problem) = session.set_label(title.clone()).await {
+            tracing::debug!("could not name session {}: {problem}", session.id());
+        } else if self.session_pick().is_none()
+            && let Some(saved) = self.sessions.iter_mut().find(|s| &s.id == session.id())
+        {
+            saved.label = Some(title);
+        }
+    }
+
+    pub(super) fn new_session(&mut self) {
+        // A new session starts from your `system.md` as it is now.
+        if let Some(ready) = self.ready.as_mut() {
+            let (problem, changed) = ready.refresh_base(&crate::paths::config_dir());
+            let changed = changed.map(|base| match &base.file {
+                Some(path) => format!("instructions from {}", path.display()),
+                None => "rho's own instructions".to_owned(),
+            });
+            if let Some(problem) = problem {
+                self.view.notice(Level::Warn, problem);
+            }
+            if let Some(changed) = changed {
+                self.view.notice(Level::Info, changed);
+            }
+        }
+        let Some(ready) = &self.ready else { return };
+        let id = SessionId::new();
+        // It starts on the last model and effort chosen, which its first turn records.
+        self.model = self
+            .start_with
+            .0
+            .as_deref()
+            .map(qualified)
+            .unwrap_or_default();
+        self.effort = fit_effort(&ready.models, &self.model, &[self.start_with.1]);
+        self.forget_children();
+        self.view.clear();
+        self.view.notice(Level::Info, format!("new session {id}"));
+        self.switch(id);
+    }
+
+    pub(super) async fn resume(&mut self, id: SessionId) {
+        let Some(ready) = &self.ready else { return };
+        // Opening an unknown ID creates a session header. Recheck the store even for a picker selection.
+        match recent_sessions(ready.store.as_ref()).await {
+            Ok(sessions) if sessions.iter().any(|s| s.id == id) => {}
+            Ok(_) => {
+                self.view.notice(
+                    Level::Warn,
+                    format!("No session {} here; /sessions lists them", id.as_str()),
+                );
+                return;
+            }
+            Err(error) => {
+                self.view
+                    .notice(Level::Error, format!("Could not list sessions: {error}"));
+                return;
+            }
+        }
+        self.show_session(id).await;
+    }
+
+    pub(super) async fn show_session(&mut self, id: SessionId) -> bool {
+        let Some(ready) = &self.ready else {
+            return false;
+        };
+        if self.startup_readiness() == StartupReadiness::WaitingForMcp {
+            use manifatura::Store;
+            match ready.store.load(&id).await {
+                Ok(entries) => {
+                    let entries_for_undo = entries.clone();
+                    let (model, effort) = recorded_choice(&entries);
+                    if let Some(model) = model {
+                        self.model = qualified(&model);
+                    }
+                    self.effort = fit_effort(&ready.models, &self.model, &[effort, self.effort]);
+                    self.view.clear();
+                    let history = manifatura::Entry::history(&entries);
+                    super::restore_view(
+                        &mut self.view,
+                        ready,
+                        &id,
+                        Ok::<_, String>(entries),
+                        &history,
+                    )
+                    .await;
+                    self.switch(id);
+                    self.recall_rewind(&entries_for_undo).await;
+                }
+                Err(error) => {
+                    self.view
+                        .notice(Level::Error, format!("Could not resume session: {error}"));
+                    return false;
+                }
+            }
+            return true;
+        }
+        let session = ready.runtime.session(&ready.agent, id.clone());
+        match session.history().await {
+            Ok(history) => {
+                self.forget_children();
+                self.view.clear();
+                let entries = session.entries().await;
+                let recalled = entries.as_ref().map(Vec::clone).unwrap_or_default();
+                let Some(ready) = &self.ready else {
+                    return false;
+                };
+                super::restore_view(&mut self.view, ready, &id, entries, &history).await;
+                let name = session
+                    .status()
+                    .label
+                    .unwrap_or_else(|| session.id().as_str().to_owned());
+                self.view.notice(
+                    Level::Info,
+                    format!("Resumed {name} ({} messages)", history.len()),
+                );
+                self.adopt_choice(&session);
+                self.switch(id);
+                self.recall_rewind(&recalled).await;
+                true
+            }
+            Err(error) if matches!(&error, manifatura::Error::Store(e) if e.is_conflict()) => {
+                self.view.notice(Level::Error, Self::session_error(&error));
+                false
+            }
+            Err(error) => {
+                self.view
+                    .notice(Level::Error, format!("Could not resume session: {error}"));
+                false
+            }
+        }
+    }
+
+    /// Takes on the model and effort a resumed session last chose; one that chose none keeps the current ones,
+    /// which it records with its next turn.
+    fn adopt_choice(&mut self, session: &Session) {
+        let Some(ready) = &self.ready else { return };
+        let status = session.status();
+        if let Some(model) = status.session_model {
+            self.model = qualified(&model);
+        }
+        self.effort = fit_effort(
+            &ready.models,
+            &self.model,
+            &[status.session_reasoning, self.effort],
+        );
+    }
+
+    fn switch(&mut self, id: SessionId) {
+        self.events = None;
+        self.undo = None;
+        self.abort = None;
+        self.context = None;
+        self.background.clear();
+        if let Some(ready) = &mut self.ready {
+            ready.select(id);
+        }
+        self.subscribe_when_ready();
+    }
+}
