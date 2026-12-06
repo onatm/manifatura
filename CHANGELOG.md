@@ -11,6 +11,10 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 - A new session is stored with its first record. Opening one and reading it (`history`, `path`, `lineage`) no longer writes its header, and its store is claimed only when the session is first written. A session the store already has is still claimed when it is first read.
 
+### manifatura-snapshots
+
+- Snapshots taken at once in one checkout no longer fail on git's `index.lock`: `take` waits for the other, up to a few seconds, and `restore` uses an index of its own.
+
 ### manifatura-store
 
 - `JsonlStore` removes a session's `.lock` file when it lets the session go, instead of leaving one behind for every session ever opened.
