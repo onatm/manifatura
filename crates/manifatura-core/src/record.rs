@@ -349,10 +349,12 @@ pub trait Store: Send + Sync {
         )))
     }
 
-    /// Claims `session` for writing, before a [`Session`](crate::Session) first reads it. A
-    /// store that others share (a directory two processes use) refuses a session another
-    /// holds with a [`StoreError::conflict`]. Claims are counted: each is undone by one
-    /// [`release`](Self::release). The default claims nothing.
+    /// Claims `session` for writing: as a [`Session`](crate::Session) the store has is first
+    /// read, or as a new one is first written. A store that others share (a directory two
+    /// processes use) refuses a session another holds with a [`StoreError::conflict`]. Claims
+    /// through this store are counted, not refused: each is undone by one
+    /// [`release`](Self::release), and runtimes sharing the store keep to one writer per
+    /// session themselves. The default claims nothing.
     async fn claim(&self, session: &SessionId) -> Result<(), StoreError> {
         let _ = session;
         Ok(())

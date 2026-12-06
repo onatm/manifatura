@@ -233,7 +233,8 @@ impl Runtime {
         &self.inner.provider
     }
 
-    /// Opens a session, creating it on first use. Opening an id that is already live in this
+    /// Opens a session. A new one is stored with its first record: until then, reading it
+    /// leaves nothing in the store. Opening an id that is already live in this
     /// runtime returns that session, with the agent it was opened with. Must be called inside a
     /// tokio runtime.
     pub fn session(&self, agent: &Agent, id: SessionId) -> Session {
@@ -270,6 +271,7 @@ fn open(rt: &Arc<RtInner>, agent: &Agent, id: SessionId, lineage: Option<Lineage
         new_lineage: lineage,
         lineage: OnceLock::new(),
         claimed: AtomicBool::new(false),
+        header: Mutex::new(None),
     });
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(worker(shared.clone(), rx));
@@ -390,6 +392,9 @@ pub(crate) struct Shared {
     lineage: OnceLock<Option<Lineage>>,
     /// Whether the store granted this session's claim, to release when it closes.
     claimed: AtomicBool,
+    /// A new session's header, held back until its first record: a session nothing was
+    /// written to leaves nothing in the store.
+    header: Mutex<Option<Entry>>,
 }
 
 /// Messages for the running turn.
@@ -432,6 +437,36 @@ impl Shared {
     }
 
     /// Records that an append failed: the store may hold part of it.
+    /// Stores `entries`. A new session's first write claims it and puts its header first.
+    pub(crate) async fn store(&self, entries: &[Entry]) -> Result<(), StoreError> {
+        let store = &self.rt.store;
+        let Some(header) = self.header.lock().unwrap().take() else {
+            return store.append(&self.id, entries).await;
+        };
+        let written = async {
+            if !self.claimed.load(Ordering::SeqCst) {
+                store.claim(&self.id).await?;
+                self.claimed.store(true, Ordering::SeqCst);
+            }
+            if !store.load(&self.id).await?.is_empty() {
+                return Err(StoreError::conflict(format!(
+                    "session {} was started by another process",
+                    self.id
+                )));
+            }
+            let mut all = Vec::with_capacity(entries.len() + 1);
+            all.push(header.clone());
+            all.extend_from_slice(entries);
+            store.append(&self.id, &all).await
+        }
+        .await;
+        if written.is_err() && matches!(store.load(&self.id).await, Ok(e) if e.is_empty()) {
+            // Nothing reached the store: the next write starts it.
+            *self.header.lock().unwrap() = Some(header);
+        }
+        written
+    }
+
     pub(crate) fn mark_stale(&self) {
         self.stale.store(true, Ordering::SeqCst);
     }
@@ -455,15 +490,20 @@ impl Shared {
         }
     }
 
-    /// Loads the session once and writes the header for a new session.
+    /// Loads the session once. One the store has is claimed now; a new one, and its header,
+    /// wait for its first record ([`Shared::store`]).
     async fn init(&self) -> Result<(), Error> {
         let r = self
             .init
             .get_or_init(|| async {
                 let store = &self.rt.store;
-                store.claim(&self.id).await?;
-                self.claimed.store(true, Ordering::SeqCst);
                 let mut entries = store.load(&self.id).await?;
+                if !entries.is_empty() {
+                    store.claim(&self.id).await?;
+                    self.claimed.store(true, Ordering::SeqCst);
+                    // Read again under the claim: another process may have written meanwhile.
+                    entries = store.load(&self.id).await?;
+                }
                 if let Some(Record::Header { v, .. }) = entries.first().map(|e| &e.record)
                     && *v > RECORD_VERSION
                 {
@@ -474,21 +514,20 @@ impl Shared {
                     )));
                 }
                 let resumed = !entries.is_empty();
-                if !resumed {
-                    let header = Entry::new(
+                let lineage = if resumed {
+                    crate::record::lineage(&entries).cloned()
+                } else {
+                    *self.header.lock().unwrap() = Some(Entry::new(
                         None,
                         Record::Header {
                             v: RECORD_VERSION,
                             agent: self.agent.name.clone(),
                             lineage: self.new_lineage.clone(),
                         },
-                    );
-                    store
-                        .append(&self.id, std::slice::from_ref(&header))
-                        .await?;
-                    entries.push(header);
-                }
-                let _ = self.lineage.set(crate::record::lineage(&entries).cloned());
+                    ));
+                    self.new_lineage.clone()
+                };
+                let _ = self.lineage.set(lineage);
                 *self.initial.lock().unwrap() = Some((entries, resumed));
                 Ok(())
             })
@@ -1060,12 +1099,7 @@ async fn branch(shared: &Shared, live: &mut Live, leaf: Option<String>) -> Resul
         )));
     }
     let e = Entry::new(None, Record::Branch { leaf: leaf.clone() });
-    if let Err(err) = shared
-        .rt
-        .store
-        .append(&shared.id, std::slice::from_ref(&e))
-        .await
-    {
+    if let Err(err) = shared.store(std::slice::from_ref(&e)).await {
         shared.mark_stale();
         return Err(err.into());
     }

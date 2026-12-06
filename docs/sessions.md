@@ -76,7 +76,11 @@ When a session is opened, its history is read from the store. Tool calls left wi
 
 Stores implement `Store`: `JsonlStore` writes one file per session, `MemoryStore` keeps them in memory. `rt.store().list()` lists sessions, with the agent named in each and when it last changed.
 
-One process writes a session at a time. A session claims it in the store when first used (`Store::claim`) and releases it when its last handle is dropped. `JsonlStore` holds a lock on `<id>.lock` meanwhile, so a second process that opens the session gets a `StoreError` whose `is_conflict()` is true, naming the process that holds it; reading the session with `store.load` needs no claim.
+A new session is stored with its first record, such as its first message, a label or a model change; opening one and reading it leaves nothing in the store.
+
+One process writes a session at a time. A session claims it in the store (`Store::claim`): one the store has when it is first read, a new one when it is first written. It releases the claim when its last handle is dropped. `JsonlStore` holds a lock on `<id>.lock` meanwhile and removes the file as it lets go, so a second process that opens the session gets a `StoreError` whose `is_conflict()` is true, naming the process that holds it; reading the session with `store.load` needs no claim.
+
+The claim is per store, not per runtime. Runtimes that share one store (the same `Arc<JsonlStore>`, say) count their claims together, so two of them can open the same session and both write to it, which interleaves its records. Keeping to one writer per session is then the app's job. Two `JsonlStore`s on the same directory conflict as two processes do, even within one process.
 
 ### Sessions started by other sessions
 

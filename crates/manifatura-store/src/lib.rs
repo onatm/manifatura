@@ -8,7 +8,9 @@
 //!
 //! One process writes a session at a time: the store holds a lock on `<session-id>.lock` while
 //! it writes the session, so another process that opens it gets a [`StoreError::conflict`]
-//! naming the process that holds it.
+//! naming the process that holds it. Another `JsonlStore` on the same directory, even in the
+//! same process, conflicts too. Runtimes sharing one store share its claims: keeping them to one
+//! writer per session is the app's job.
 //!
 //! ```sh
 //! jq -c 'select(.type == "message") | .message' ~/.local/share/app/sessions/<id>.jsonl
@@ -248,6 +250,7 @@ impl Store for JsonlStore {
     }
 
     async fn release(&self, session: &SessionId) {
+        let lock_path = self.lock_path(session);
         let session = session.clone();
         let _ = self
             .blocking(move |files| {
@@ -255,7 +258,9 @@ impl Store for JsonlStore {
                     if *claims > 1 {
                         *claims -= 1;
                     } else {
-                        // Closing the file lets the lock go.
+                        // Removed while still held, so no one else locks the file going away;
+                        // closing it then lets the lock go.
+                        let _ = std::fs::remove_file(&lock_path);
                         files.locks.remove(&session);
                     }
                 }
@@ -277,7 +282,7 @@ fn hold<'a>(
 ) -> Result<&'a mut (File, usize), StoreError> {
     use std::fs::TryLockError;
     use std::io::{Read, Seek};
-    if !locks.contains_key(session) {
+    while !locks.contains_key(session) {
         let mut file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -285,6 +290,8 @@ fn hold<'a>(
             .write(true)
             .open(path)?;
         match file.try_lock() {
+            // The holder before removed the file as it let go: lock the one at `path` now.
+            Ok(()) if !is_at(&file, path) => continue,
             Ok(()) => {
                 // Who holds it, for the message another process gets.
                 file.set_len(0)?;
@@ -307,6 +314,22 @@ fn hold<'a>(
         locks.insert(session.clone(), (file, 0));
     }
     Ok(locks.get_mut(session).unwrap())
+}
+
+/// Whether `file` is still the file at `path`, not one removed since it was opened.
+#[cfg(unix)]
+fn is_at(file: &File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), std::fs::metadata(path)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// Elsewhere a file open here cannot be removed, so it is the one at `path`.
+#[cfg(not(unix))]
+fn is_at(_: &File, _: &Path) -> bool {
+    true
 }
 
 fn read_entries(path: &Path) -> Result<Vec<Entry>, StoreError> {
@@ -584,6 +607,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn letting_go_removes_the_lock_file() {
+        let dir = tmp("lock-file");
+        let id = SessionId::from("l");
+        let first = JsonlStore::new(&dir).unwrap();
+        let second = JsonlStore::new(&dir).unwrap();
+        first.claim(&id).await.unwrap();
+        assert!(first.lock_path(&id).exists());
+        first.release(&id).await;
+        assert!(!first.lock_path(&id).exists());
+
+        // A handle opened on the old file before it went locks nothing anyone else sees.
+        let stale = File::open(dir.join("l.lock"));
+        assert!(stale.is_err());
+        second.claim(&id).await.unwrap();
+        assert!(first.claim(&id).await.unwrap_err().is_conflict());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_file_removed_since_it_was_opened_is_not_the_one_at_its_path() {
+        let dir = tmp("is-at");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.lock");
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        assert!(is_at(&file, &path));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!is_at(&file, &path));
+        std::fs::write(&path, "").unwrap();
+        assert!(!is_at(&file, &path));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn claims_are_counted() {
         let dir = tmp("claims");
         let id = SessionId::from("c");
@@ -615,7 +677,11 @@ mod tests {
             .build();
         let agent = Agent::new("x");
         let open = first.session(&agent, id.clone());
+        // Read only, a new session leaves nothing behind: no session file, no lock.
         open.history().await.unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+        open.set_label("mine").await.unwrap();
         match second.session(&agent, id.clone()).history().await {
             Err(Error::Store(e)) => assert!(e.is_conflict(), "{e}"),
             other => panic!("{other:?}"),
