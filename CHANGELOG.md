@@ -5,19 +5,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
-## 0.7.1
-
-### manifatura-core
-
-- A new session is stored with its first record. Opening one and reading it (`history`, `path`, `lineage`) no longer writes its header, and its store is claimed only when the session is first written. A session the store already has is still claimed when it is first read.
-
-### manifatura-snapshots
-
-- Snapshots taken at once in one checkout no longer fail on git's `index.lock`: `take` waits for the other, up to a few seconds, and `restore` uses an index of its own.
-
-### manifatura-store
-
-- `JsonlStore` removes a session's `.lock` file when it lets the session go, instead of leaving one behind for every session ever opened.
+## Unreleased
 
 ### rho
 
@@ -56,6 +44,20 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - A failed `update_plan` no longer changes the sidebar's plan, live or resumed; a running subagent with one call says "1 call"; `/theme` recolours plans already on the screen.
 - The task panel's highlight stays on its task when a command finishes and the list reorders.
 - Quitting while a subagent is shown leaves the session's own transcript in the shell; a block above the screen changing height no longer moves what a scrolled-up reader sees; `/models` and `/effort` say rho is still connecting instead of doing nothing.
+
+## 0.7.1
+
+### manifatura-core
+
+- A new session is stored with its first record. Opening one and reading it (`history`, `path`, `lineage`) no longer writes its header, and its store is claimed only when the session is first written. A session the store already has is still claimed when it is first read.
+
+### manifatura-snapshots
+
+- Snapshots taken at once in one checkout no longer fail on git's `index.lock`: `take` waits for the other, up to a few seconds, and `restore` uses an index of its own.
+
+### manifatura-store
+
+- `JsonlStore` removes a session's `.lock` file when it lets the session go, instead of leaving one behind for every session ever opened.
 
 ## 0.7.0
 
