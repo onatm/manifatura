@@ -150,77 +150,43 @@ New: the test helpers, moved out of `manifatura-core`.
 
 ## 0.11.0
 
-### manifatura-core
+### rho
 
-#### Breaking
+- Choosing a model or effort in a session where nothing has been sent no longer saves the session. The choice is recorded with the first message.
+- rho's prompt no longer says the user approves every command run outside the sandbox. It says your rules and auto mode decide whether a call runs, asks or is refused, and that a call being allowed is not a go-ahead to make a change.
+- A session open in another rho is no longer written by two at once. Sending to it, or resuming it, says it is open in another rho and suggests `/new` or `/sessions`.
+- A screen that falls behind the session no longer drops what it missed. It reads the conversation again and picks up a turn still running. It shows background commands that exited in the meantime. A message caught partway through, there or when opening a running subagent, shows whole once it is stored, not just the end that streamed. Events for messages and calls it already read again are not shown a second time.
+- `/rewind` no longer holds up the screen while it works. It snapshots the files and notes where the conversation is before changing either, then reports each step it finished. It waits while subagents run, and while background commands run when the files go back. The first row of `/rewind` undoes the last rewind, putting back what it changed, even when it stopped partway.
+- `/auto` runs the session without asking: commands leaving the sandbox, typing into them, MCP tools and anything else that would ask. Auto mode is the session's: it is never saved, and `/new`, `/sessions` and resuming turn it off. The footer shows `auto` while it is on.
+- Guards ask whatever your rules allow, in the sandbox or out, auto mode or not; only a `deny` comes first: deleting files recursively (`rm -r`, `find -delete`, …), throwing away git changes or history (`git reset --hard`, force pushes, `git clean -f`, …), running as another user, writing to a disk, changing permissions recursively, running downloaded code (`curl … | sh`), and MCP tools that delete or send. They look inside `$(…)`, `bash -c` and past `xargs` and `env`. Their prompt offers no rule to remember, and `/rules` lists them.
+- Opening a subagent no longer drops subagents that finished while others still run from the session's transcript, beside it or after going back. The session's view and transcript are set aside as they are instead of being rebuilt from records that hold a batch's results only once all its calls are done.
+- rho's prompt now says to show affected items (services, files, tenants) as a table with a row for each, including every item a subagent reports, and that a timeline, a total or a few examples does not replace it.
+- A subagent runs with a prompt of its own: its file's body, the guidelines of the tools it has, your `AGENTS.md` (unless `agents_md: false`), and the skills when it can load them. The task is its first message. `fork: true` runs the session's own prompt and tools instead, with the body before the task, as every subagent did before.
+- `tools:` in an agent file lists the only tools the subagent has, as names or patterns such as `mcp__datadog__*`; the others are never offered to it. A name that is no tool rho has is reported at start.
+- A tool a `deny` rule refuses as a whole is never offered, to the main agent or a subagent, and `find_tools` does not list it.
+- Agent files take `rules:` (`ask` and `deny` for that subagent only). Grants for a subagent go under `[rules.agents.<name>]` in your config.
+- `access: read_only` in agent files is gone, with rho's read-only subagents: give a subagent only the tools it needs and `deny` what it must not run. A file that still has `access` is reported at start and left out.
+- A command leaving the sandbox asks unless a rule in your `config.toml` allows it, even one that only reads.
+- A prompt from a subagent names it, and "allow for the session" from any of a session's subagents holds for the whole session and its other subagents.
+- A workspace's `.rho/config.toml` can now `allow` tools, once you trust the workspace: rho lists those rules at start and `/trust` applies them. Trust covers exactly the rules trusted; changed rules wait for `/trust` again, and `/trust off` stops. Its `ask` and `deny` rules apply as before.
+- `.rho/config.local.toml` holds your own rules for a workspace, without trust unless git tracks it. "Always allow" offers **in this workspace**, which writes there, or **everywhere**, which writes your `config.toml`.
+- Neither workspace file can let a command out of the sandbox; only your `config.toml` can allow that, so a prompt to leave the sandbox offers to remember only **everywhere**.
+- `[rules]` takes `[rules.agents.<name>]`, and `/rules` lists each file with its trust.
+- MCP approvals are rules: "always allow" at an MCP prompt adds `mcp__<server>__<tool>` to `.rho/config.local.toml` or `config.toml`, and `approve = true` asks over any rule. `/mcp grants`, `/mcp revoke` and `/mcp trust-read` are gone, with the grant files under `workspace-grants/`, which rho no longer reads.
+- `/rules` lists each rule's source and rho's defaults, in the order they are checked.
 
-- `hook::Decision`, the answer to a `ToolCall` hook, is now `hook::ToolDecision`, named for its event as `CompactDecision` is, and apart from a policy's decisions.
-
-#### Changes
-
-- `HookEvent` is no longer sealed, and its `keep`, `next` and `finish` are documented: an app can define hook events of its own, and run their hooks from a tool or a hook with `ToolCx::run` or `HookCx::run`.
-- `hook::Authorize<T>` asks the hooks whether something may happen, with what is about to happen as `T`, from a tool (`ToolCx::authorize`) or a hook (`HookCx::authorize`). Each `T` gets its own hooks; every hook must allow (`Authorization::Allow`), the first `Authorization::Deny(reason)` decides, and with no hook it is allowed.
-- `Event::ActionResult::duration_ms` no longer counts the time a tool waited on the hooks it asked, such as a person answering.
-
-### manifatura-kit
-
-#### Breaking
-
-- `Request` asks about an `Action` (`request.action`) in place of a `ToolCall` (`request.call`). An `Action` is a tool call (`Action::from(&call)`, with its `call_id`) or one an app names (`Action::new("connect", input)`), with an `alias`, a `summary` to show a person, and the `grants` the code asking proposes. `Request::new` takes either.
-- `Request::remember: Option<String>` is now `Request::grants: Vec<String>`, one per grant, set with `Request::grants`.
-- `Approvals::gate(when, scope)` is now `Approvals::approve_by(when, scope)`, as the `approve_by` it mirrors.
-- The custom `approval` record names the action (`"action"`) in place of `"tool"`, and has a `call_id` only for a tool call. `record` takes the `Action`.
-
-### manifatura-policy
-
-#### Breaking
-
-- Rules decide actions, a tool call or anything an app asks to authorize, by name and by the resources they act on. `Rule { action, resource }` (`Rule::action`, `Rule::resource`) replaces `Rule { tool, command }`; a pattern is kept as written (`exec_command(git commit:*)` prints as it reads) and matched by the action's resources.
-- `Effect` replaces `Decision`; `Entry::effect` and `Verdict::effect` replace `decision`, and `Verdict::grants` replaces `remember`.
-- `Policy::decide`, `denies_tool`, and the functions given to `when`, `when_named`, `guard` and `limit` take an `Action` (`manifatura_kit::Action`, re-exported); the tool's alias moves from `Context` to `Action::alias`.
-- `Policy::command_tool(tool, field)` is now `Policy::resources(tool, Resources::shell(field))`.
-- Renamed: `tool_default` to `default_for`, `remember_in` to `grant_in`, `on_remember` to `on_grant`, `remember_tools` to `grant_whole`, and `hooks` to `tool_calls`. `Rules::grants`, the `allow` rules `restrictions` leaves out, is now `Rules::allows`, as a grant is a remembered answer.
-
-#### Changes
-
-- `Resources` says how an action's resources are read and matched, set per action with `Policy::resources`: `Resources::shell` (`exec_command`'s, as before), `Resources::glob` for paths, `Resources::host` for the host of a URL, or `Resources::new(read, matches)` with `.grant(f)`. `Policy::resource_actions` lists the actions that have them.
-- `Policy::authorize(&approvals, |t: &T| action)` applies the policy to `hook::Authorize<T>`, as `tool_calls` does to tool calls.
-- A question offers the grants the code asking proposes (`Action::grant`) when they would allow the action next time.
-
-### manifatura-tools
-
-#### Breaking
-
-- `exec::is_escalation` takes the tool's name and input (`is_escalation(&call.name, &call.input)`) in place of a `ToolCall`, so code that decides other shapes of call, such as a policy's actions, can ask it too.
-
-## 0.10.0
-
-### manifatura-core
-
-#### Breaking
-
-- `Event::MessageAppended` carries `call: Option<ModelCall>` (the model, its usage and timing) in place of `usage`.
-- `Usage` is no longer `Copy`: it has `cost` (what the provider says the call cost, in picodollars), `tier` (the service tier the provider says it ran at, such as `fast` or `priority`) and `cache_write_long` (the part of `cache_write` kept for the longer cache lifetime). manifatura prices nothing: these come only from the provider. Adding usages adds the costs reported and keeps a tier only while every call shares it.
-
-#### Changes
-
-- Each model call is recorded beside its reply as `Record::ModelCall`: its model, usage and `Timing` (milliseconds to the first token and to the end of the response). A call stopped partway is recorded too when the provider reported any usage.
-- `Event::ActionResult` has `duration_ms`: how long the call ran, after any approval.
-- `SessionStatus::context_tokens` is the number `Event::StepStarted` gives, measured up to the last reply and estimated after it. It is updated as soon as a reply is recorded, and is still measured after reopening a session or moving to another branch. Before the first request it counts the agent's tools too.
-
-### manifatura-providers
-
-#### Changes
-
-- A call's `Usage` has what the provider reports beyond tokens: OpenRouter's `cost` (in picodollars, read exactly from the number it sends), the service tier (Anthropic's fast mode as `fast`, else its `service_tier`; OpenAI's and OpenRouter's `service_tier`), and Anthropic's one-hour cache writes as `cache_write_long`.
-
-## 0.9.0
-
-### manifatura-core
-
-#### Breaking
-
-- `Session::set_reasoning` takes an `Option<Effort>`: `None` goes back to the model's default effort, over the agent's, and sends none. `Record::ModelChange`'s `reasoning` is an `Option<Option<Effort>>` (absent leaves it unchanged, `null` is the default), and `SessionStatus::session_reasoning` says which.
+- Normal transcript mode groups successful lookups from Slack, KnowledgeBase, and Atlassian into expandable rows. Failures, writes, and unrecognized calls stay visible individually.
+- In tmux, mouse and keyboard copy send text through tmux's clipboard integration. A streamed reply selects as one block (Alt-↑↓), and copying or attaching that block includes the full reply.
+- Rho includes usage guidance from connected MCP servers before selecting tools, including tools discovered through `find_tools`. Open conversations pick up updated guidance on reconnect and stop using it when the server is disabled.
+- A message submitted during startup waits for all MCP servers to finish connecting, then sends in its original conversation with the connected tools available. You can browse sessions while it waits.
+- The command bar is centered and capped at 120 columns on wide terminals.
+- Picker columns stay aligned as you search or move the selection. `/mcp` separates status, tool count, discovery, runtime, target, and enabled state; on narrow terminals the selected server's details appear below the list.
+- Selecting with the mouse takes a block's text, not its edge: a drag over an answer copies the answer as written, its wrapped lines joined again. The wheel, or dragging past the top or bottom, scrolls while you select, letting go elsewhere no longer moves the selection's end, and a third click copies the block it is on.
+- Only a block that leaves something out (a call's output, grouped exploration, a long thought, a subagent's report cut short) lights up under the pointer and opens on a click; answers, your messages, plans and patches no longer do.
+- `/rewind` and `/sessions` show each subagent's calls under its task, as resuming does, and say so when a session's edits cannot be read.
+- A failed `update_plan` no longer changes the sidebar's plan, live or resumed; a running subagent with one call says "1 call"; `/theme` recolours plans already on the screen.
+- The task panel's highlight stays on its task when a command finishes and the list reorders.
+- Quitting while a subagent is shown leaves the session's own transcript in the shell; a block above the screen changing height no longer moves what a scrolled-up reader sees; `/models` and `/effort` say rho is still connecting instead of doing nothing.
 
 ## 0.8.0
 
