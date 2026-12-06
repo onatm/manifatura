@@ -96,6 +96,7 @@ cargo run --example hello
 cargo run --example typed-tool     # a typed tool
 cargo run --example dynamic-agent  # a Step hook adds a tool
 cargo run --example hooks          # approvals, input, a context meter
+cargo run --example container-env  # the tools in a Docker container, through an Env of its own
 ```
 
 `MANIFATURA_MODEL` is `provider/model-id`. Any other OpenAI-compatible server registers under a name of its own with `Models::with` or `Models::configure`.
@@ -147,6 +148,7 @@ The guides are on [manifatura.dev](https://manifatura.dev), and in [`docs/`](doc
 - [Getting started](docs/getting-started.md)
 - [Agents and sessions](docs/sessions.md): turns, events, steering, resuming, branching, compaction
 - [Tools](docs/tools.md): your own, the basic ones, commands that keep running, MCP servers, deferred tools, environments
+- [Environments](docs/environments.md): where tools act, and writing an `Env` of your own, with a Docker container as the example
 - [Hooks](docs/hooks.md): every point in the loop, and recipes
 - [Approvals](docs/approvals.md): pending requests any client answers, and rules for which calls ask (`policy` feature)
 - [Models](docs/models.md): providers, and writing your own

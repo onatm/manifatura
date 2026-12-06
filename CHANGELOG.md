@@ -5,6 +5,12 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
+## Unreleased
+
+### manifatura
+
+- `examples/container-env.rs` is an `Env` for a Docker container, through the `docker` CLI: the file tools and `exec_command` run in the container, and killing a command stops everything it started there. Its tests drive the tools with `testing::ScriptedProvider`. The new [environments guide](docs/environments.md) explains writing an `Env` with it: paths, file operations and their error kinds, commands, stopping them, and testing.
+
 ## 0.7.1
 
 ### manifatura-core
