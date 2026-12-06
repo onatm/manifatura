@@ -33,6 +33,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 ### manifatura
 
 - The `providers-openai` feature covers OpenAI and OpenRouter as well as other OpenAI-compatible servers.
+- New feature `providers-anthropic` (off by default): `manifatura::providers::anthropic`, Anthropic's Messages API.
 
 ### manifatura-providers
 
@@ -55,6 +56,10 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `OpenAi` lists a server's models (`Provider::models`): OpenRouter's limits, input modalities and reasoning levels, vLLM's `max_model_len`, llama.cpp's context size from `/props`, and its `.gguf` file name. What the server does not say is filled in, and `model_info` answers from the listing.
 - `OpenAi` counts cache writes OpenRouter reports (`prompt_tokens_details.cache_write_tokens`) in `Usage::cache_write`, and maps an error in the stream by its `code`.
 - `ProviderConfig` takes `headers`, `compat` and `models`, overrides by model id.
+- New, behind the `anthropic` feature (off by default): `anthropic::Anthropic`, a provider for Anthropic's Messages API. It caches the prompt by default, marking the last tool, the system prompt and the latest message, and reports what the cache served and stored in `Usage::cache_read` and `Usage::cache_write`; `Anthropic::cache(false)` turns that off. A request's effort turns on adaptive thinking; with none, the request asks for nothing. Thinking blocks go back with their signatures to the model that wrote them. `Anthropic::base_url` and `Anthropic::header` change where it sends and what it adds.
+- `anthropic::model_info` knows current Claude models' limits and the efforts each takes, so the registry refuses `Off` where thinking cannot be turned off; Claude Sonnet 5.5 takes it as thinking `between_tools`. `Anthropic` lists `/v1/models` with those efforts.
+- `Anthropic` sends an effort changed mid-session as a per-message effort on the models that take one, so the prompt cache holds.
+- `ProviderConfig`'s `api = "anthropic"` configures Anthropic's API, and `from_env` registers `anthropic` when `ANTHROPIC_API_KEY` is set (with the `anthropic` feature).
 
 ## 0.7.1
 

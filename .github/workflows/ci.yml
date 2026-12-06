@@ -51,6 +51,7 @@ jobs:
           cargo check -p manifatura --no-default-features --features mcp
           cargo check -p manifatura --no-default-features --features mcp-oauth
           cargo check -p manifatura --no-default-features --features providers-responses
+          cargo check -p manifatura --no-default-features --features providers-anthropic
           cargo check -p manifatura --no-default-features --features auth
           cargo check -p manifatura --no-default-features --features tools
           cargo check -p manifatura --no-default-features --features pty

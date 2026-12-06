@@ -1,10 +1,11 @@
 //! Model providers behind one `provider/model-id` registry: OpenAI's Chat Completions and the
 //! servers compatible with it (OpenRouter, llama.cpp, vLLM), streamed over SSE. With the
-//! `responses` feature, [`responses`] speaks OpenAI's Responses API.
+//! `responses` feature, [`responses`] speaks OpenAI's Responses API; with `anthropic`,
+//! [`anthropic`] speaks Anthropic's Messages API.
 //!
 //! ```no_run
 //! # fn demo() -> Result<(), manifatura_providers::ModelsError> {
-//! // LLAMACPP_URL, OPENAI_API_KEY, OPENROUTER_API_KEY, MANIFATURA_MODEL
+//! // LLAMACPP_URL, OPENAI_API_KEY, OPENROUTER_API_KEY, ANTHROPIC_API_KEY, MANIFATURA_MODEL
 //! let models = manifatura_providers::from_env()?;
 //! # Ok(()) }
 //! ```
@@ -13,6 +14,8 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod acc;
+#[cfg(feature = "anthropic")]
+pub mod anthropic;
 #[cfg(feature = "openai")]
 pub mod compat;
 mod http;
@@ -34,6 +37,8 @@ use manifatura_core::{
 };
 use serde::Deserialize;
 
+#[cfg(feature = "anthropic")]
+pub use anthropic::Anthropic;
 #[cfg(feature = "openai")]
 pub use compat::Compat;
 #[cfg(feature = "openai")]
@@ -357,6 +362,8 @@ pub enum Api {
     OpenAi,
     /// OpenRouter: Chat Completions at its URL, with [`Compat::openrouter`].
     OpenRouter,
+    /// Anthropic's Messages API (with the `anthropic` feature). It needs a key.
+    Anthropic,
 }
 
 /// One provider, as an app's config file gives it, registered under its table name:
@@ -425,7 +432,10 @@ impl Models {
     /// Registers a configured provider under `name`, replacing any provider of that name, with
     /// its overrides.
     pub fn configure(&self, name: &str, cfg: &ProviderConfig) -> Result<(), ModelsError> {
-        #[cfg_attr(not(feature = "openai"), allow(unused_variables))]
+        #[cfg_attr(
+            not(any(feature = "openai", feature = "anthropic")),
+            allow(unused_variables)
+        )]
         let key = match (&cfg.api_key, &cfg.api_key_env) {
             (Some(k), _) => Some(k.clone()),
             (None, Some(var)) => Some(std::env::var(var).map_err(|_| {
@@ -448,6 +458,23 @@ impl Models {
                     .compat(cfg.compat.clone().unwrap_or(compat));
                 if let Some(k) = key {
                     p = p.key(k);
+                }
+                for (h, v) in &cfg.headers {
+                    p = p.header(h, v);
+                }
+                self.set(name, p);
+                Ok(())
+            }
+            #[cfg(feature = "anthropic")]
+            Api::Anthropic => {
+                let key = key.ok_or_else(|| {
+                    ModelsError(format!(
+                        "provider `{name}`: Anthropic's API needs api_key or api_key_env"
+                    ))
+                })?;
+                let mut p = Anthropic::new(key);
+                if let Some(url) = &cfg.base_url {
+                    p = p.base_url(url);
                 }
                 for (h, v) in &cfg.headers {
                     p = p.header(h, v);
@@ -481,6 +508,8 @@ impl Models {
 /// - `llamacpp`: llama.cpp's server at `LLAMACPP_URL` (default `http://localhost:8080`).
 /// - `openai`: OpenAI's API, when `OPENAI_API_KEY` is set.
 /// - `openrouter`: OpenRouter, when `OPENROUTER_API_KEY` is set.
+/// - `anthropic`: Anthropic's API, when `ANTHROPIC_API_KEY` is set (with the `anthropic`
+///   feature).
 ///
 /// The default model is `MANIFATURA_MODEL`, else none. Other servers are added with
 /// [`Models::set`] or [`Models::configure`].
@@ -499,6 +528,10 @@ pub fn from_env() -> Result<Models, ModelsError> {
         if let Some(key) = env_key("OPENROUTER_API_KEY") {
             m.set("openrouter", OpenAi::openrouter(key));
         }
+    }
+    #[cfg(feature = "anthropic")]
+    if let Some(key) = env_key("ANTHROPIC_API_KEY") {
+        m.set("anthropic", Anthropic::new(key));
     }
     if let Some(spec) = env_key("MANIFATURA_MODEL") {
         if !m.knows(&spec) {
