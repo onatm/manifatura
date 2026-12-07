@@ -152,7 +152,7 @@ New: the test helpers, moved out of `manifatura-core`.
 
 ### rho
 
-- rho builds on manifatura 0.10. The session format started again in 0.9: sessions saved by a rho before that no longer open.
+- rho builds on manifatura 0.11. The session format started again in 0.9: sessions saved by a rho before that no longer open.
 - An effort of `default` sends none, so the model reasons at its own. It comes first in `/models` and `/effort`, a model moved to starts at it, and a session can go back to it. The other levels are the ones the model takes.
 - rho connects several providers at once: OpenAI (a ChatGPT plan or an API key), Anthropic, OpenRouter (each with a key, saved or from the environment) and an OpenAI-compatible server. `/models` lists every connected provider's models as `<provider>/<model id>`, and choosing one switches provider mid-session. Connections are saved in `connections.json`, and `/connect` lists each provider with how it is connected and a way to disconnect it; `rho auth logout` disconnects them all. `openai.json` is no longer read: connect again once.
 - `/connect` and `rho auth login` connect to an OpenAI-compatible server, such as llama.cpp's `llama-server` or vLLM: its URL and, if it needs one, a key. rho checks that the server lists models before keeping it and takes the context window from llama.cpp. It chooses no model for you, even the server's only one.
@@ -200,6 +200,51 @@ New: the test helpers, moved out of `manifatura-core`.
 - A failed `update_plan` no longer changes the sidebar's plan, live or resumed; a running subagent with one call says "1 call"; `/theme` recolours plans already on the screen.
 - The task panel's highlight stays on its task when a command finishes and the list reorders.
 - Quitting while a subagent is shown leaves the session's own transcript in the shell; a block above the screen changing height no longer moves what a scrolled-up reader sees; `/models` and `/effort` say rho is still connecting instead of doing nothing.
+
+## 0.11.0
+
+### manifatura-core
+
+#### Breaking
+
+- `hook::Decision`, the answer to a `ToolCall` hook, is now `hook::ToolDecision`, named for its event as `CompactDecision` is, and apart from a policy's decisions.
+
+#### Changes
+
+- `HookEvent` is no longer sealed, and its `keep`, `next` and `finish` are documented: an app can define hook events of its own, and run their hooks from a tool or a hook with `ToolCx::run` or `HookCx::run`.
+- `hook::Authorize<T>` asks the hooks whether something may happen, with what is about to happen as `T`, from a tool (`ToolCx::authorize`) or a hook (`HookCx::authorize`). Each `T` gets its own hooks; every hook must allow (`Authorization::Allow`), the first `Authorization::Deny(reason)` decides, and with no hook it is allowed.
+- `Event::ActionResult::duration_ms` no longer counts the time a tool waited on the hooks it asked, such as a person answering.
+
+### manifatura-kit
+
+#### Breaking
+
+- `Request` asks about an `Action` (`request.action`) in place of a `ToolCall` (`request.call`). An `Action` is a tool call (`Action::from(&call)`, with its `call_id`) or one an app names (`Action::new("connect", input)`), with an `alias`, a `summary` to show a person, and the `grants` the code asking proposes. `Request::new` takes either.
+- `Request::remember: Option<String>` is now `Request::grants: Vec<String>`, one per grant, set with `Request::grants`.
+- `Approvals::gate(when, scope)` is now `Approvals::approve_by(when, scope)`, as the `approve_by` it mirrors.
+- The custom `approval` record names the action (`"action"`) in place of `"tool"`, and has a `call_id` only for a tool call. `record` takes the `Action`.
+
+### manifatura-policy
+
+#### Breaking
+
+- Rules decide actions, a tool call or anything an app asks to authorize, by name and by the resources they act on. `Rule { action, resource }` (`Rule::action`, `Rule::resource`) replaces `Rule { tool, command }`; a pattern is kept as written (`exec_command(git commit:*)` prints as it reads) and matched by the action's resources.
+- `Effect` replaces `Decision`; `Entry::effect` and `Verdict::effect` replace `decision`, and `Verdict::grants` replaces `remember`.
+- `Policy::decide`, `denies_tool`, and the functions given to `when`, `when_named`, `guard` and `limit` take an `Action` (`manifatura_kit::Action`, re-exported); the tool's alias moves from `Context` to `Action::alias`.
+- `Policy::command_tool(tool, field)` is now `Policy::resources(tool, Resources::shell(field))`.
+- Renamed: `tool_default` to `default_for`, `remember_in` to `grant_in`, `on_remember` to `on_grant`, `remember_tools` to `grant_whole`, and `hooks` to `tool_calls`. `Rules::grants`, the `allow` rules `restrictions` leaves out, is now `Rules::allows`, as a grant is a remembered answer.
+
+#### Changes
+
+- `Resources` says how an action's resources are read and matched, set per action with `Policy::resources`: `Resources::shell` (`exec_command`'s, as before), `Resources::glob` for paths, `Resources::host` for the host of a URL, or `Resources::new(read, matches)` with `.grant(f)`. `Policy::resource_actions` lists the actions that have them.
+- `Policy::authorize(&approvals, |t: &T| action)` applies the policy to `hook::Authorize<T>`, as `tool_calls` does to tool calls.
+- A question offers the grants the code asking proposes (`Action::grant`) when they would allow the action next time.
+
+### manifatura-tools
+
+#### Breaking
+
+- `exec::is_escalation` takes the tool's name and input (`is_escalation(&call.name, &call.input)`) in place of a `ToolCall`, so code that decides other shapes of call, such as a policy's actions, can ask it too.
 
 ## 0.10.0
 

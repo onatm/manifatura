@@ -97,13 +97,14 @@ use manifatura::policy::{Action, Effect, Policy, Resources, Rules};
 let rules: Rules = toml::from_str(&std::fs::read_to_string(".myapp/rules.toml")?)?;
 let policy = Policy::new()
     .rules(".myapp/rules.toml", &rules)?
-    .when(|call, _| manifatura::tools::exec::is_escalation(call), Decision::Ask)
-    .tool_default("exec_command", Decision::Allow)   // sandboxed: no need to ask
-    .tool_default("read", Decision::Allow)
-    .default(Decision::Ask)
-    .remember_in("in this project", ".myapp/rules.toml")
-    .remember_in("everywhere", "~/.myapp/rules.toml")
-    .on_remember(|rule, place| save_rule(rule, place)); // keep what "allow and remember" adds
+    .resources("web_fetch", Resources::host("url"))
+    .when(|a, _| manifatura::tools::exec::is_escalation(&a.name, &a.input), Effect::Ask)
+    .default_for("exec_command", Effect::Allow)   // sandboxed: no need to ask
+    .default_for("read", Effect::Allow)
+    .default(Effect::Ask)
+    .grant_in("in this project", ".myapp/rules.toml")
+    .grant_in("everywhere", "~/.myapp/rules.toml")
+    .on_grant(|rule, place| save_rule(rule, place)); // keep what "allow and remember" adds
 let agent = Agent::new("…")
     .hooks(policy.hide_denied())
     .hooks(policy.tool_calls(&approvals))
