@@ -23,8 +23,11 @@ mod sse;
 use std::sync::Arc;
 
 use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
-use manifatura_core::{Abort, ErrorKind, ModelInfo, ModelRequest, Provider, Response, StreamEvent};
+use manifatura_core::{
+    Abort, ErrorKind, ModelInfo, ModelRequest, Provider, ProviderError, Response, StreamEvent,
+};
 
 #[cfg(feature = "openai")]
 pub use openai::OpenAi;
@@ -83,8 +86,9 @@ impl Models {
         self
     }
 
-    /// Sets the context window and output limit for a provider's models (`name`) or for one
-    /// model (`name/model-id`), overriding the built-in catalog.
+    /// Sets the context window and output limit of a provider's models (`name`) or of one model
+    /// (`name/model-id`), over what the provider says; the rest of what it says stays. For a
+    /// model the provider knows nothing of, the whole info stands, under the model's spec.
     pub fn with_info(mut self, target: impl Into<String>, info: ModelInfo) -> Self {
         let target = target.into();
         self.info.retain(|(t, _)| *t != target);
@@ -97,6 +101,29 @@ impl Models {
         self.providers.iter().map(|(n, _)| n.as_str())
     }
 
+    /// `known` under `spec`'s id, with the limits [`with_info`](Self::with_info) set for it.
+    fn overlay(&self, spec: &str, known: Option<ModelInfo>) -> Option<ModelInfo> {
+        let provider = spec.split_once('/').map(|(p, _)| p).unwrap_or(spec);
+        let set = self
+            .info
+            .iter()
+            .find(|(t, _)| t == spec)
+            .or_else(|| self.info.iter().find(|(t, _)| t == provider))
+            .map(|(_, i)| i);
+        let mut info = match (known, set) {
+            (Some(mut known), Some(set)) => {
+                known.context_window = set.context_window;
+                known.max_output = set.max_output;
+                known
+            }
+            (Some(known), None) => known,
+            (None, Some(set)) => set.clone(),
+            (None, None) => return None,
+        };
+        info.id = spec.to_string();
+        Some(info)
+    }
+
     fn resolve<'a>(&self, spec: &'a str) -> Option<(&Arc<dyn Provider>, &'a str)> {
         let (name, model) = spec.split_once('/')?;
         let p = self.providers.iter().find(|(n, _)| n == name)?;
@@ -104,8 +131,18 @@ impl Models {
     }
 }
 
+/// A stream that only fails with `e`.
+fn failed(e: ProviderError) -> BoxStream<'static, StreamEvent> {
+    futures_util::stream::iter([StreamEvent::Done(Response::error(e.kind, e.message))]).boxed()
+}
+
 impl Provider for Models {
     fn stream(&self, mut req: ModelRequest, abort: Abort) -> BoxStream<'static, StreamEvent> {
+        if let Some(info) = self.model_info(&req.model)
+            && let Err(e) = info.check(req.reasoning)
+        {
+            return failed(e);
+        }
         match self.resolve(&req.model) {
             Some((p, model)) => {
                 req.model = model.to_string();
@@ -118,11 +155,10 @@ impl Provider for Models {
                     req.model,
                     known.join(", ")
                 );
-                futures_util::stream::iter([StreamEvent::Done(Response::error(
-                    ErrorKind::InvalidRequest,
-                    msg,
-                ))])
-                .boxed()
+                failed(ProviderError {
+                    kind: ErrorKind::InvalidRequest,
+                    message: msg,
+                })
             }
         }
     }
@@ -132,13 +168,27 @@ impl Provider for Models {
     }
 
     fn model_info(&self, spec: &str) -> Option<ModelInfo> {
-        let provider = spec.split_once('/').map(|(p, _)| p).unwrap_or(spec);
-        self.info
-            .iter()
-            .find(|(t, _)| t == spec)
-            .or_else(|| self.info.iter().find(|(t, _)| t == provider))
-            .map(|(_, i)| *i)
-            .or_else(|| catalog(spec))
+        let known = self
+            .resolve(spec)
+            .and_then(|(p, model)| p.model_info(model))
+            .or_else(|| catalog(spec));
+        self.overlay(spec, known)
+    }
+
+    /// Every provider's models, as `provider/model` and in registration order, with what was
+    /// set by [`with_info`](Self::with_info) over what the provider says. A provider that
+    /// cannot be reached fails the whole listing.
+    fn models(&self) -> BoxFuture<'_, Result<Vec<ModelInfo>, ProviderError>> {
+        Box::pin(async move {
+            let mut all = Vec::new();
+            for (name, p) in &self.providers {
+                for m in p.models().await? {
+                    let spec = format!("{name}/{}", m.id);
+                    all.extend(self.overlay(&spec, Some(m)));
+                }
+            }
+            Ok(all)
+        })
     }
 }
 
@@ -146,10 +196,7 @@ impl Provider for Models {
 /// for it explicitly. Anything else gets `None` and the runtime's default.
 pub fn catalog(spec: &str) -> Option<ModelInfo> {
     match spec.split_once('/')?.0 {
-        "llamacpp" => Some(ModelInfo {
-            context_window: 8_192,
-            max_output: 4_096,
-        }),
+        "llamacpp" => Some(ModelInfo::new(spec, 8_192, 4_096)),
         _ => None,
     }
 }
@@ -193,13 +240,7 @@ impl Models {
     pub fn configure(mut self, name: &str, cfg: &ProviderConfig) -> Result<Self, ModelsError> {
         if let Some(context_window) = cfg.context_window {
             let max_output = cfg.max_output.unwrap_or((context_window / 4).max(1_024));
-            self = self.with_info(
-                name,
-                ModelInfo {
-                    context_window,
-                    max_output,
-                },
-            );
+            self = self.with_info(name, ModelInfo::new(name, context_window, max_output));
         }
         #[cfg_attr(not(feature = "openai"), allow(unused_variables))]
         let key = match (&cfg.api_key, &cfg.api_key_env) {

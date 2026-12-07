@@ -1687,6 +1687,30 @@ async fn the_status_tells_what_the_session_recorded_from_what_it_inherits() {
     );
 }
 
+#[tokio::test]
+async fn an_effort_the_model_does_not_take_fails_before_it_is_sent() {
+    let efforts = Reasoning::Efforts(vec![Effort::Low, Effort::High]);
+    let p = ScriptedProvider::new()
+        .model(ModelInfo::new("m", 1_000, 100).reasoning(efforts))
+        .text("ok");
+    let rt = runtime(&p, mem());
+    let agent = Agent::new("x").model("m").reasoning(Effort::Off);
+    let s = rt.session(&agent, SessionId::new());
+    let Err(Error::Model(e)) = s.prompt("a").await.unwrap().wait().await else {
+        panic!("the turn should fail")
+    };
+    assert_eq!(e.kind, ErrorKind::InvalidRequest);
+    assert_eq!(e.message, "m does not take effort none; it takes low, high");
+    assert!(p.requests().is_empty());
+
+    // The model's default is always allowed.
+    let agent = Agent::new("x").model("m");
+    let s = rt.session(&agent, SessionId::new());
+    let reply = s.prompt("a").await.unwrap().wait().await.unwrap();
+    assert_eq!(reply.to_string(), "ok");
+    assert_eq!(p.requests()[0].reasoning, None);
+}
+
 #[test]
 fn an_agent_can_be_rebuilt_with_other_instructions_and_tools() {
     let tool = |name: &str, about: &str| {

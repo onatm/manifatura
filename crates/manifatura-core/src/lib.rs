@@ -26,6 +26,7 @@ mod env;
 mod event;
 pub mod hook;
 mod hooks;
+mod model;
 mod provider;
 mod record;
 mod runtime;
@@ -44,6 +45,7 @@ pub use env::{
 pub use event::{Event, Outcome};
 pub use hook::HookEvent;
 pub use hooks::{HookCx, Hooks};
+pub use model::{ModelInfo, ModelRef, ModelRefError, Reasoning};
 pub use provider::{Abort, Provider};
 pub use record::{
     Entry, Lineage, MemoryStore, Origin, RECORD_VERSION, Record, SessionId, SessionMeta, Store,
@@ -54,7 +56,7 @@ pub use tool::{
     IntoToolResult, Json, Tool, ToolBuilder, ToolCx, ToolError, ToolHandler, ToolResult, schema_for,
 };
 pub use types::{
-    Content, Effort, ErrorKind, Grammar, GrammarSyntax, Message, ModelInfo, ModelRequest, Phase,
+    Content, Effort, ErrorKind, Grammar, GrammarSyntax, Message, ModelRequest, Phase,
     ProviderError, Response, Role, StopReason, StreamEvent, TEXT_INPUT, ToolCall, ToolChoice,
     ToolFormat, ToolSpec, Usage, system_note_text, text_input_schema,
 };

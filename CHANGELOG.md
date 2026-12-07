@@ -11,6 +11,36 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 - `examples/container-env.rs` is an `Env` for a Docker container, through the `docker` CLI: the file tools and `exec_command` run in the container, and killing a command stops everything it started there. Its tests drive the tools with `testing::ScriptedProvider`. The new [environments guide](docs/environments.md) explains writing an `Env` with it: paths, file operations and their error kinds, commands, stopping them, and testing.
 
+### manifatura-core
+
+#### Breaking
+
+- `ModelInfo` describes a model, not just its limits: it has an `id`, a `name`, `reasoning` and `images`, is `#[non_exhaustive]`, and is no longer `Copy`. Build one with `ModelInfo::new(id, context_window, max_output)` and its setters in place of a literal.
+- An effort the model does not take fails the step with `ErrorKind::InvalidRequest` before the request is sent, when the provider's `model_info` lists the levels the model takes. A request with no effort is always sent, and the model reasons at its default.
+
+#### Changes
+
+- `Reasoning` says which efforts a model takes: `Efforts(levels)`, `Unknown` or `None`. `Reasoning::fit` gives the nearest level a model takes, `Reasoning::least` the least, and `ModelInfo::check` whether a request's effort is allowed.
+- `Provider::models` lists the models a provider serves, asking the API where it can. Its default lists none.
+- `ModelRef` names a model as `provider/model-id#effort`, parsed at the first `/` and the first `#` after it, so a gateway's model ids keep their slashes.
+- `Effort` is ordered, from `Off` to `Ultra`.
+- `testing::ScriptedProvider::model` serves a model's `ModelInfo`.
+
+### manifatura-kit
+
+- `compaction::Summarizer` asks for the least effort the model takes (`Reasoning::least`), not always `Effort::Off`, which some models refuse; for a model whose levels are not known it sends none.
+
+### manifatura-providers
+
+#### Breaking
+
+- `Models::with_info` sets only the context window and output limit over what the provider says of a model; a model the provider knows nothing of takes the whole info, as before.
+
+#### Changes
+
+- `Models` lists every registered provider's models through `Provider::models`, as `provider/model-id`, and `Models::model_info` asks the provider before its own table.
+- `Models` refuses an effort the model does not take before routing the request.
+
 ## 0.7.1
 
 ### manifatura-core

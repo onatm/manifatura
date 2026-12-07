@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use crate::model::ModelInfo;
 use crate::provider::{Abort, Provider};
-use crate::types::{Message, ModelInfo};
+use crate::types::Message;
 
 /// What a compaction would summarise.
 #[derive(Clone, Debug, PartialEq)]
