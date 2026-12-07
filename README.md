@@ -47,7 +47,7 @@ async fn ask(call: ToolCall) -> kit::Answer {
 - **Typed hooks.** Fifteen points in the loop, each an event type with its own return value: `agent.on(|e: hook::ToolCall, cx| async { … })`. A hook can rewrite a call, deny it, answer it itself, change the tools for the next model call, or keep the turn going.
 - **Sessions as a tree.** Every message, state change and compaction is an entry with a parent, appended to a store. Resume a session, branch from any entry, or read the file with `jq`.
 - **Compaction when you ask.** Nothing summarises by itself. Call `Session::compact`, or add `kit::compaction::on_overflow` to compact when the model reports a full context, or `kit::compaction::auto` past a share of the window.
-- **Any model.** `providers` speaks to llama.cpp's server, and to any other OpenAI-compatible server you register. Any other model is a `Provider`: one function that streams a reply, which is enough to run a model in your own process.
+- **Any model.** `providers` speaks to OpenAI, OpenRouter, Anthropic and llama.cpp's server, and to any other OpenAI-compatible server you register, with what each differs in written down as data. Any other model is a `Provider`: one function that streams a reply, which is enough to run a model in your own process.
 - **Tools.** Read, edit and search files; run and manage shell commands; or add tools from a closure, a program or an MCP server. File and command tools act through an `Env`, so the same tools run locally, in a sandbox or on another machine.
 - **Deferred tools.** Tools marked deferred stay out of the prompt, and `kit::catalog` lets the model search for them and run them. Useful with MCP servers that bring dozens of tools.
 - **`AGENTS.md` context.** `kit::context` finds `AGENTS.md` (or `CLAUDE.md`) files from the repository root down, and builds a system prompt from them and the tools' own guidelines.
@@ -68,8 +68,9 @@ manifatura needs Rust 1.91 or newer. `Local` runs commands on Unix: Linux and ma
 | Feature | Default | What it adds |
 | --- | --- | --- |
 | `kit` | yes | `manifatura::kit`: approvals, compaction, the catalog, input repair, `AGENTS.md` context, session titles, the `task` tool for subagents |
-| `providers-openai` | yes | `manifatura::providers`: llama.cpp and other OpenAI-compatible servers |
+| `providers-openai` | yes | `manifatura::providers`: OpenAI, OpenRouter, llama.cpp and other OpenAI-compatible servers |
 | `providers-responses` | no | `manifatura::providers::responses`: OpenAI's Responses API, with pluggable credentials |
+| `providers-anthropic` | no | `manifatura::providers::anthropic`: Anthropic's Messages API, with prompt caching |
 | `auth` | no | `manifatura::auth`: signing in to a model vendor, such as OpenAI's Sign in with ChatGPT |
 | `skills` | yes | `manifatura::skills`: Agent Skills, a catalog for the prompt and the `skill` tool |
 | `store-jsonl` | yes | `manifatura::store`: sessions as JSON lines |
@@ -99,7 +100,7 @@ cargo run --example hooks          # approvals, input, a context meter
 cargo run --example container-env  # the tools in a Docker container, through an Env of its own
 ```
 
-`MANIFATURA_MODEL` is `provider/model-id`. Any other OpenAI-compatible server registers under a name of its own with `Models::with` or `Models::configure`.
+`MANIFATURA_MODEL` is `provider/model-id`. With `OPENAI_API_KEY` or `OPENROUTER_API_KEY` set, `openai` and `openrouter` are registered too. Any other OpenAI-compatible server registers under a name of its own with `Models::set` or `Models::configure`.
 
 ## How it works
 
@@ -132,7 +133,7 @@ Hooks registered on the runtime run before the agent's own, each in the order ad
 | [`manifatura-core`](https://docs.rs/manifatura-core) | The loop, typed hooks, sessions, and the `Provider`, `Env` and `Store` traits |
 | [`manifatura-kit`](https://docs.rs/manifatura-kit) | Hook bundles, `AGENTS.md` context, session titles, the `task` tool and agents written as Markdown |
 | [`manifatura-skills`](https://docs.rs/manifatura-skills) | Agent Skills: discovery, the prompt catalog and the `skill` tool |
-| [`manifatura-providers`](https://docs.rs/manifatura-providers) | llama.cpp and other OpenAI-compatible providers, and OpenAI's Responses API, streamed over SSE |
+| [`manifatura-providers`](https://docs.rs/manifatura-providers) | OpenAI, OpenRouter, llama.cpp and other OpenAI-compatible providers, and OpenAI's Responses API, streamed over SSE |
 | [`manifatura-auth`](https://docs.rs/manifatura-auth) | Signing in to a model vendor: OpenAI's Sign in with ChatGPT |
 | [`manifatura-store`](https://docs.rs/manifatura-store) | Sessions as JSON lines |
 | [`manifatura-snapshots`](https://docs.rs/manifatura-snapshots) | Workspace snapshots per turn, in a git repository of their own |

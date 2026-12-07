@@ -1,10 +1,11 @@
-//! Model providers behind one `provider/model-id` registry: llama.cpp, built in, and any other
-//! server speaking OpenAI-compatible Chat Completions, streamed over SSE. With the `responses`
-//! feature, [`responses`] speaks OpenAI's Responses API.
+//! Model providers behind one `provider/model-id` registry: OpenAI's Chat Completions and the
+//! servers compatible with it (OpenRouter, llama.cpp, vLLM), streamed over SSE. With the
+//! `responses` feature, [`responses`] speaks OpenAI's Responses API; with `anthropic`,
+//! [`anthropic`] speaks Anthropic's Messages API.
 //!
 //! ```no_run
 //! # fn demo() -> Result<(), manifatura_providers::ModelsError> {
-//! // LLAMACPP_URL, MANIFATURA_MODEL
+//! // LLAMACPP_URL, OPENAI_API_KEY, OPENROUTER_API_KEY, ANTHROPIC_API_KEY, MANIFATURA_MODEL
 //! let models = manifatura_providers::from_env()?;
 //! # Ok(()) }
 //! ```
@@ -13,6 +14,10 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod acc;
+#[cfg(feature = "anthropic")]
+pub mod anthropic;
+#[cfg(feature = "openai")]
+pub mod compat;
 mod http;
 #[cfg(feature = "openai")]
 pub mod openai;
@@ -20,21 +25,28 @@ pub mod openai;
 pub mod responses;
 mod sse;
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
 
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use manifatura_core::{
-    Abort, ErrorKind, ModelInfo, ModelRequest, Provider, ProviderError, Response, StreamEvent,
+    Abort, ErrorKind, ModelInfo, ModelRequest, Provider, ProviderError, Reasoning, Response,
+    StreamEvent,
 };
+use serde::Deserialize;
 
+#[cfg(feature = "anthropic")]
+pub use anthropic::Anthropic;
+#[cfg(feature = "openai")]
+pub use compat::Compat;
 #[cfg(feature = "openai")]
 pub use openai::OpenAi;
 #[cfg(feature = "responses")]
 pub use responses::Responses;
 
-/// A provider could not be set up: its key's variable is unset, its kind is not compiled in, or
+/// A provider could not be set up: its key's variable is unset, its API is not compiled in, or
 /// `MANIFATURA_MODEL` names no registered provider.
 #[derive(Debug)]
 pub struct ModelsError(String);
@@ -47,21 +59,117 @@ impl std::fmt::Display for ModelsError {
 
 impl std::error::Error for ModelsError {}
 
+/// What an app knows of a model, over what its provider says: each field set replaces the
+/// provider's. Set it for one model (`provider/model-id`) or for all of a provider's
+/// (`provider`), in code with [`Models::set_override`] or in a [`ProviderConfig`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ModelOverride {
+    /// The name for people.
+    pub name: Option<String>,
+    /// Input plus output tokens the model accepts.
+    pub context_window: Option<u32>,
+    /// The largest output the model produces; a quarter of the window (at least 1,024) when
+    /// only the window is known.
+    pub max_output: Option<u32>,
+    /// The reasoning levels it takes.
+    pub reasoning: Option<Reasoning>,
+    /// Whether it reads images.
+    pub images: Option<bool>,
+}
+
+impl ModelOverride {
+    /// Nothing set.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The name for people.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// The context window.
+    pub fn context_window(mut self, tokens: u32) -> Self {
+        self.context_window = Some(tokens);
+        self
+    }
+
+    /// The output limit.
+    pub fn max_output(mut self, tokens: u32) -> Self {
+        self.max_output = Some(tokens);
+        self
+    }
+
+    /// The reasoning levels it takes.
+    pub fn reasoning(mut self, reasoning: Reasoning) -> Self {
+        self.reasoning = Some(reasoning);
+        self
+    }
+
+    /// Whether it reads images.
+    pub fn images(mut self, images: bool) -> Self {
+        self.images = Some(images);
+        self
+    }
+
+    /// `known` with what is set here over it; a model known only from here when `known` is
+    /// `None` and a window is set.
+    fn apply(&self, id: &str, known: Option<ModelInfo>) -> Option<ModelInfo> {
+        let mut info = match known {
+            Some(info) => info,
+            None => {
+                let window = self.context_window?;
+                ModelInfo::new(id, window, (window / 4).max(1_024))
+            }
+        };
+        if let Some(name) = &self.name {
+            info.name = name.clone();
+        }
+        if let Some(window) = self.context_window {
+            info.context_window = window;
+            if self.max_output.is_none() {
+                info.max_output = info.max_output.min(window);
+            }
+        }
+        if let Some(n) = self.max_output {
+            info.max_output = n;
+        }
+        if let Some(r) = &self.reasoning {
+            info.reasoning = r.clone();
+        }
+        if let Some(images) = self.images {
+            info.images = images;
+        }
+        Some(info)
+    }
+}
+
 /// Routes `provider/model-id` specifiers to registered providers.
+///
+/// A registry is shared: its clones see the same providers, and providers can be set and
+/// removed while sessions use it, so an app can connect a provider without rebuilding its
+/// runtime.
 #[derive(Clone, Default)]
-pub struct Models {
+pub struct Models(Arc<RwLock<Inner>>);
+
+#[derive(Default)]
+struct Inner {
     providers: Vec<(String, Arc<dyn Provider>)>,
     default: Option<String>,
-    /// Overrides by provider name (`llamacpp`) or full spec (`llamacpp/qwen3.5-9b`).
-    info: Vec<(String, ModelInfo)>,
+    /// By provider name (`llamacpp`) or full spec (`llamacpp/qwen3.5-9b`).
+    overrides: Vec<(String, ModelOverride)>,
 }
 
 impl std::fmt::Debug for Models {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let providers: Vec<&str> = self.providers.iter().map(|(n, _)| n.as_str()).collect();
+        let inner = self.0.read().unwrap();
+        let providers: Vec<&str> = inner.providers.iter().map(|(n, _)| n.as_str()).collect();
         f.debug_struct("Models")
             .field("providers", &providers)
-            .field("default", &self.default)
+            .field("default", &inner.default)
             .finish_non_exhaustive()
     }
 }
@@ -72,62 +180,114 @@ impl Models {
         Self::default()
     }
 
-    /// Registers `provider` under `name`; a later registration of the same name wins.
-    pub fn with(mut self, name: impl Into<String>, provider: impl Provider + 'static) -> Self {
-        let name = name.into();
-        self.providers.retain(|(n, _)| *n != name);
-        self.providers.push((name, Arc::new(provider)));
+    /// Registers `provider` under `name`, as [`set`](Self::set) does.
+    pub fn with(self, name: impl Into<String>, provider: impl Provider + 'static) -> Self {
+        self.set(name, provider);
         self
+    }
+
+    /// Registers `provider` under `name`; it replaces a provider registered under that name.
+    pub fn set(&self, name: impl Into<String>, provider: impl Provider + 'static) {
+        let name = name.into();
+        let mut inner = self.0.write().unwrap();
+        let provider: Arc<dyn Provider> = Arc::new(provider);
+        match inner.providers.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => slot.1 = provider,
+            None => inner.providers.push((name, provider)),
+        }
+    }
+
+    /// Removes the provider registered under `name`; whether there was one.
+    pub fn remove(&self, name: &str) -> bool {
+        let mut inner = self.0.write().unwrap();
+        let before = inner.providers.len();
+        inner.providers.retain(|(n, _)| n != name);
+        inner.providers.len() != before
     }
 
     /// The `provider/model-id` used when a request names no model.
-    pub fn with_default(mut self, spec: impl Into<String>) -> Self {
-        self.default = Some(spec.into());
+    pub fn with_default(self, spec: impl Into<String>) -> Self {
+        self.set_default(Some(spec.into()));
         self
     }
 
-    /// Sets the context window and output limit of a provider's models (`name`) or of one model
-    /// (`name/model-id`), over what the provider says; the rest of what it says stays. For a
-    /// model the provider knows nothing of, the whole info stands, under the model's spec.
-    pub fn with_info(mut self, target: impl Into<String>, info: ModelInfo) -> Self {
-        let target = target.into();
-        self.info.retain(|(t, _)| *t != target);
-        self.info.push((target, info));
+    /// Sets or clears the `provider/model-id` used when a request names no model.
+    pub fn set_default(&self, spec: Option<String>) {
+        self.0.write().unwrap().default = spec;
+    }
+
+    /// Sets what is known of a provider's models (`name`) or of one model (`name/model-id`), as
+    /// [`set_override`](Self::set_override) does.
+    pub fn with_override(self, target: impl Into<String>, o: ModelOverride) -> Self {
+        self.set_override(target, o);
         self
+    }
+
+    /// Sets what is known of a provider's models (`name`) or of one model (`name/model-id`),
+    /// over what the provider says. One model's override applies over its provider's.
+    pub fn set_override(&self, target: impl Into<String>, o: ModelOverride) {
+        let target = target.into();
+        let mut inner = self.0.write().unwrap();
+        inner.overrides.retain(|(t, _)| *t != target);
+        inner.overrides.push((target, o));
     }
 
     /// The registered providers' names, in registration order.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.providers.iter().map(|(n, _)| n.as_str())
+    pub fn names(&self) -> Vec<String> {
+        let inner = self.0.read().unwrap();
+        inner.providers.iter().map(|(n, _)| n.clone()).collect()
     }
 
-    /// `known` under `spec`'s id, with the limits [`with_info`](Self::with_info) set for it.
+    /// Whether `spec` names a registered provider.
+    pub fn knows(&self, spec: &str) -> bool {
+        self.resolve(spec).is_some()
+    }
+
+    /// Each provider's models, as `provider/model-id`, with the overrides over them; a provider
+    /// that could not list them gives its error. In registration order.
+    pub async fn list(&self) -> Vec<(String, Result<Vec<ModelInfo>, ProviderError>)> {
+        let providers = self.0.read().unwrap().providers.clone();
+        let mut out = Vec::new();
+        for (name, p) in providers {
+            let listed = p.models().await.map(|models| {
+                models
+                    .into_iter()
+                    .filter_map(|m| {
+                        let spec = format!("{name}/{}", m.id);
+                        self.overlay(&spec, Some(m))
+                    })
+                    .collect()
+            });
+            out.push((name, listed));
+        }
+        out
+    }
+
+    /// `known` under `spec`'s id, with the overrides for its provider, then for it, over it.
     fn overlay(&self, spec: &str, known: Option<ModelInfo>) -> Option<ModelInfo> {
         let provider = spec.split_once('/').map(|(p, _)| p).unwrap_or(spec);
-        let set = self
-            .info
-            .iter()
-            .find(|(t, _)| t == spec)
-            .or_else(|| self.info.iter().find(|(t, _)| t == provider))
-            .map(|(_, i)| i);
-        let mut info = match (known, set) {
-            (Some(mut known), Some(set)) => {
-                known.context_window = set.context_window;
-                known.max_output = set.max_output;
-                known
-            }
-            (Some(known), None) => known,
-            (None, Some(set)) => set.clone(),
-            (None, None) => return None,
+        let inner = self.0.read().unwrap();
+        let find = |target: &str| {
+            inner
+                .overrides
+                .iter()
+                .find(|(t, _)| t == target)
+                .map(|(_, o)| o)
         };
+        let mut info = known;
+        for o in [find(provider), find(spec)].into_iter().flatten() {
+            info = o.apply(spec, info);
+        }
+        let mut info = info?;
         info.id = spec.to_string();
         Some(info)
     }
 
-    fn resolve<'a>(&self, spec: &'a str) -> Option<(&Arc<dyn Provider>, &'a str)> {
+    fn resolve(&self, spec: &str) -> Option<(Arc<dyn Provider>, String)> {
         let (name, model) = spec.split_once('/')?;
-        let p = self.providers.iter().find(|(n, _)| n == name)?;
-        Some((&p.1, model))
+        let inner = self.0.read().unwrap();
+        let p = inner.providers.iter().find(|(n, _)| n == name)?;
+        Some((p.1.clone(), model.to_string()))
     }
 }
 
@@ -145,47 +305,39 @@ impl Provider for Models {
         }
         match self.resolve(&req.model) {
             Some((p, model)) => {
-                req.model = model.to_string();
+                req.model = model;
                 p.stream(req, abort)
             }
-            None => {
-                let known: Vec<&str> = self.names().collect();
-                let msg = format!(
+            None => failed(ProviderError {
+                kind: ErrorKind::InvalidRequest,
+                message: format!(
                     "no provider for model `{}` (expected provider/model-id; providers: {})",
                     req.model,
-                    known.join(", ")
-                );
-                failed(ProviderError {
-                    kind: ErrorKind::InvalidRequest,
-                    message: msg,
-                })
-            }
+                    self.names().join(", ")
+                ),
+            }),
         }
     }
 
     fn default_model(&self) -> Option<String> {
-        self.default.clone()
+        self.0.read().unwrap().default.clone()
     }
 
     fn model_info(&self, spec: &str) -> Option<ModelInfo> {
         let known = self
             .resolve(spec)
-            .and_then(|(p, model)| p.model_info(model))
+            .and_then(|(p, model)| p.model_info(&model))
             .or_else(|| catalog(spec));
         self.overlay(spec, known)
     }
 
-    /// Every provider's models, as `provider/model` and in registration order, with what was
-    /// set by [`with_info`](Self::with_info) over what the provider says. A provider that
-    /// cannot be reached fails the whole listing.
+    /// Every provider's models, as [`list`](Models::list) gives them; the first provider that
+    /// cannot list its models fails the whole listing.
     fn models(&self) -> BoxFuture<'_, Result<Vec<ModelInfo>, ProviderError>> {
         Box::pin(async move {
             let mut all = Vec::new();
-            for (name, p) in &self.providers {
-                for m in p.models().await? {
-                    let spec = format!("{name}/{}", m.id);
-                    all.extend(self.overlay(&spec, Some(m)));
-                }
+            for (_, listed) in self.list().await {
+                all.extend(listed?);
             }
             Ok(all)
         })
@@ -201,48 +353,89 @@ pub fn catalog(spec: &str) -> Option<ModelInfo> {
     }
 }
 
-/// Which wire protocol a configured provider speaks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+/// The API a configured provider speaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Kind {
-    /// OpenAI-compatible Chat Completions.
+#[non_exhaustive]
+pub enum Api {
+    /// OpenAI-compatible Chat Completions; [`Compat`] says how the server differs.
     OpenAi,
+    /// OpenRouter: Chat Completions at its URL, with [`Compat::openrouter`].
+    OpenRouter,
+    /// Anthropic's Messages API (with the `anthropic` feature). It needs a key.
+    Anthropic,
 }
 
-/// One entry of a providers file (e.g. `providers.toml`), registered under its table name:
+/// One provider, as an app's config file gives it, registered under its table name:
 ///
 /// ```toml
 /// [groq]
-/// kind = "openai"
+/// api = "openai"
 /// base_url = "https://api.groq.com/openai/v1"
 /// api_key_env = "GROQ_API_KEY"
+///
+/// [gpu]
+/// api = "openai"
+/// base_url = "http://gpu-box:8000/v1"
+/// compat = { effort = "omit" }
+/// context_window = 32768
+///
+/// [gpu.models."qwen3.5-32b"]
+/// reasoning = { efforts = ["low", "medium", "high"] }
 /// ```
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct ProviderConfig {
     /// The API the provider speaks.
-    pub kind: Kind,
-    /// Where it is; the kind's default when `None`.
+    pub api: Api,
+    /// Where it is; the API's default when `None`.
     pub base_url: Option<String>,
     /// A literal key. Prefer `api_key_env`; a file holding keys should be private (mode 0600).
     pub api_key: Option<String>,
-    /// The environment variable holding the key.
+    /// The environment variable holding the key, read when the provider is registered.
     pub api_key_env: Option<String>,
-    /// Context window of this provider's models, e.g. the `-c` of a llama.cpp server.
+    /// Headers sent with every request.
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// How the server differs from OpenAI's API; the API's own when `None`.
+    #[cfg(feature = "openai")]
+    pub compat: Option<Compat>,
+    /// The context window of the provider's models, e.g. the `-c` of a llama.cpp server.
     pub context_window: Option<u32>,
-    /// Output tokens a reply may use, with `context_window`; a quarter of the window (at least
-    /// 1,024) when `None`.
+    /// The output limit of its models; a quarter of the window (at least 1,024) when `None`.
     pub max_output: Option<u32>,
+    /// What is known of its models, by model id, over what the provider says.
+    #[serde(default)]
+    pub models: BTreeMap<String, ModelOverride>,
+}
+
+impl ProviderConfig {
+    /// A provider speaking `api`, at its default URL, with no key.
+    pub fn new(api: Api) -> Self {
+        Self {
+            api,
+            base_url: None,
+            api_key: None,
+            api_key_env: None,
+            headers: BTreeMap::new(),
+            #[cfg(feature = "openai")]
+            compat: None,
+            context_window: None,
+            max_output: None,
+            models: BTreeMap::new(),
+        }
+    }
 }
 
 impl Models {
-    /// Registers a configured provider, replacing any provider of the same name.
-    pub fn configure(mut self, name: &str, cfg: &ProviderConfig) -> Result<Self, ModelsError> {
-        if let Some(context_window) = cfg.context_window {
-            let max_output = cfg.max_output.unwrap_or((context_window / 4).max(1_024));
-            self = self.with_info(name, ModelInfo::new(name, context_window, max_output));
-        }
-        #[cfg_attr(not(feature = "openai"), allow(unused_variables))]
+    /// Registers a configured provider under `name`, replacing any provider of that name, with
+    /// its overrides.
+    pub fn configure(&self, name: &str, cfg: &ProviderConfig) -> Result<(), ModelsError> {
+        #[cfg_attr(
+            not(any(feature = "openai", feature = "anthropic")),
+            allow(unused_variables)
+        )]
         let key = match (&cfg.api_key, &cfg.api_key_env) {
             (Some(k), _) => Some(k.clone()),
             (None, Some(var)) => Some(std::env::var(var).map_err(|_| {
@@ -252,61 +445,112 @@ impl Models {
             })?),
             (None, None) => None,
         };
-        match cfg.kind {
+        // A Result rather than an early return, so code after it stays reachable when no
+        // API is compiled in.
+        let registered: Result<(), ModelsError> = match cfg.api {
             #[cfg(feature = "openai")]
-            Kind::OpenAi => {
-                let mut p =
-                    OpenAi::compatible(cfg.base_url.as_deref().unwrap_or(openai::DEFAULT_BASE_URL));
+            Api::OpenAi | Api::OpenRouter => {
+                let (url, compat) = match cfg.api {
+                    Api::OpenRouter => (openai::OPENROUTER_BASE_URL, Compat::openrouter()),
+                    _ => (openai::DEFAULT_BASE_URL, Compat::default()),
+                };
+                let mut p = OpenAi::compatible(cfg.base_url.as_deref().unwrap_or(url))
+                    .compat(cfg.compat.clone().unwrap_or(compat));
                 if let Some(k) = key {
                     p = p.key(k);
                 }
-                Ok(self.with(name, p))
+                for (h, v) in &cfg.headers {
+                    p = p.header(h, v);
+                }
+                self.set(name, p);
+                Ok(())
+            }
+            #[cfg(feature = "anthropic")]
+            Api::Anthropic => {
+                let key = key.ok_or_else(|| {
+                    ModelsError(format!(
+                        "provider `{name}`: Anthropic's API needs api_key or api_key_env"
+                    ))
+                })?;
+                let mut p = Anthropic::new(key);
+                if let Some(url) = &cfg.base_url {
+                    p = p.base_url(url);
+                }
+                for (h, v) in &cfg.headers {
+                    p = p.header(h, v);
+                }
+                self.set(name, p);
+                Ok(())
             }
             #[allow(unreachable_patterns)]
-            kind => Err(ModelsError(format!(
-                "provider `{name}`: {kind:?} support is not compiled in"
+            api => Err(ModelsError(format!(
+                "provider `{name}`: {api:?} support is not compiled in"
             ))),
+        };
+        registered?;
+        if cfg.context_window.is_some() || cfg.max_output.is_some() {
+            let mut o = ModelOverride::new();
+            o.context_window = cfg.context_window;
+            o.max_output = cfg
+                .max_output
+                .or(cfg.context_window.map(|w| (w / 4).max(1_024)));
+            self.set_override(name, o);
         }
-    }
-
-    /// Whether `spec` names a registered provider.
-    pub fn knows(&self, spec: &str) -> bool {
-        self.resolve(spec).is_some()
+        for (model, o) in &cfg.models {
+            self.set_override(format!("{name}/{model}"), o.clone());
+        }
+        Ok(())
     }
 }
 
-/// The llama.cpp provider, `llamacpp`, at `LLAMACPP_URL` (default `http://localhost:8080`).
+/// The providers the environment configures:
+///
+/// - `llamacpp`: llama.cpp's server at `LLAMACPP_URL` (default `http://localhost:8080`).
+/// - `openai`: OpenAI's API, when `OPENAI_API_KEY` is set.
+/// - `openrouter`: OpenRouter, when `OPENROUTER_API_KEY` is set.
+/// - `anthropic`: Anthropic's API, when `ANTHROPIC_API_KEY` is set (with the `anthropic`
+///   feature).
+///
 /// The default model is `MANIFATURA_MODEL`, else none. Other servers are added with
-/// [`Models::with`] or [`Models::configure`].
+/// [`Models::set`] or [`Models::configure`].
 pub fn from_env() -> Result<Models, ModelsError> {
-    let mut m = Models::new();
+    let m = Models::new();
     #[cfg(feature = "openai")]
     {
         let llama = env_or("LLAMACPP_URL", "http://localhost:8080");
-        m = m.with(
+        m.set(
             "llamacpp",
             OpenAi::compatible(format!("{}/v1", llama.trim_end_matches('/'))),
         );
+        if let Some(key) = env_key("OPENAI_API_KEY") {
+            m.set("openai", OpenAi::new(key));
+        }
+        if let Some(key) = env_key("OPENROUTER_API_KEY") {
+            m.set("openrouter", OpenAi::openrouter(key));
+        }
     }
-    if let Ok(spec) = std::env::var("MANIFATURA_MODEL")
-        && !spec.is_empty()
-    {
-        if m.resolve(&spec).is_none() {
-            let known: Vec<&str> = m.names().collect();
+    #[cfg(feature = "anthropic")]
+    if let Some(key) = env_key("ANTHROPIC_API_KEY") {
+        m.set("anthropic", Anthropic::new(key));
+    }
+    if let Some(spec) = env_key("MANIFATURA_MODEL") {
+        if !m.knows(&spec) {
             return Err(ModelsError(format!(
                 "MANIFATURA_MODEL={spec}: expected provider/model-id with one of: {}",
-                known.join(", ")
+                m.names().join(", ")
             )));
         }
-        m = m.with_default(spec);
+        m.set_default(Some(spec));
     }
     Ok(m)
 }
 
+/// The variable's value, when it is set and not empty.
+fn env_key(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.is_empty())
+}
+
 #[cfg(feature = "openai")]
 fn env_or(key: &str, default: &str) -> String {
-    std::env::var(key)
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| default.to_string())
+    env_key(key).unwrap_or_else(|| default.to_string())
 }

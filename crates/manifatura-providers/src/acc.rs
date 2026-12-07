@@ -13,7 +13,8 @@ pub(crate) enum Block {
     },
     Thinking {
         text: String,
-        signature: Option<String>,
+        /// The provider's state for the block, kept as [`Native`] data.
+        native: Option<Value>,
     },
     Tool {
         id: String,
@@ -34,6 +35,7 @@ pub(crate) struct Acc {
 
 impl Acc {
     /// Appends text to the last block if it is text, else starts a text block.
+    #[cfg(any(feature = "openai", feature = "responses"))]
     pub fn text(&mut self, t: &str) {
         match self.blocks.last_mut() {
             Some(Block::Text { text, .. }) => text.push_str(t),
@@ -54,16 +56,18 @@ impl Acc {
         });
     }
 
+    #[cfg(any(feature = "openai", feature = "responses"))]
     pub fn thinking(&mut self, t: &str) {
         match self.blocks.last_mut() {
             Some(Block::Thinking { text, .. }) => text.push_str(t),
             _ => self.blocks.push(Block::Thinking {
                 text: t.to_string(),
-                signature: None,
+                native: None,
             }),
         }
     }
 
+    #[cfg(any(feature = "openai", feature = "responses"))]
     pub fn has_tools(&self) -> bool {
         self.blocks.iter().any(|b| matches!(b, Block::Tool { .. }))
     }
@@ -85,10 +89,10 @@ impl Acc {
                     Some(Content::Text { text, phase })
                 }
                 Block::Text { .. } => None,
-                Block::Thinking { text, signature } => (!text.is_empty() || signature.is_some())
+                Block::Thinking { text, native } => (!text.is_empty() || native.is_some())
                     .then_some(Content::Thinking {
                         text,
-                        native: signature.map(Native::new),
+                        native: native.map(Native::new),
                     }),
                 Block::Tool {
                     id,

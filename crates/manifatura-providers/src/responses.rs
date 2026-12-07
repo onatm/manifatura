@@ -430,12 +430,12 @@ impl Responses {
                 "response.output_item.done" if v["item"]["type"] == "reasoning" => {
                     if let Some(enc) = v["item"]["encrypted_content"].as_str() {
                         match acc.blocks.last_mut() {
-                            Some(Block::Thinking { signature, .. }) if signature.is_none() => {
-                                *signature = Some(enc.to_string());
+                            Some(Block::Thinking { native, .. }) if native.is_none() => {
+                                *native = Some(Value::from(enc));
                             }
                             _ => acc.blocks.push(Block::Thinking {
                                 text: String::new(),
-                                signature: Some(enc.to_string()),
+                                native: Some(Value::from(enc)),
                             }),
                         }
                     }

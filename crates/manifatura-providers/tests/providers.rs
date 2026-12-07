@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt;
 use manifatura_core::*;
-use manifatura_providers::{Models, OpenAi};
+use manifatura_providers::{Api, ModelOverride, Models, OpenAi, ProviderConfig};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -15,6 +15,10 @@ struct Canned {
     headers: Vec<(&'static str, String)>,
     chunks: Vec<String>,
 }
+
+/// A chunk that keeps the response open, so a test can abort mid-stream.
+#[cfg_attr(not(feature = "anthropic"), allow(dead_code))]
+const HOLD: &str = "\u{0}hold";
 
 fn sse(chunks: Vec<String>) -> Canned {
     Canned {
@@ -65,6 +69,9 @@ impl Mock {
                     out.push_str("\r\n");
                     sock.write_all(out.as_bytes()).await.unwrap();
                     for chunk in c.chunks {
+                        if chunk == HOLD {
+                            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        }
                         let framed = format!("{:x}\r\n{chunk}\r\n", chunk.len());
                         sock.write_all(framed.as_bytes()).await.unwrap();
                         sock.flush().await.unwrap();
@@ -339,8 +346,16 @@ async fn models_routes_by_prefix() {
 fn model_info_prefers_overrides_then_catalog() {
     let m = Models::new()
         .with("llamacpp", OpenAi::compatible("http://x"))
-        .with_info("llamacpp", ModelInfo::new("llamacpp", 32_768, 8_192))
-        .with_info("llamacpp/tiny", ModelInfo::new("tiny", 4_096, 1_024));
+        .with_override(
+            "llamacpp",
+            ModelOverride::new()
+                .context_window(32_768)
+                .max_output(8_192),
+        )
+        .with_override(
+            "llamacpp/tiny",
+            ModelOverride::new().context_window(4_096).max_output(1_024),
+        );
     assert_eq!(
         m.model_info("llamacpp/qwen").unwrap().context_window,
         32_768
@@ -397,7 +412,7 @@ async fn models_lists_every_provider_under_its_name_with_set_limits_over_it() {
     let m = Models::new()
         .with("openrouter", gateway.clone())
         .with("local", local)
-        .with_info("local", ModelInfo::new("local", 32_768, 8_192));
+        .with_override("local", ModelOverride::new().context_window(32_768));
     let all = m.models().await.unwrap();
     let ids: Vec<(&str, u32)> = all
         .iter()
@@ -638,5 +653,568 @@ mod responses {
             StopReason::Error(e) => assert_eq!(e.kind, ErrorKind::RateLimited),
             other => panic!("{other:?}"),
         }
+    }
+}
+
+#[test]
+fn a_registry_is_shared_and_changes_while_in_use() {
+    let m = Models::new();
+    let seen = m.clone();
+    m.set("a", OpenAi::compatible("http://a"));
+    m.set("b", OpenAi::compatible("http://b"));
+    assert_eq!(seen.names(), ["a", "b"]);
+    assert!(seen.knows("b/x"));
+    assert!(m.remove("a"));
+    assert!(!m.remove("a"));
+    assert!(!seen.knows("a/x"));
+    seen.set_default(Some("b/x".into()));
+    assert_eq!(m.default_model().as_deref(), Some("b/x"));
+}
+
+#[test]
+fn a_config_registers_a_provider_with_its_overrides() {
+    let cfg: ProviderConfig = serde_json::from_value(json!({
+        "api": "openai",
+        "base_url": "http://gpu:8000/v1",
+        "compat": { "effort": "omit" },
+        "context_window": 32_768,
+        "models": { "qwen": { "name": "Qwen", "reasoning": { "efforts": ["low", "high"] } } }
+    }))
+    .unwrap();
+    let m = Models::new();
+    m.configure("gpu", &cfg).unwrap();
+    let qwen = m.model_info("gpu/qwen").unwrap();
+    assert_eq!(
+        (qwen.name.as_str(), qwen.context_window, qwen.max_output),
+        ("Qwen", 32_768, 8_192)
+    );
+    assert_eq!(qwen.reasoning.levels(), [Effort::Low, Effort::High]);
+    assert_eq!(m.model_info("gpu/other").unwrap().context_window, 32_768);
+
+    let mut bad = ProviderConfig::new(Api::OpenRouter);
+    bad.api_key_env = Some("MANIFATURA_TEST_UNSET_KEY".into());
+    let e = m.configure("or", &bad).unwrap_err();
+    assert!(e.to_string().contains("MANIFATURA_TEST_UNSET_KEY"), "{e}");
+}
+
+fn json_body(v: Value) -> Canned {
+    Canned {
+        status: 200,
+        headers: vec![("content-type", "application/json".into())],
+        chunks: vec![v.to_string()],
+    }
+}
+
+#[tokio::test]
+async fn openrouter_lists_its_models_and_keeps_reasoning_details() {
+    let listing = json!({ "data": [{
+        "id": "anthropic/claude-x", "name": "Claude X", "context_length": 1_000_000,
+        "top_provider": { "max_completion_tokens": 128_000 },
+        "reasoning": { "supported_efforts": ["low", "high"], "mandatory": true }
+    }] });
+    let chunks = vec![
+        format!(
+            "data: {}\n\n",
+            json!({ "choices": [{ "delta": { "reasoning": "Let me", "reasoning_details": [
+                { "type": "reasoning.text", "text": "Let me", "index": 0 }] } }] })
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({ "choices": [{ "delta": { "reasoning_details": [
+                { "type": "reasoning.text", "signature": "sig", "index": 0 }] } }] })
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({ "choices": [{ "delta": { "content": "Hi" }, "finish_reason": "stop" }] })
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({ "choices": [], "usage": { "prompt_tokens": 100, "completion_tokens": 5,
+                "prompt_tokens_details": { "cached_tokens": 60, "cache_write_tokens": 30 } } })
+        ),
+        "data: [DONE]\n\n".to_string(),
+    ];
+    let (mock, url) = Mock::start(vec![json_body(listing), sse(chunks)]).await;
+    let p = OpenAi::openrouter("or-key")
+        .base_url(format!("{url}/api/v1"))
+        .header("HTTP-Referer", "https://example.app");
+    let m = Models::new().with("openrouter", p);
+
+    let models = m.models().await.unwrap();
+    assert_eq!(models[0].id, "openrouter/anthropic/claude-x");
+    assert_eq!(models[0].max_output, 128_000);
+    let info = m.model_info("openrouter/anthropic/claude-x").unwrap();
+    assert_eq!(info.reasoning.levels(), [Effort::Low, Effort::High]);
+
+    let req = ModelRequest::new("openrouter/anthropic/claude-x", vec![Message::user("hi")])
+        .reasoning(Effort::High);
+    let (events, r) = collect(&m, req).await;
+    assert!(events.contains(&StreamEvent::ReasoningDelta("Let me".into())));
+    let Content::Thinking { text, native } = &r.message.content[0] else {
+        panic!("{:?}", r.message.content)
+    };
+    assert_eq!(text, "Let me");
+    assert_eq!(
+        native.as_ref().unwrap().data["reasoning_details"],
+        json!([{ "type": "reasoning.text", "text": "Let me", "signature": "sig", "index": 0 }])
+    );
+    assert_eq!(
+        (
+            r.usage.input,
+            r.usage.cache_read,
+            r.usage.cache_write,
+            r.usage.output
+        ),
+        (10, 60, 30, 5)
+    );
+
+    let requests = mock.requests();
+    assert!(requests[0].0.starts_with("GET /api/v1/models"));
+    let head = requests[1].0.to_ascii_lowercase();
+    assert!(head.contains("authorization: bearer or-key"), "{head}");
+    assert!(head.contains("http-referer: https://example.app"), "{head}");
+    assert_eq!(requests[1].1["reasoning"], json!({ "effort": "high" }));
+    assert_eq!(requests[1].1["model"], "anthropic/claude-x");
+}
+
+#[cfg(feature = "anthropic")]
+mod anthropic {
+    use super::*;
+    use manifatura_providers::anthropic::{API_VERSION, Anthropic};
+
+    /// An SSE event as the Messages API writes it.
+    fn ev(v: Value) -> String {
+        format!("event: {}\ndata: {v}\n\n", v["type"].as_str().unwrap())
+    }
+
+    fn start(usage: Value) -> String {
+        ev(
+            json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":null,"usage":usage}}),
+        )
+    }
+
+    fn block_start(index: u64, block: Value) -> String {
+        ev(json!({"type":"content_block_start","index":index,"content_block":block}))
+    }
+
+    fn delta(index: u64, delta: Value) -> String {
+        ev(json!({"type":"content_block_delta","index":index,"delta":delta}))
+    }
+
+    fn block_stop(index: u64) -> String {
+        ev(json!({"type":"content_block_stop","index":index}))
+    }
+
+    fn end(reason: &str, output: u64) -> Vec<String> {
+        vec![
+            ev(
+                json!({"type":"message_delta","delta":{"stop_reason":reason,"stop_sequence":null},"usage":{"output_tokens":output}}),
+            ),
+            ev(json!({"type":"message_stop"})),
+        ]
+    }
+
+    fn text_reply(text: &str) -> Vec<String> {
+        let mut c = vec![
+            start(json!({"input_tokens":1,"output_tokens":1})),
+            block_start(0, json!({"type":"text","text":""})),
+            delta(0, json!({"type":"text_delta","text":text})),
+            block_stop(0),
+        ];
+        c.extend(end("end_turn", 1));
+        c
+    }
+
+    fn error(status: u16, headers: Vec<(&'static str, String)>, ty: &str, msg: &str) -> Canned {
+        Canned {
+            status,
+            headers,
+            chunks: vec![
+                json!({"type":"error","error":{"type":ty,"message":msg},"request_id":"req_1"})
+                    .to_string(),
+            ],
+        }
+    }
+
+    fn error_kind(r: &Response) -> ErrorKind {
+        match &r.stop {
+            StopReason::Error(e) => e.kind,
+            s => panic!("{s:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn streams_text_and_reports_cache_usage() {
+        let mut chunks = vec![
+            start(
+                json!({"input_tokens":12,"cache_creation_input_tokens":300,"cache_read_input_tokens":4000,"output_tokens":1}),
+            ),
+            block_start(0, json!({"type":"text","text":""})),
+            ev(json!({"type":"ping"})),
+            delta(0, json!({"type":"text_delta","text":"Hello"})),
+            delta(0, json!({"type":"text_delta","text":", world."})),
+            block_stop(0),
+        ];
+        chunks.extend(end("end_turn", 6));
+        let (mock, url) = Mock::start(vec![sse(chunks)]).await;
+        let p = Anthropic::new("sk-ant-test").base_url(format!("{url}/v1"));
+        let (events, r) = collect(&p, request()).await;
+
+        assert_eq!(
+            events,
+            [
+                StreamEvent::TextDelta("Hello".into()),
+                StreamEvent::TextDelta(", world.".into())
+            ]
+        );
+        assert_eq!(r.stop, StopReason::Stop);
+        assert_eq!(r.message.content, [Content::text("Hello, world.")]);
+        assert_eq!(
+            r.usage,
+            Usage {
+                input: 12,
+                output: 6,
+                cache_read: 4000,
+                cache_write: 300
+            }
+        );
+
+        let (head, body) = &mock.requests()[0];
+        let head = head.to_ascii_lowercase();
+        assert!(head.starts_with("post /v1/messages "));
+        assert!(head.contains("x-api-key: sk-ant-test"));
+        assert!(head.contains(&format!("anthropic-version: {API_VERSION}")));
+        assert!(!head.contains("authorization"));
+        assert_eq!(body["model"], "m");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["max_tokens"], 100);
+        assert!(body.get("thinking").is_none());
+        let roles: Vec<&str> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, ["user", "assistant", "user"]);
+        assert_eq!(body["messages"][1]["content"][0]["type"], "tool_use");
+        let results = &body["messages"][2]["content"];
+        assert_eq!(results[0]["type"], "tool_result");
+        assert_eq!(results[0]["tool_use_id"], "t0");
+        assert_eq!(results[0]["is_error"], true);
+        assert_eq!(
+            results[1]["text"],
+            system_note_text("Tools now available: refund.")
+        );
+    }
+
+    #[tokio::test]
+    async fn streams_a_tool_call_from_json_fragments() {
+        let mut chunks = vec![
+            start(json!({"input_tokens":5,"output_tokens":1})),
+            block_start(0, json!({"type":"text","text":""})),
+            delta(0, json!({"type":"text_delta","text":"Looking."})),
+            block_stop(0),
+            block_start(
+                1,
+                json!({"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}),
+            ),
+            delta(1, json!({"type":"input_json_delta","partial_json":""})),
+            delta(
+                1,
+                json!({"type":"input_json_delta","partial_json":"{\"id\":"}),
+            ),
+            delta(1, json!({"type":"input_json_delta","partial_json":" \"4"})),
+            delta(1, json!({"type":"input_json_delta","partial_json":"2\"}"})),
+            block_stop(1),
+        ];
+        chunks.extend(end("tool_use", 20));
+        let (_mock, url) = Mock::start(vec![sse(chunks)]).await;
+        let p = Anthropic::new("k").base_url(format!("{url}/v1"));
+        let (events, r) = collect(&p, request()).await;
+
+        assert!(events.contains(&StreamEvent::ToolCallStarted {
+            id: "toolu_1".into(),
+            name: "lookup".into()
+        }));
+        assert_eq!(r.stop, StopReason::ToolUse);
+        assert_eq!(
+            r.message.content,
+            [
+                Content::text("Looking."),
+                Content::ToolCall {
+                    id: "toolu_1".into(),
+                    name: "lookup".into(),
+                    input: json!({"id": "42"})
+                }
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn thinking_comes_back_with_its_signature() {
+        let mut chunks = vec![
+            start(json!({"input_tokens":5,"output_tokens":1})),
+            block_start(0, json!({"type":"thinking","thinking":"","signature":""})),
+            delta(0, json!({"type":"thinking_delta","thinking":"Check the "})),
+            delta(0, json!({"type":"thinking_delta","thinking":"records."})),
+            delta(0, json!({"type":"signature_delta","signature":"EqQBsig"})),
+            block_stop(0),
+            block_start(1, json!({"type":"redacted_thinking","data":"EmwKAhgB"})),
+            block_stop(1),
+            block_start(
+                2,
+                json!({"type":"tool_use","id":"toolu_2","name":"lookup","input":{}}),
+            ),
+            delta(
+                2,
+                json!({"type":"input_json_delta","partial_json":"{\"id\":\"7\"}"}),
+            ),
+            block_stop(2),
+        ];
+        chunks.extend(end("tool_use", 30));
+        let (mock, url) = Mock::start(vec![sse(chunks), sse(text_reply("Found."))]).await;
+        let p = Anthropic::new("k").base_url(format!("{url}/v1"));
+        let req = request().reasoning(Effort::High);
+        let (events, r) = collect(&p, req.clone()).await;
+
+        assert!(events.contains(&StreamEvent::ReasoningDelta("Check the ".into())));
+        assert_eq!(
+            r.message.content[0],
+            Content::Thinking {
+                text: "Check the records.".into(),
+                native: Some(Native::new("EqQBsig"))
+            }
+        );
+        assert!(matches!(
+            &r.message.content[1],
+            Content::Thinking { text, native: Some(n) }
+                if text.is_empty() && n.data["redacted_thinking"].is_string()
+        ));
+        let body = &mock.requests()[0].1;
+        assert_eq!(
+            body["thinking"],
+            json!({"type": "adaptive", "display": "summarized"})
+        );
+        assert_eq!(body["output_config"]["effort"], "high");
+
+        // The tool-use turn goes back with its thinking unchanged, ahead of the call.
+        let mut req = req;
+        req.messages.push(r.message);
+        req.messages.push(Message::new(
+            Role::Tool,
+            vec![Content::ToolResult {
+                call_id: "toolu_2".into(),
+                output: "ok".into(),
+                is_error: false,
+            }],
+        ));
+        let (_, r) = collect(&p, req).await;
+        assert_eq!(r.message.text(), "Found.");
+        let body = &mock.requests()[1].1;
+        let msgs = body["messages"].as_array().unwrap();
+        let turn = &msgs[msgs.len() - 2]["content"];
+        assert_eq!(
+            turn[0],
+            json!({"type": "thinking", "thinking": "Check the records.", "signature": "EqQBsig"})
+        );
+        assert_eq!(
+            turn[1],
+            json!({"type": "redacted_thinking", "data": "EmwKAhgB"})
+        );
+        assert_eq!(turn[2]["type"], "tool_use");
+        assert_eq!(turn[2]["input"], json!({"id": "7"}));
+    }
+
+    #[tokio::test]
+    async fn marks_cache_breakpoints_unless_turned_off() {
+        let (mock, url) = Mock::start(vec![sse(text_reply("a")), sse(text_reply("b"))]).await;
+        let mut req = request();
+        req.tools.push(ToolSpec::new(
+            "refund",
+            "Refund.",
+            json!({"type": "object"}),
+        ));
+        let p = Anthropic::new("k").base_url(format!("{url}/v1"));
+        collect(&p, req.clone()).await;
+        collect(&p.clone().cache(false), req).await;
+
+        let eph = json!({"type": "ephemeral"});
+        let body = &mock.requests()[0].1;
+        assert!(body["tools"][0].get("cache_control").is_none());
+        assert_eq!(body["tools"][1]["cache_control"], eph);
+        assert_eq!(body["system"][0]["text"], "Be brief.");
+        assert_eq!(body["system"][0]["cache_control"], eph);
+        let msgs = body["messages"].as_array().unwrap();
+        let last = msgs.last().unwrap()["content"].as_array().unwrap();
+        assert_eq!(last.last().unwrap()["cache_control"], eph);
+        assert_eq!(
+            body.to_string().matches("cache_control").count(),
+            3,
+            "the last tool, the system prompt and the latest message"
+        );
+
+        let body = &mock.requests()[1].1;
+        assert!(!body.to_string().contains("cache_control"));
+    }
+
+    #[tokio::test]
+    async fn errors_map_to_their_kinds() {
+        // A wait this long is not retried.
+        let never = vec![("retry-after", "120".to_string())];
+        let (mock, url) = Mock::start(vec![
+            error(401, vec![], "authentication_error", "invalid x-api-key"),
+            error(429, never.clone(), "rate_limit_error", "Rate limited"),
+            error(529, never, "overloaded_error", "Overloaded"),
+            error(
+                400,
+                vec![],
+                "invalid_request_error",
+                "prompt is too long: 1000001 tokens > 1000000 maximum",
+            ),
+            error(
+                400,
+                vec![],
+                "invalid_request_error",
+                "messages: roles must alternate",
+            ),
+            sse(vec![
+                start(json!({"input_tokens":1,"output_tokens":1})),
+                block_start(0, json!({"type":"text","text":""})),
+                delta(0, json!({"type":"text_delta","text":"Par"})),
+                ev(
+                    json!({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}),
+                ),
+            ]),
+        ])
+        .await;
+        let p = Anthropic::new("k").base_url(format!("{url}/v1"));
+        let mut kinds = Vec::new();
+        for _ in 0..5 {
+            kinds.push(error_kind(&collect(&p, request()).await.1));
+        }
+        assert_eq!(
+            kinds,
+            [
+                ErrorKind::Auth,
+                ErrorKind::RateLimited,
+                ErrorKind::Server,
+                ErrorKind::ContextOverflow,
+                ErrorKind::InvalidRequest
+            ]
+        );
+        assert_eq!(mock.requests().len(), 5, "none was retried");
+
+        let (_, r) = collect(&p, request()).await;
+        assert_eq!(error_kind(&r), ErrorKind::Server);
+        assert_eq!(r.message.text(), "Par", "what arrived is kept");
+    }
+
+    #[tokio::test]
+    async fn refusal_is_an_error() {
+        let chunks = vec![
+            start(json!({"input_tokens":1,"output_tokens":1})),
+            ev(
+                json!({"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber","explanation":null}},"usage":{"output_tokens":1}}),
+            ),
+            ev(json!({"type":"message_stop"})),
+        ];
+        let (_mock, url) = Mock::start(vec![sse(chunks)]).await;
+        let p = Anthropic::new("k").base_url(format!("{url}/v1"));
+        let (_, r) = collect(&p, request()).await;
+        match r.stop {
+            StopReason::Error(e) => {
+                assert_eq!(e.kind, ErrorKind::Other);
+                assert!(e.message.contains("cyber"));
+            }
+            s => panic!("{s:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn abort_ends_the_stream_keeping_what_arrived() {
+        let chunks = vec![
+            start(json!({"input_tokens":1,"output_tokens":1})),
+            block_start(0, json!({"type":"text","text":""})),
+            delta(0, json!({"type":"text_delta","text":"Partial"})),
+            HOLD.into(),
+            delta(0, json!({"type":"text_delta","text":" never"})),
+        ];
+        let (_mock, url) = Mock::start(vec![sse(chunks)]).await;
+        let p = Anthropic::new("k").base_url(format!("{url}/v1"));
+        let abort = Abort::new();
+        let mut s = p.stream(request(), abort.clone());
+        assert_eq!(
+            s.next().await,
+            Some(StreamEvent::TextDelta("Partial".into()))
+        );
+        abort.abort();
+        let done = tokio::time::timeout(std::time::Duration::from_secs(5), s.next())
+            .await
+            .expect("the stream ends soon after the abort");
+        match done {
+            Some(StreamEvent::Done(r)) => {
+                assert_eq!(r.stop, StopReason::Aborted);
+                assert_eq!(r.message.text(), "Partial");
+            }
+            e => panic!("{e:?}"),
+        }
+    }
+
+    #[test]
+    fn models_know_claude_limits() {
+        let m = Models::new().with("anthropic", Anthropic::new("k"));
+        let opus = m.model_info("anthropic/claude-opus-5-5").unwrap();
+        assert_eq!((opus.context_window, opus.max_output), (1_000_000, 128_000));
+        assert!(!opus.reasoning.accepts(Effort::Off));
+        assert_eq!(
+            m.model_info("anthropic/claude-haiku-4-5")
+                .unwrap()
+                .context_window,
+            200_000
+        );
+        assert!(m.model_info("anthropic/unknown").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_mid_session_effort_change_sends_the_beta() {
+        let (mock, url) = Mock::start(vec![sse(text_reply("ok")), sse(text_reply("ok"))]).await;
+        let p = Anthropic::new("k").base_url(format!("{url}/v1"));
+        let req = |messages| ModelRequest::new("claude-opus-5-5", messages).reasoning(Effort::Low);
+        collect(&p, req(vec![Message::user("hi")])).await;
+        let change = Message::new(
+            Role::System,
+            vec![Content::EffortChange {
+                from: Some(Effort::High),
+                to: Some(Effort::Low),
+            }],
+        );
+        collect(
+            &p,
+            req(vec![
+                Message::user("hi"),
+                Message::assistant("ok"),
+                change,
+                Message::user("again"),
+            ]),
+        )
+        .await;
+
+        let requests = mock.requests();
+        let beta = |i: usize| {
+            requests[i]
+                .0
+                .to_ascii_lowercase()
+                .contains("anthropic-beta:")
+        };
+        assert!(!beta(0), "no beta without a change");
+        assert!(
+            requests[1]
+                .0
+                .contains("mid-conversation-output-config-2026-07-01")
+        );
+        assert_eq!(
+            requests[1].1["messages"][2]["output_config"]["effort"],
+            "low"
+        );
     }
 }

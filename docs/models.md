@@ -1,10 +1,12 @@
 # Models
 
-The loop talks to models through one trait, `Provider`. `manifatura::providers` has a provider for OpenAI-compatible servers, one for OpenAI's Responses API, and a registry that routes `provider/model-id` names to them; anything else is a `Provider` of your own.
+The loop talks to models through one trait, `Provider`. `manifatura::providers` has a provider for OpenAI-compatible servers, one for OpenAI's Responses API, one for Anthropic's Messages API, and a registry that routes `provider/model-id` names to them; anything else is a `Provider` of your own.
 
 ## The registry
 
-`providers::from_env()` registers [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server` as `llamacpp`, at `LLAMACPP_URL` (default `http://localhost:8080`). The default model is `MANIFATURA_MODEL`.
+`providers::from_env()` registers [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server` as `llamacpp`, at `LLAMACPP_URL` (default `http://localhost:8080`), OpenAI as `openai` when `OPENAI_API_KEY` is set, [OpenRouter](https://openrouter.ai) as `openrouter` when `OPENROUTER_API_KEY` is set, and, with the `providers-anthropic` feature, Anthropic's API as `anthropic` when `ANTHROPIC_API_KEY` is set. The default model is `MANIFATURA_MODEL`.
+
+A registry is shared: its clones see the same providers, and `Models::set` and `Models::remove` change them while sessions run, so an app can connect a provider without rebuilding its runtime.
 
 A model is named `provider/model-id`, so `llamacpp/qwen3.5-9b` goes to llama.cpp as `qwen3.5-9b`, and `vllm/qwen3.5-32b` to a server registered as `vllm`. The provider ends at the first `/`, so a gateway's ids, which hold slashes of their own, pass through whole: `openrouter/anthropic/claude-opus-5-5` goes to `openrouter` as `anthropic/claude-opus-5-5`. The model comes from, in order: the session (`Session::set_model`), the agent (`Agent::model`), the runtime (`RuntimeBuilder::model`), then the provider's default.
 
@@ -16,6 +18,7 @@ use manifatura::providers::{Models, OpenAi};
 let models = Models::new()
     .with("vllm", OpenAi::compatible("http://gpu-box:8000/v1"))
     .with("groq", OpenAi::compatible("https://api.groq.com/openai/v1").key(groq_key))
+    .with("openrouter", OpenAi::openrouter(openrouter_key).header("X-OpenRouter-Title", "My app"))
     .with_default("vllm/qwen3.5-32b");
 ```
 
@@ -24,16 +27,37 @@ use manifatura::providers::{self, ProviderConfig};
 
 let config: ProviderConfig = toml::from_str(
     r#"
-    kind = "openai"
+    api = "openai"
     base_url = "http://gpu-box:8000/v1"
     api_key_env = "VLLM_KEY"
     context_window = 32768
+
+    [models."qwen3.5-32b"]
+    reasoning = { efforts = ["low", "medium", "high"] }
     "#,
 )?;
-let models = providers::from_env()?.configure("vllm", &config)?;
+let models = providers::from_env()?;
+models.configure("vllm", &config)?;
 ```
 
-The context window is what the loop reports in events and what `kit::compaction::auto` measures against. The registry assumes 8,192 tokens for `llamacpp` and knows nothing of other servers: set it to the server's real window (llama.cpp's `-c`) with `context_window` or `Models::with_info`.
+`api` is `openai` (Chat Completions), `openrouter`, or `anthropic` (with the `providers-anthropic` feature; it needs a key). A config sets `headers`, and `compat` for how a server differs from OpenAI's API (below). `models` says what is known of each model over what the server says, as `Models::set_override` does in code: `name`, `context_window`, `max_output`, `reasoning` (`"none"`, `"unknown"` or `{ efforts = [...] }`) and `images`.
+
+The context window is what the loop reports in events and what `kit::compaction::auto` measures against. A provider's model list gives it where the server says (below). The registry assumes 8,192 tokens for `llamacpp` until its listing is read: set a server's real window (llama.cpp's `-c`) with `context_window` or `Models::set_override`.
+
+### OpenAI-compatible servers and `Compat`
+
+Servers that speak Chat Completions differ in small ways. `compat::Compat` writes them down, so a server is configured, not coded:
+
+| Field | Values |
+|---|---|
+| `max_tokens` | `max_tokens` (default), or `max_completion_tokens`, which OpenAI's reasoning models require |
+| `effort` | `reasoning_effort` (default: `"reasoning_effort": "high"`), `object` (`"reasoning": {"effort": "high"}`), or `omit` |
+| `replay` | `none` (default), or `details`: the `reasoning_details` the server streamed go back unchanged on their assistant message, which OpenRouter needs to keep a model's reasoning across tool calls |
+| `cache` | `none` (default), `all`, or `{ for_models = ["anthropic/"] }`: `cache_control` markers on the system prompt and the latest message, for models that cache only with them |
+
+`OpenAi::new(key)` uses `Compat::openai()`, and `OpenAi::openrouter(key)` uses `Compat::openrouter()`: effort as an object, reasoning details sent back, and cache markers for `anthropic/` models.
+
+`Provider::models` on an `OpenAi` reads the server's `/models`. It takes what the listing says of each model: OpenRouter's name, context length, output limit, input modalities and reasoning levels (`none` is a level only where reasoning is not mandatory), vLLM's `max_model_len`, and llama.cpp's context size from its `/props`. A model named by its `.gguf` file is named by the file. What the server does not say is filled in: a 200,000-token window, a quarter of it (at most 32,000) for output, and reasoning levels unknown. The listing is kept, and `model_info` answers from it.
 
 ## What a model is and can do
 
@@ -95,9 +119,29 @@ println!("Using ChatGPT plan · Manage usage: {USAGE_URL}"); // as OpenAI's guid
 
 `examples/sign-in.rs` signs in, lists the models and asks one.
 
+## Anthropic's Messages API
+
+With the `providers-anthropic` feature, `providers::anthropic::Anthropic` speaks Anthropic's Messages API. It sends the key as `x-api-key`, and the whole conversation in every request:
+
+```rust
+use manifatura::providers::{Anthropic, Models};
+
+let models = Models::new()
+    .with("anthropic", Anthropic::new(anthropic_key))
+    .with_default("anthropic/claude-opus-5-5");
+```
+
+Prompt caching is on. Each request marks three cache breakpoints: the last tool, the system prompt and the last block of the latest message. The next request reads everything up to its previous last message from the cache, so a long session pays full price only for what is new. `Usage::cache_read` and `Usage::cache_write` say how many input tokens the cache served and stored. `Anthropic::cache(false)` turns the breakpoints off.
+
+The request's `reasoning` sets the thinking. With none, the request asks for nothing and the model thinks at its default. An effort turns on adaptive thinking at that effort, with a summary of the reasoning streamed as `ReasoningDelta`. `anthropic::model_info` says which efforts each current model takes: Claude Opus 5.5 and the Fable and Mythos models cannot turn thinking off, so the registry refuses `Effort::Off` for them before sending; Claude Sonnet 5.5 takes it as thinking `between_tools`. Thinking blocks keep their signature, or a redacted block its data, and go back unchanged on later requests to the same model.
+
+An effort changed mid-session goes as a per-message effort, a `role: "system"` message with `output_config.effort`, on the models that take one (Claude Fable 5.1 and 5.2, Mythos 5.1 and 5.2, Opus 5 and 5.5, Sonnet 5.5 and Haiku 5.5), with the beta header it needs. The request keeps asking for the effort the conversation started at, so the prompt cache holds and the thinking already sent stays valid. A change to or from no effort, or `Off`, and a model without per-message effort, ask for the effort in force instead, which starts the cache again.
+
+`Provider::models` lists the API's `/v1/models`, with the efforts `model_info` knows of each. A request with no output limit asks for 32,000 tokens (`anthropic::DEFAULT_MAX_TOKENS`). `Anthropic::header` adds a header to every request, such as `anthropic-beta`, and `Anthropic::base_url` points it at a proxy. When the model declines to answer (`refusal`), the call ends with `StopReason::Error`, kind `Other`.
+
 ## Errors
 
-A failed model call reaches a `ModelError` hook, then, if no hook retries it, fails the turn with `Error::Model`. Its `kind` says what happened: `ContextOverflow`, `Auth`, `RateLimited`, `Server`, `Network`, `InvalidRequest` or `Other`. The OpenAI-compatible provider retries network errors, 429s and 5xx responses a few times before a reply starts, honouring `retry-after`; past that, a hook decides:
+A failed model call reaches a `ModelError` hook, then, if no hook retries it, fails the turn with `Error::Model`. Its `kind` says what happened: `ContextOverflow`, `Auth`, `RateLimited`, `Server`, `Network`, `InvalidRequest` or `Other`. The providers retry network errors, 429s and 5xx responses a few times before a reply starts, honouring `retry-after`; past that, a hook decides:
 
 ```rust
 let agent = Agent::new("…").on(|e: hook::ModelError, _cx| async move {

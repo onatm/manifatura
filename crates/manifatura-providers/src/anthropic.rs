@@ -1,0 +1,879 @@
+//! Anthropic's Messages API (`POST {base}/messages`), streamed over SSE, with prompt caching.
+//!
+//! Every request carries the whole conversation. With caching on (the default), it marks three
+//! places with `cache_control`, within the API's limit of four: the last tool, the system
+//! prompt, and the last block of the latest message. Tools and the system prompt rarely change,
+//! and the latest message moves forward each turn, so the next request reads the conversation
+//! so far from the cache. [`Usage::cache_read`] and [`Usage::cache_write`] report what the API
+//! read and wrote.
+//!
+//! [`ModelRequest::reasoning`] turns on adaptive thinking at that effort, with summarised
+//! reasoning streamed as [`StreamEvent::ReasoningDelta`]; `None` sends neither, and the model
+//! thinks at its default. [`model_info`] says which levels each model takes: [`Effort::Off`]
+//! only where thinking can be turned off, sent as `disabled`, or as `between_tools` on Claude
+//! Sonnet 5.5. Thinking blocks come back as [`Content::Thinking`] with their signature, or a
+//! `redacted_thinking` block's data, in its [`Native`](manifatura_core::Native) state, and go back unchanged.
+//!
+//! An effort changed mid-conversation ([`Content::EffortChange`]) goes as a per-message effort
+//! (a `role: "system"` message with `output_config.effort`) on the models that take one, so the
+//! prompt cache holds; the request then asks for the effort the conversation started at.
+//! Elsewhere the request asks for the effort in force.
+//!
+//! ```no_run
+//! use manifatura_providers::anthropic::Anthropic;
+//!
+//! let provider = Anthropic::new("sk-ant-…");
+//! ```
+//!
+//! [`Usage::cache_read`]: manifatura_core::Usage::cache_read
+//! [`Usage::cache_write`]: manifatura_core::Usage::cache_write
+//! [`ModelRequest::reasoning`]: manifatura_core::ModelRequest::reasoning
+
+use std::collections::HashMap;
+
+use futures_util::stream::BoxStream;
+use std::sync::{Arc, RwLock};
+
+use futures_util::future::BoxFuture;
+use manifatura_core::{
+    Abort, Content, Effort, ErrorKind, Message, ModelInfo, ModelRequest, Provider, ProviderError,
+    Reasoning, Response, Role, StopReason, StreamEvent, ToolChoice, Usage, system_note_text,
+};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::acc::{Acc, Block};
+use crate::http::{self, SendError};
+use crate::sse::{self, ReadEnd};
+
+/// The Anthropic API's base URL.
+pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com/v1";
+
+/// The `anthropic-version` sent with every request.
+pub const API_VERSION: &str = "2026-10-21";
+
+/// The output limit sent when a request sets none; the API requires one.
+pub const DEFAULT_MAX_TOKENS: u32 = 32_000;
+
+/// The beta that per-message effort needs.
+pub const EFFORT_MESSAGES_BETA: &str = "mid-conversation-output-config-2026-07-01";
+
+/// A provider for Anthropic's Messages API.
+#[derive(Clone)]
+pub struct Anthropic {
+    key: String,
+    base: String,
+    cache: bool,
+    headers: Vec<(String, String)>,
+    /// What the last listing said, by model id.
+    listed: Arc<RwLock<HashMap<String, ModelInfo>>>,
+}
+
+/// Leaves the key out.
+impl std::fmt::Debug for Anthropic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Anthropic")
+            .field("base", &self.base)
+            .field("key", &"…")
+            .field("cache", &self.cache)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Anthropic {
+    /// The Anthropic API, with `api_key` sent as `x-api-key`.
+    pub fn new(api_key: impl Into<String>) -> Self {
+        Self {
+            key: api_key.into(),
+            base: DEFAULT_BASE_URL.into(),
+            cache: true,
+            headers: Vec::new(),
+            listed: Arc::default(),
+        }
+    }
+
+    /// Another base URL, e.g. a proxy's `https://proxy.example/v1`.
+    pub fn base_url(mut self, url: impl Into<String>) -> Self {
+        self.base = url.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    /// Whether to mark cache breakpoints (default `true`).
+    pub fn cache(mut self, on: bool) -> Self {
+        self.cache = on;
+        self
+    }
+
+    /// Adds a header to every request, e.g. `anthropic-beta`.
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+}
+
+impl Provider for Anthropic {
+    fn stream(&self, req: ModelRequest, abort: Abort) -> BoxStream<'static, StreamEvent> {
+        let this = self.clone();
+        http::spawn_stream(move |tx| async move { this.run(req, abort, tx).await })
+    }
+
+    fn model_info(&self, model: &str) -> Option<ModelInfo> {
+        let listed = self.listed.read().unwrap().get(model).cloned();
+        listed.or_else(|| model_info(model))
+    }
+
+    /// The API's `/v1/models`, with the levels each model takes from [`model_info`].
+    fn models(&self) -> BoxFuture<'_, Result<Vec<ModelInfo>, ProviderError>> {
+        Box::pin(async move {
+            let models = self.list().await?;
+            *self.listed.write().unwrap() =
+                models.iter().map(|m| (m.id.clone(), m.clone())).collect();
+            Ok(models)
+        })
+    }
+}
+
+impl Anthropic {
+    async fn list(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        let url = format!("{}/models?limit=1000", self.base);
+        let mut r = http::client()
+            .get(&url)
+            .header("x-api-key", &self.key)
+            .header("anthropic-version", API_VERSION);
+        for (k, v) in &self.headers {
+            r = r.header(k, v);
+        }
+        let resp = r.send().await.map_err(|e| ProviderError {
+            kind: ErrorKind::Network,
+            message: format!("could not reach {url}: {}", http::error_chain(&e)),
+        })?;
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        if !(200..300).contains(&status) {
+            return Err(http::classify(status, &body));
+        }
+        let v: Value = serde_json::from_str(&body).map_err(|e| ProviderError {
+            kind: ErrorKind::Other,
+            message: format!("{url} did not answer JSON: {e}"),
+        })?;
+        Ok(v["data"]
+            .as_array()
+            .map(|models| models.iter().filter_map(listed).collect())
+            .unwrap_or_default())
+    }
+}
+
+/// A model from the API's listing, with what [`model_info`] knows of it.
+fn listed(m: &Value) -> Option<ModelInfo> {
+    let id = m["id"].as_str().filter(|id| !id.is_empty())?;
+    let known = model_info(id);
+    let n = |k: &str| m[k].as_u64().map(|n| n as u32);
+    let context = n("max_input_tokens")
+        .or(known.as_ref().map(|k| k.context_window))
+        .unwrap_or(200_000);
+    let output = n("max_tokens")
+        .or(known.as_ref().map(|k| k.max_output))
+        .unwrap_or(DEFAULT_MAX_TOKENS);
+    let reasoning = known
+        .as_ref()
+        .map(|k| k.reasoning.clone())
+        .unwrap_or_default();
+    Some(
+        ModelInfo::new(id, context, output)
+            .name(m["display_name"].as_str().unwrap_or(id))
+            .reasoning(reasoning)
+            .images(true),
+    )
+}
+
+/// What this crate knows of a Claude model: its limits and the efforts it takes. `None` for
+/// models it does not know; the API's listing ([`Provider::models`]) knows the rest.
+///
+/// ```
+/// use manifatura_core::Effort;
+/// use manifatura_providers::anthropic::model_info;
+///
+/// // Claude Opus 5.5 cannot turn thinking off.
+/// let opus = model_info("claude-opus-5-5").unwrap();
+/// assert!(!opus.reasoning.accepts(Effort::Off));
+/// assert!(model_info("claude-sonnet-5-5").unwrap().reasoning.accepts(Effort::Off));
+/// ```
+pub fn model_info(model: &str) -> Option<ModelInfo> {
+    use Effort::*;
+    let up_to_max = [Low, Medium, High, XHigh, Max];
+    let with_off = [Off, Low, Medium, High, XHigh, Max];
+    // The most specific prefix first.
+    let (window, output, levels): (u32, u32, &[Effort]) = match model {
+        m if m.starts_with("claude-fable-") || m.starts_with("claude-mythos-") => {
+            (1_000_000, 128_000, &up_to_max)
+        }
+        m if m.starts_with("claude-opus-5-5") => (1_000_000, 128_000, &up_to_max),
+        m if m.starts_with("claude-opus-5")
+            || m.starts_with("claude-sonnet-5")
+            || m.starts_with("claude-haiku-5")
+            || m.starts_with("claude-opus-4-7")
+            || m.starts_with("claude-opus-4-8") =>
+        {
+            (1_000_000, 128_000, &with_off)
+        }
+        m if m.starts_with("claude-opus-4-6") || m.starts_with("claude-sonnet-4-6") => {
+            (1_000_000, 128_000, &[Off, Low, Medium, High, Max])
+        }
+        m if m.starts_with("claude-haiku-4-5") => {
+            return Some(ModelInfo::new(model, 200_000, 64_000).images(true));
+        }
+        _ => return None,
+    };
+    Some(
+        ModelInfo::new(model, window, output)
+            .reasoning(Reasoning::Efforts(levels.to_vec()))
+            .images(true),
+    )
+}
+
+/// Whether `model` takes a per-message effort (with thinking on).
+fn takes_effort_messages(model: &str) -> bool {
+    [
+        "claude-fable-5-1",
+        "claude-fable-5-2",
+        "claude-mythos-5-1",
+        "claude-mythos-5-2",
+        "claude-opus-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+    ]
+    .iter()
+    .any(|p| model.starts_with(p))
+}
+
+/// The effort changes in `req`, when they go as per-message effort: the model takes it, and
+/// every effort along the way is a level, as thinking must stay on.
+fn effort_messages(req: &ModelRequest) -> Option<Vec<(Effort, Effort)>> {
+    let changes: Vec<(Option<Effort>, Option<Effort>)> = req
+        .messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter_map(|c| match c {
+            Content::EffortChange { from, to } => Some((*from, *to)),
+            _ => None,
+        })
+        .collect();
+    if changes.is_empty() || !takes_effort_messages(&req.model) {
+        return None;
+    }
+    let level = |e: Option<Effort>| e.filter(|e| *e != Effort::Off);
+    changes
+        .into_iter()
+        .map(|(from, to)| Some((level(from)?, level(to)?)))
+        .collect()
+}
+
+impl Anthropic {
+    /// The request body for `req`.
+    pub(crate) fn body(&self, req: &ModelRequest) -> Value {
+        let changes = effort_messages(req);
+        let mut messages = Vec::new();
+        for m in &req.messages {
+            push_message(&mut messages, m, changes.is_some());
+        }
+        let mut b = json!({
+            "model": req.model,
+            "max_tokens": req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
+            "messages": messages,
+            "stream": true,
+        });
+        if !req.system.is_empty() {
+            b["system"] = json!([{ "type": "text", "text": req.system }]);
+        }
+        if !req.tools.is_empty() {
+            b["tools"] = req
+                .tools
+                .iter()
+                .map(|t| {
+                    json!({ "name": t.name, "description": t.description,
+                        "input_schema": t.input_schema })
+                })
+                .collect();
+            if req.tool_choice == ToolChoice::Off {
+                b["tool_choice"] = json!({ "type": "none" });
+            }
+        }
+        // With per-message effort, the conversation asks for the effort it started at.
+        let start = match &changes {
+            Some(changes) => changes.first().map(|(from, _)| *from),
+            None => req.reasoning,
+        };
+        match start {
+            None => {}
+            // Claude Sonnet 5.5 refuses `disabled`; its way to stop thinking is `between_tools`.
+            Some(Effort::Off) if req.model.starts_with("claude-sonnet-5-5") => {
+                b["thinking"] = json!({ "type": "between_tools" })
+            }
+            Some(Effort::Off) => b["thinking"] = json!({ "type": "disabled" }),
+            Some(e) => {
+                b["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
+                b["output_config"] = json!({ "effort": effort(e) });
+            }
+        }
+        if self.cache {
+            mark_cache(&mut b);
+        }
+        b
+    }
+}
+
+/// The API's effort level for `e`; levels above `max` ask for `max`.
+fn effort(e: Effort) -> &'static str {
+    match e {
+        Effort::Low => "low",
+        Effort::Medium => "medium",
+        Effort::High => "high",
+        Effort::XHigh => "xhigh",
+        _ => "max",
+    }
+}
+
+/// Marks the last tool, the system prompt and the last cacheable block of the latest message.
+fn mark_cache(b: &mut Value) {
+    let mark = json!({ "type": "ephemeral" });
+    if let Some(t) = b["tools"].as_array_mut().and_then(|t| t.last_mut()) {
+        t["cache_control"] = mark.clone();
+    }
+    if let Some(s) = b["system"].as_array_mut().and_then(|s| s.last_mut()) {
+        s["cache_control"] = mark.clone();
+    }
+    // Not an effort message, which has no content.
+    let last = b["messages"]
+        .as_array_mut()
+        .and_then(|m| m.iter_mut().rev().find(|m| m["role"] != "system"))
+        .and_then(|m| m["content"].as_array_mut())
+        .and_then(|c| {
+            c.iter_mut().rev().find(|block| {
+                !matches!(
+                    block["type"].as_str(),
+                    Some("thinking" | "redacted_thinking")
+                )
+            })
+        });
+    if let Some(block) = last {
+        block["cache_control"] = mark;
+    }
+}
+
+/// Appends `m` as API blocks, joining it to the previous message when the roles match (tool
+/// results and system notes both go as the user's).
+fn push_message(out: &mut Vec<Value>, m: &Message, effort_messages: bool) {
+    if let [Content::EffortChange { to: Some(to), .. }] = m.content.as_slice() {
+        if effort_messages {
+            out.push(json!({ "role": "system", "content": [], "output_config": { "effort": effort(*to) } }));
+        }
+        return;
+    }
+    let (role, blocks) = match m.role {
+        Role::Assistant => ("assistant", assistant_blocks(m)),
+        Role::Tool => ("user", tool_result_blocks(m)),
+        Role::User | Role::System => ("user", user_blocks(m)),
+    };
+    if blocks.is_empty() {
+        return;
+    }
+    match out.last_mut() {
+        Some(prev) if prev["role"] == role => {
+            if let Some(c) = prev["content"].as_array_mut() {
+                c.extend(blocks);
+            }
+        }
+        _ => out.push(json!({ "role": role, "content": blocks })),
+    }
+}
+
+fn assistant_blocks(m: &Message) -> Vec<Value> {
+    m.content
+        .iter()
+        .filter_map(|c| match c {
+            // A thinking block goes back only with the state the API gave it.
+            Content::Thinking {
+                text,
+                native: Some(native),
+            } => match (&native.data, native.data["redacted_thinking"].as_str()) {
+                (_, Some(data)) => Some(json!({ "type": "redacted_thinking", "data": data })),
+                (Value::String(sig), _) => {
+                    Some(json!({ "type": "thinking", "thinking": text, "signature": sig }))
+                }
+                _ => None,
+            },
+            Content::Text { text, .. } if !text.is_empty() => {
+                Some(json!({ "type": "text", "text": text }))
+            }
+            Content::ToolCall { id, name, input } => {
+                // The API takes an object; input that did not parse goes back empty.
+                let input = if input.is_object() {
+                    input.clone()
+                } else {
+                    json!({})
+                };
+                Some(json!({ "type": "tool_use", "id": id, "name": name, "input": input }))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn tool_result_blocks(m: &Message) -> Vec<Value> {
+    m.content
+        .iter()
+        .filter_map(|c| match c {
+            Content::ToolResult {
+                call_id,
+                output,
+                is_error,
+            } => {
+                let mut b = json!({ "type": "tool_result", "tool_use_id": call_id });
+                if !output.is_empty() {
+                    b["content"] = json!(output);
+                }
+                if *is_error {
+                    b["is_error"] = json!(true);
+                }
+                Some(b)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn user_blocks(m: &Message) -> Vec<Value> {
+    m.content
+        .iter()
+        .filter_map(|c| match c {
+            Content::Text { text, .. } if text.is_empty() => None,
+            Content::Text { text, .. } if m.role == Role::System => {
+                Some(json!({ "type": "text", "text": system_note_text(text) }))
+            }
+            Content::Text { text, .. } => Some(json!({ "type": "text", "text": text })),
+            Content::Image { media_type, data } => Some(json!({
+                "type": "image",
+                "source": { "type": "base64", "media_type": media_type, "data": data }
+            })),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Takes the counts `u` has: `message_start` has them all, `message_delta` the running ones.
+fn read_usage(u: &Value, out: &mut Usage) {
+    let set = |field: &str, to: &mut u64| {
+        if let Some(n) = u[field].as_u64() {
+            *to = n;
+        }
+    };
+    set("input_tokens", &mut out.input);
+    set("output_tokens", &mut out.output);
+    set("cache_read_input_tokens", &mut out.cache_read);
+    set("cache_creation_input_tokens", &mut out.cache_write);
+}
+
+fn stop_of(reason: &str, details: &Value) -> StopReason {
+    match reason {
+        "tool_use" => StopReason::ToolUse,
+        "max_tokens" | "model_context_window_exceeded" => StopReason::Length,
+        "refusal" => {
+            let mut message = "the model declined to answer".to_string();
+            if let Some(why) = details["explanation"]
+                .as_str()
+                .or(details["category"].as_str())
+            {
+                message.push_str(": ");
+                message.push_str(why);
+            }
+            StopReason::Error(ProviderError {
+                kind: ErrorKind::Other,
+                message,
+            })
+        }
+        _ => StopReason::Stop,
+    }
+}
+
+/// The kind of an error the API reports by type, in a stream's `error` event.
+fn kind_of(ty: &str, message: &str) -> ErrorKind {
+    if message.to_ascii_lowercase().contains("prompt is too long") {
+        return ErrorKind::ContextOverflow;
+    }
+    match ty {
+        "overloaded_error" | "api_error" | "timeout_error" => ErrorKind::Server,
+        "rate_limit_error" => ErrorKind::RateLimited,
+        "authentication_error" | "permission_error" => ErrorKind::Auth,
+        "invalid_request_error" | "not_found_error" | "request_too_large" => {
+            ErrorKind::InvalidRequest
+        }
+        _ => ErrorKind::Other,
+    }
+}
+
+impl Anthropic {
+    async fn run(self, req: ModelRequest, abort: Abort, tx: mpsc::Sender<StreamEvent>) {
+        let body = self.body(&req).to_string();
+        let beta = effort_messages(&req).is_some();
+        let url = format!("{}/messages", self.base);
+        let client = http::client();
+        let resp = http::send(
+            || {
+                let mut r = client
+                    .post(&url)
+                    .header("content-type", "application/json")
+                    .header("accept", "text/event-stream")
+                    .header("x-api-key", &self.key)
+                    .header("anthropic-version", API_VERSION)
+                    .body(body.clone());
+                if beta {
+                    r = r.header("anthropic-beta", EFFORT_MESSAGES_BETA);
+                }
+                for (k, v) in &self.headers {
+                    r = r.header(k, v);
+                }
+                r
+            },
+            &abort,
+        )
+        .await;
+        let resp = match resp {
+            Ok(r) => r,
+            Err(SendError::Aborted) => {
+                return http::finish(&tx, Acc::default().finish(Some(StopReason::Aborted))).await;
+            }
+            Err(SendError::Failed(e)) => {
+                return http::finish(&tx, Response::error(e.kind, e.message)).await;
+            }
+        };
+
+        let mut acc = Acc::default();
+        // The API's block index to ours.
+        let mut blocks: HashMap<u64, usize> = HashMap::new();
+        let mut failure = None;
+        let end = sse::read(resp, &abort, &tx, |e, deltas| {
+            let Ok(v) = serde_json::from_str::<Value>(&e.data) else {
+                return true;
+            };
+            match v["type"].as_str().unwrap_or_default() {
+                "message_start" => read_usage(&v["message"]["usage"], &mut acc.usage),
+                "content_block_start" => {
+                    let b = &v["content_block"];
+                    let str_of = |k: &str| b[k].as_str().unwrap_or_default().to_string();
+                    let block = match b["type"].as_str() {
+                        Some("text") => {
+                            let text = str_of("text");
+                            if !text.is_empty() {
+                                deltas.push(StreamEvent::TextDelta(text.clone()));
+                            }
+                            Block::Text { text, phase: None }
+                        }
+                        Some("thinking") => Block::Thinking {
+                            text: str_of("thinking"),
+                            native: Some(str_of("signature"))
+                                .filter(|s| !s.is_empty())
+                                .map(Value::from),
+                        },
+                        Some("redacted_thinking") => Block::Thinking {
+                            text: String::new(),
+                            native: Some(json!({ "redacted_thinking": str_of("data") })),
+                        },
+                        Some("tool_use") => {
+                            let (id, name) = (str_of("id"), str_of("name"));
+                            deltas.push(StreamEvent::ToolCallStarted {
+                                id: id.clone(),
+                                name: name.clone(),
+                            });
+                            // The input streams as deltas; a block may arrive with it whole.
+                            let args = match &b["input"] {
+                                Value::Object(o) if !o.is_empty() => b["input"].to_string(),
+                                _ => String::new(),
+                            };
+                            Block::Tool {
+                                id,
+                                name,
+                                args,
+                                text: false,
+                            }
+                        }
+                        _ => return true,
+                    };
+                    acc.blocks.push(block);
+                    if let Some(i) = v["index"].as_u64() {
+                        blocks.insert(i, acc.blocks.len() - 1);
+                    }
+                }
+                "content_block_delta" => {
+                    let Some(&i) = v["index"].as_u64().and_then(|i| blocks.get(&i)) else {
+                        return true;
+                    };
+                    let d = &v["delta"];
+                    let s = |k: &str| d[k].as_str().unwrap_or_default();
+                    match (d["type"].as_str().unwrap_or_default(), &mut acc.blocks[i]) {
+                        ("text_delta", Block::Text { text, .. }) if !s("text").is_empty() => {
+                            text.push_str(s("text"));
+                            deltas.push(StreamEvent::TextDelta(s("text").to_string()));
+                        }
+                        ("thinking_delta", Block::Thinking { text, .. })
+                            if !s("thinking").is_empty() =>
+                        {
+                            text.push_str(s("thinking"));
+                            deltas.push(StreamEvent::ReasoningDelta(s("thinking").to_string()));
+                        }
+                        ("signature_delta", Block::Thinking { native, .. }) => {
+                            let sig = native.get_or_insert_with(|| Value::from(""));
+                            if let Value::String(sig) = sig {
+                                sig.push_str(s("signature"));
+                            }
+                        }
+                        ("input_json_delta", Block::Tool { args, .. }) => {
+                            args.push_str(s("partial_json"));
+                        }
+                        _ => {}
+                    }
+                }
+                "message_delta" => {
+                    if let Some(r) = v["delta"]["stop_reason"].as_str() {
+                        let details = if v["delta"]["stop_details"].is_object() {
+                            &v["delta"]["stop_details"]
+                        } else {
+                            &v["stop_details"]
+                        };
+                        acc.stop = Some(stop_of(r, details));
+                    }
+                    read_usage(&v["usage"], &mut acc.usage);
+                }
+                "message_stop" => return false,
+                "error" => {
+                    let err = &v["error"];
+                    let ty = err["type"].as_str().unwrap_or_default();
+                    let message = err["message"]
+                        .as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| err.to_string());
+                    failure = Some(ProviderError {
+                        kind: kind_of(ty, &message),
+                        message: if ty.is_empty() {
+                            message
+                        } else {
+                            format!("{ty}: {message}")
+                        },
+                    });
+                    return false;
+                }
+                // `ping`, and event types added later.
+                _ => {}
+            }
+            true
+        })
+        .await;
+        let end = match (end, failure) {
+            (ReadEnd::Closed, _) => return,
+            (_, Some(e)) => Some(StopReason::Error(e)),
+            (ReadEnd::Aborted, _) => Some(StopReason::Aborted),
+            (ReadEnd::Network(m), _) => Some(StopReason::Error(ProviderError {
+                kind: ErrorKind::Network,
+                message: m,
+            })),
+            (ReadEnd::Eof | ReadEnd::Stopped, _) => None,
+        };
+        http::finish(&tx, acc.finish(end)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifatura_core::{Native, ToolSpec};
+
+    fn req() -> ModelRequest {
+        ModelRequest::new(
+            "claude-opus-5-5",
+            vec![
+                Message::user("hi"),
+                Message::new(
+                    Role::Assistant,
+                    vec![
+                        Content::Thinking {
+                            text: "t".into(),
+                            native: Some(Native::new("sig")),
+                        },
+                        Content::Thinking {
+                            text: String::new(),
+                            native: Some(Native::new(json!({ "redacted_thinking": "opaque" }))),
+                        },
+                        Content::Thinking {
+                            text: "from elsewhere".into(),
+                            native: None,
+                        },
+                        Content::ToolCall {
+                            id: "c1".into(),
+                            name: "read".into(),
+                            input: json!({"path": "a"}),
+                        },
+                    ],
+                ),
+                Message::new(
+                    Role::Tool,
+                    vec![Content::ToolResult {
+                        call_id: "c1".into(),
+                        output: "x".into(),
+                        is_error: true,
+                    }],
+                ),
+                Message::system_note("note"),
+            ],
+        )
+        .system("sys")
+        .tools(vec![
+            ToolSpec::new("read", "Read.", json!({"type": "object"})),
+            ToolSpec::text("patch", "Patch.", None),
+        ])
+        .max_tokens(100)
+    }
+
+    #[test]
+    fn body_replays_the_conversation() {
+        let b = Anthropic::new("k").cache(false).body(&req());
+        assert_eq!(b["max_tokens"], 100);
+        assert_eq!(b["system"][0]["text"], "sys");
+        assert_eq!(b["tools"][1]["input_schema"]["required"][0], "input");
+        assert!(b.get("thinking").is_none());
+        assert!(b.get("tool_choice").is_none());
+        let msgs = b["messages"].as_array().unwrap();
+        assert_eq!(
+            msgs.len(),
+            3,
+            "tool results and the note join one user message"
+        );
+        let a = msgs[1]["content"].as_array().unwrap();
+        assert_eq!(
+            a[0],
+            json!({"type": "thinking", "thinking": "t", "signature": "sig"})
+        );
+        assert_eq!(a[1], json!({"type": "redacted_thinking", "data": "opaque"}));
+        assert_eq!(
+            a[2]["type"], "tool_use",
+            "thinking without a signature is left out"
+        );
+        let u = msgs[2]["content"].as_array().unwrap();
+        assert_eq!(u[0]["type"], "tool_result");
+        assert_eq!(u[0]["is_error"], true);
+        assert_eq!(u[1]["text"], system_note_text("note"));
+    }
+
+    #[test]
+    fn effort_maps_to_adaptive_thinking() {
+        let b = Anthropic::new("k").body(&req().reasoning(Effort::High));
+        assert_eq!(b["thinking"]["type"], "adaptive");
+        assert_eq!(b["output_config"]["effort"], "high");
+        let b = Anthropic::new("k").body(&req().reasoning(Effort::Ultra));
+        assert_eq!(b["output_config"]["effort"], "max");
+        let b = Anthropic::new("k").body(&req().reasoning(Effort::Off));
+        assert_eq!(b["thinking"], json!({"type": "disabled"}));
+        assert!(b.get("output_config").is_none());
+        let b = Anthropic::new("k").body(&req().tool_choice(ToolChoice::Off));
+        assert_eq!(b["tool_choice"], json!({"type": "none"}));
+    }
+
+    /// A conversation at `high` whose effort went to `low` after the first reply.
+    fn changed(model: &str, from: Option<Effort>) -> ModelRequest {
+        ModelRequest::new(
+            model,
+            vec![
+                Message::user("hi"),
+                Message::assistant("hello"),
+                Message::new(
+                    Role::System,
+                    vec![Content::EffortChange {
+                        from,
+                        to: Some(Effort::Low),
+                    }],
+                ),
+                Message::user("again"),
+            ],
+        )
+        .reasoning(Effort::Low)
+    }
+
+    #[test]
+    fn an_effort_change_goes_as_a_message_where_the_model_takes_one() {
+        let b = Anthropic::new("k").body(&changed("claude-opus-5-5", Some(Effort::High)));
+        assert_eq!(
+            b["output_config"]["effort"], "high",
+            "the effort it started at"
+        );
+        let m = b["messages"].as_array().unwrap();
+        assert_eq!(m.len(), 4);
+        assert_eq!(
+            m[2],
+            json!({ "role": "system", "content": [], "output_config": { "effort": "low" } })
+        );
+        assert_eq!(
+            m[3]["content"][0]["cache_control"]["type"], "ephemeral",
+            "the cache mark skips the effort message"
+        );
+
+        // A model without per-message effort, or a change from no effort, asks for the
+        // effort in force and drops the marker.
+        for req in [
+            changed("claude-fable-5", Some(Effort::High)),
+            changed("claude-opus-5-5", None),
+        ] {
+            let b = Anthropic::new("k").body(&req);
+            assert_eq!(b["output_config"]["effort"], "low");
+            assert_eq!(b["messages"].as_array().unwrap().len(), 3);
+        }
+    }
+
+    #[test]
+    fn sonnet_5_5_stops_thinking_between_tools() {
+        let mut r = req().reasoning(Effort::Off);
+        r.model = "claude-sonnet-5-5".into();
+        let b = Anthropic::new("k").body(&r);
+        assert_eq!(b["thinking"], json!({"type": "between_tools"}));
+    }
+
+    #[test]
+    fn a_listed_model_takes_the_known_efforts() {
+        let m = listed(
+            &json!({ "id": "claude-sonnet-5-5", "display_name": "Claude Sonnet 5.5",
+            "max_input_tokens": 1_000_000, "max_tokens": 128_000 }),
+        )
+        .unwrap();
+        assert_eq!(m.name, "Claude Sonnet 5.5");
+        assert!(m.reasoning.accepts(Effort::Off));
+        let new = listed(&json!({ "id": "claude-next" })).unwrap();
+        assert_eq!(new.reasoning, Reasoning::Unknown);
+        assert_eq!(new.context_window, 200_000);
+    }
+
+    #[test]
+    fn debug_leaves_the_key_out() {
+        assert!(!format!("{:?}", Anthropic::new("sk-ant-secret")).contains("secret"));
+    }
+
+    #[test]
+    fn known_models() {
+        assert_eq!(
+            model_info("claude-opus-5-5").unwrap().context_window,
+            1_000_000
+        );
+        assert_eq!(model_info("claude-haiku-4-5").unwrap().max_output, 64_000);
+        assert!(model_info("claude-3-opus").is_none());
+    }
+
+    #[test]
+    fn stream_error_kinds() {
+        assert_eq!(kind_of("overloaded_error", "Overloaded"), ErrorKind::Server);
+        assert_eq!(kind_of("rate_limit_error", ""), ErrorKind::RateLimited);
+        assert_eq!(kind_of("authentication_error", ""), ErrorKind::Auth);
+        assert_eq!(
+            kind_of(
+                "invalid_request_error",
+                "prompt is too long: 1000001 tokens"
+            ),
+            ErrorKind::ContextOverflow
+        );
+    }
+}
