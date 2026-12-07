@@ -5,6 +5,21 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
+## Unreleased
+
+### manifatura-core
+
+#### Breaking
+
+- `Event::MessageAppended` carries `call: Option<ModelCall>` (the model, its usage and timing) in place of `usage`.
+- `Usage` is no longer `Copy`: it has `cost` (what the provider says the call cost, in picodollars), `tier` (the service tier the provider says it ran at, such as `fast` or `priority`) and `cache_write_long` (the part of `cache_write` kept for the longer cache lifetime). manifatura prices nothing: these come only from the provider. Adding usages adds the costs reported and keeps a tier only while every call shares it.
+
+#### Changes
+
+- Each model call is recorded beside its reply as `Record::ModelCall`: its model, usage and `Timing` (milliseconds to the first token and to the end of the response). A call stopped partway is recorded too when the provider reported any usage.
+- `Event::ActionResult` has `duration_ms`: how long the call ran, after any approval.
+- `SessionStatus::context_tokens` is the number `Event::StepStarted` gives, measured up to the last reply and estimated after it. It is updated as soon as a reply is recorded, and is still measured after reopening a session or moving to another branch. Before the first request it counts the agent's tools too.
+
 ## 0.9.0
 
 ### manifatura-core

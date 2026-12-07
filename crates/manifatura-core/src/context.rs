@@ -40,6 +40,8 @@ pub(crate) struct Live {
     pub summary: Option<String>,
     /// Provider-reported tokens for the context up to `.1` messages.
     pub measured: Option<(u64, usize)>,
+    /// Estimated tokens of the last request's system prompt and tools; `None` until one is sent.
+    pub prompt: Option<u64>,
     /// Where the effort changed after the conversation began: after the message with entry id
     /// `.0`, from `.1` to `.2`, each as [`Live::reasoning`] has it. Changes stay where they
     /// were made, so a request sends them in the same place every time.
@@ -162,6 +164,13 @@ impl Live {
                             .push((after.clone(), self.reasoning, *reasoning));
                     }
                     self.reasoning = *reasoning;
+                }
+            }
+            Record::ModelCall { call } => {
+                let u = &call.usage;
+                let measured = u.input + u.cache_read + u.cache_write + u.output;
+                if measured > 0 {
+                    self.measured = Some((measured, self.messages.len()));
                 }
             }
             Record::Label { name } => self.label = Some(name.clone()),

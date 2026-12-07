@@ -18,8 +18,8 @@ use crate::record::{Entry, Record, StoreError};
 use crate::runtime::{Error, Reply, Runtime, Shared};
 use crate::tool::{Tool, ToolCx, ToolResult, Writes};
 use crate::types::{
-    Content, Message, ModelRequest, Response, Role, StopReason, StreamEvent, ToolCall, ToolSpec,
-    Usage,
+    Content, Message, ModelCall, ModelRequest, Response, Role, StopReason, StreamEvent, Timing,
+    ToolCall, ToolSpec, Usage,
 };
 
 /// Failed model calls a turn may retry, however often hooks ask: a guard against a hook that
@@ -89,7 +89,7 @@ pub(crate) async fn run(
                 turn: turn.into(),
                 outcome,
                 error: error.as_ref().map(Error::reason),
-                usage,
+                usage: usage.clone(),
             },
         )
         .await;
@@ -199,6 +199,7 @@ async fn body(
         // Measured once: the estimate after the response needs it only if the provider
         // reports no usage.
         let prompt = prompt_tokens(&request.system, &request.tools);
+        live.prompt = Some(prompt);
         shared
             .emit(
                 &cx,
@@ -211,11 +212,11 @@ async fn body(
             )
             .await;
 
-        let Some(mut resp) = stream(shared, &cx, turn, request, abort).await else {
+        let Some((mut resp, timing)) = stream(shared, &cx, turn, request, abort).await else {
             return Err(Stop::Aborted);
         };
         stamp_origin(&mut resp.message, &model);
-        *usage += resp.usage;
+        *usage += resp.usage.clone();
         match &resp.stop {
             StopReason::Error(e) => {
                 failures += 1;
@@ -243,9 +244,23 @@ async fn body(
                     .into_iter()
                     .filter(|c| matches!(c, Content::Text { .. }))
                     .collect();
+                let mut records = Vec::new();
                 if !text.is_empty() {
                     let message = Message::new(Role::Assistant, text);
-                    append(shared, live, vec![Record::Message { message }]).await?;
+                    records.push(Record::Message { message });
+                }
+                // What a stopped call used still counts toward the session's spend.
+                if resp.usage != Usage::default() {
+                    records.push(Record::ModelCall {
+                        call: ModelCall {
+                            model: model.clone(),
+                            usage: resp.usage,
+                            timing,
+                        },
+                    });
+                }
+                if !records.is_empty() {
+                    append(shared, live, records).await?;
                 }
                 return Err(Stop::Aborted);
             }
@@ -264,26 +279,26 @@ async fn body(
             )
             .await;
         let message = resp.message;
-        append(
-            shared,
-            live,
-            vec![Record::Message {
+        // Kept beside the reply, so the context's size and what the call used survive a reopen.
+        let call = ModelCall {
+            model: model.clone(),
+            usage: resp.usage.clone(),
+            timing,
+        };
+        let records = vec![
+            Record::Message {
                 message: message.clone(),
-            }],
-        )
-        .await?;
-        let measured =
-            resp.usage.input + resp.usage.cache_read + resp.usage.cache_write + resp.usage.output;
-        if measured > 0 {
-            live.measured = Some((measured, live.messages.len()));
-        }
+            },
+            Record::ModelCall { call: call.clone() },
+        ];
+        append(shared, live, records).await?;
         shared
             .emit(
                 &cx,
                 Event::MessageAppended {
                     turn: turn.into(),
                     message: message.clone(),
-                    usage: Some(resp.usage),
+                    call: Some(call),
                 },
             )
             .await;
@@ -323,7 +338,7 @@ async fn body(
             .run(
                 hook::TurnEnd {
                     message: message.clone(),
-                    usage: *usage,
+                    usage: usage.clone(),
                 },
                 &cx,
             )
@@ -390,27 +405,49 @@ async fn stream(
     turn: &str,
     req: ModelRequest,
     abort: &Abort,
-) -> Option<Response> {
+) -> Option<(Response, Timing)> {
     // A level the model does not take fails here rather than at the provider.
     if let Some(info) = shared.rt.provider.model_info(&req.model)
         && let Err(e) = info.check(req.reasoning)
     {
-        return Some(Response::error(e.kind, e.message));
+        return Some((Response::error(e.kind, e.message), Timing::default()));
     }
+    let sent = std::time::Instant::now();
+    let ms = |at: std::time::Instant| at.duration_since(sent).as_millis() as u64;
+    let mut first_token_ms = None;
     let mut stream = shared.rt.provider.stream(req, abort.clone());
     loop {
         let ev = tokio::select! {
             ev = stream.next() => ev,
             _ = abort.aborted() => return None,
         };
+        if matches!(
+            ev,
+            Some(
+                StreamEvent::TextDelta(_)
+                    | StreamEvent::ReasoningDelta(_)
+                    | StreamEvent::ToolCallStarted { .. }
+            )
+        ) {
+            first_token_ms.get_or_insert_with(|| ms(std::time::Instant::now()));
+        }
         let event = match ev {
             None => {
-                return Some(Response::error(
-                    crate::types::ErrorKind::Other,
-                    "provider stream ended without a final response",
+                return Some((
+                    Response::error(
+                        crate::types::ErrorKind::Other,
+                        "provider stream ended without a final response",
+                    ),
+                    Timing::default(),
                 ));
             }
-            Some(StreamEvent::Done(r)) => return Some(r),
+            Some(StreamEvent::Done(r)) => {
+                let timing = Timing {
+                    first_token_ms,
+                    total_ms: ms(std::time::Instant::now()),
+                };
+                return Some((r, timing));
+            }
             Some(StreamEvent::MessageStarted { phase }) => Event::MessageStarted {
                 turn: turn.into(),
                 phase,
@@ -491,7 +528,7 @@ async fn run_tools(
     for (i, p) in plans.iter().enumerate() {
         match p {
             Plan::Done(call, r) => {
-                let r = finish(shared, cx, turn, call, r.clone()).await;
+                let r = finish(shared, cx, turn, call, r.clone(), 0).await;
                 done[i] = Some((r, CallWrites::default()));
             }
             Plan::Run(call, tool) => {
@@ -601,14 +638,16 @@ async fn run_one(
             },
         )
         .await;
+    let started = std::time::Instant::now();
     let r = AssertUnwindSafe(tool.call(call.input.clone(), tcx))
         .catch_unwind()
         .await
         .unwrap_or_else(|_| ToolResult::error("the tool panicked"));
+    let ran_ms = started.elapsed().as_millis() as u64;
     // Reported as the call ends, so a UI has them with its result; saved with the batch.
     let custom = std::mem::take(&mut *custom.lock().unwrap());
     emit_custom(shared, cx, turn, custom.clone()).await;
-    let r = finish(shared, cx, turn, call, r).await;
+    let r = finish(shared, cx, turn, call, r, ran_ms).await;
     let w = CallWrites {
         state: std::mem::take(&mut *writes.lock().unwrap()),
         custom,
@@ -623,6 +662,7 @@ async fn finish(
     turn: &str,
     call: &ToolCall,
     result: ToolResult,
+    ran_ms: u64,
 ) -> ToolResult {
     let e = hook::ToolResult {
         call: call.clone(),
@@ -638,6 +678,7 @@ async fn finish(
                 name: call.name.clone(),
                 output: r.output.clone(),
                 is_error: r.is_error,
+                duration_ms: ran_ms,
             },
         )
         .await;
@@ -680,7 +721,7 @@ async fn commit(
             Event::MessageAppended {
                 turn: turn.into(),
                 message,
-                usage: None,
+                call: None,
             },
         )
         .await;

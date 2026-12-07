@@ -33,6 +33,7 @@ fn kinds(entries: &[Entry]) -> Vec<&'static str> {
             Record::Label { .. } => "label",
             Record::ModelChange { .. } => "model",
             Record::Branch { .. } => "branch",
+            Record::ModelCall { .. } => "call",
             _ => "other",
         })
         .collect()
@@ -110,7 +111,7 @@ async fn text_reply_writes_only_tree_records() {
     assert_eq!(reply.text, "hello");
 
     let entries = store.load(&SessionId::from("s1")).await.unwrap();
-    assert_eq!(kinds(&entries), ["header", "user", "assistant"]);
+    assert_eq!(kinds(&entries), ["header", "user", "assistant", "call"]);
     let req = &p.requests()[0];
     assert_eq!(req.system, "Be brief.");
     assert_eq!(req.model, "scripted");
@@ -334,7 +335,10 @@ async fn abort_ends_the_turn_and_keeps_what_finished() {
     assert!(matches!(turn.wait().await, Err(Error::Aborted)));
     assert_eq!(p.requests().len(), 1);
     let entries = store.load(&SessionId::from("a")).await.unwrap();
-    assert_eq!(kinds(&entries), ["header", "user", "assistant", "tool"]);
+    assert_eq!(
+        kinds(&entries),
+        ["header", "user", "assistant", "call", "tool"]
+    );
 }
 
 #[tokio::test]
@@ -1033,6 +1037,127 @@ async fn step_end_reports_usage_and_context() {
     assert_eq!(*seen.lock().unwrap(), [(1_000, 1_010, Some(8_000))]);
 }
 
+fn used(text: &str, input: u64, output: u64) -> Response {
+    let mut resp = reply(vec![Content::text(text)], StopReason::Stop);
+    resp.usage.input = input;
+    resp.usage.output = output;
+    resp
+}
+
+#[tokio::test]
+async fn each_reply_records_its_model_call_and_status_measures_the_context_from_it() {
+    let mut first = used("r1", 1_000, 10);
+    first.usage.cost = Some(1_500_000);
+    first.usage.tier = Some("fast".into());
+    let p = ScriptedProvider::new()
+        .respond(first)
+        .respond(used("r2", 2_000, 20));
+    let store = mem();
+    let id = SessionId::new();
+    let s = runtime(&p, store.clone()).session(&Agent::new("x"), id.clone());
+    let mut events = s.subscribe();
+    s.prompt("a").await.unwrap().wait().await.unwrap();
+    // Right after the reply: measured, not left at the estimate the step started with.
+    assert_eq!(s.status().context_tokens, 1_010);
+    let mut seen = None;
+    while let Ok(e) = events.try_recv() {
+        if let Event::MessageAppended {
+            call: Some(call), ..
+        } = e
+        {
+            seen = Some(call);
+        }
+    }
+    let seen = seen.expect("the reply's call");
+    assert_eq!(seen.model, "scripted");
+    assert_eq!(seen.usage.cost, Some(1_500_000));
+    assert_eq!(seen.usage.tier.as_deref(), Some("fast"));
+    s.prompt("b").await.unwrap().wait().await.unwrap();
+    let entries = s.entries().await.unwrap();
+    assert_eq!(
+        kinds(&entries),
+        [
+            "header",
+            "user",
+            "assistant",
+            "call",
+            "user",
+            "assistant",
+            "call"
+        ]
+    );
+    let calls: Vec<&ModelCall> = entries
+        .iter()
+        .filter_map(|e| match &e.record {
+            Record::ModelCall { call } => Some(call),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls[0], &seen);
+    assert!(calls[0].timing.total_ms >= calls[0].timing.first_token_ms.unwrap_or(0));
+    assert_eq!(s.status().context_tokens, 2_020);
+    drop(s);
+
+    // Reopened: measured from the records.
+    let s = runtime(&p, store).session(&Agent::new("x"), id);
+    s.history().await.unwrap();
+    assert_eq!(s.status().context_tokens, 2_020);
+
+    // Back to the first reply's call: its context.
+    let first = entries
+        .iter()
+        .find(|e| matches!(&e.record, Record::ModelCall { call } if call.usage.input == 1_000))
+        .unwrap()
+        .id
+        .clone();
+    s.branch(Some(first)).await.unwrap();
+    assert_eq!(s.status().context_tokens, 1_010);
+}
+
+#[tokio::test]
+async fn a_tool_result_says_how_long_the_call_ran() {
+    let slow = Tool::new("slow", "Sleeps.").run_json(json!({"type":"object"}), |_, _| async {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        Ok("done")
+    });
+    let p = ScriptedProvider::new().call("slow", json!({})).text("ok");
+    let s = runtime(&p, mem()).session(&Agent::new("x").tool(slow), SessionId::new());
+    let mut events = s.subscribe();
+    s.prompt("go").await.unwrap().wait().await.unwrap();
+    let mut ran = None;
+    while let Ok(e) = events.try_recv() {
+        if let Event::ActionResult { duration_ms, .. } = e {
+            ran = Some(duration_ms);
+        }
+    }
+    assert!(ran.unwrap() >= 30, "{ran:?}");
+}
+
+#[tokio::test]
+async fn status_estimates_the_context_as_a_step_would_before_any_reply() {
+    let started = Arc::new(Mutex::new(None));
+    let s2 = started.clone();
+    let p = ScriptedProvider::new().text("ok");
+    let agent = Agent::new("Be brief.").tool(echo("echo"));
+    let rt = runtime(&p, mem());
+    let s = rt.session(&agent, SessionId::new());
+    s.history().await.unwrap();
+    let before = s.status().context_tokens;
+    let mut events = s.subscribe();
+    s.prompt("").await.unwrap().wait().await.unwrap();
+    while let Ok(e) = events.try_recv() {
+        if let Event::StepStarted { context_tokens, .. } = e {
+            *s2.lock().unwrap() = Some(context_tokens);
+        }
+    }
+    // The tools count before the first step too; an empty message adds only its framing.
+    let step = started.lock().unwrap().unwrap();
+    assert!(
+        before > 0 && step >= before && step - before <= 8,
+        "{before} {step}"
+    );
+}
+
 #[tokio::test]
 async fn tool_call_hooks_chain_deny_stops_and_result_short_circuits() {
     let ran = Arc::new(AtomicUsize::new(0));
@@ -1258,6 +1383,7 @@ async fn hook_cx_writes_state_notes_and_custom_records_at_safe_points() {
             "header",
             "user",
             "assistant",
+            "call",
             "tool",
             "state",
             "state",
@@ -1265,7 +1391,8 @@ async fn hook_cx_writes_state_notes_and_custom_records_at_safe_points() {
             "custom",
             "note",
             "note",
-            "assistant"
+            "assistant",
+            "call"
         ]
     );
     assert_eq!(
@@ -1322,10 +1449,12 @@ async fn tool_custom_records_come_with_the_result_and_follow_it_in_the_tree() {
             "header",
             "user",
             "assistant",
+            "call",
             "tool",
             "custom",
             "custom",
-            "assistant"
+            "assistant",
+            "call"
         ]
     );
     let call_id = p.requests()[1]

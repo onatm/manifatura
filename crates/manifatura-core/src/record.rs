@@ -123,6 +123,13 @@ pub enum Record {
         /// The message.
         message: Message,
     },
+    /// A model call: its model, usage and timing, recorded after its reply. The context's size is
+    /// measured from the latest one on the branch.
+    ModelCall {
+        /// The call.
+        #[serde(flatten)]
+        call: crate::types::ModelCall,
+    },
     /// `null` removes the key.
     State {
         /// The state key.

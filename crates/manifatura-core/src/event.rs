@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::types::{Message, Usage};
+use crate::types::{Message, ModelCall, Usage};
 
 /// How a turn ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,9 +83,10 @@ pub enum Event {
         turn: String,
         /// The message, as recorded.
         message: Message,
-        /// The model call's usage, for a reply; `None` for tool results.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        usage: Option<Usage>,
+        /// The model call that wrote it, for a reply: its model, usage and timing; `None` for
+        /// tool results.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call: Option<ModelCall>,
     },
     /// A tool call starts running.
     #[serde(rename = "action.started")]
@@ -123,6 +124,10 @@ pub enum Event {
         output: String,
         /// Whether the call failed or was denied.
         is_error: bool,
+        /// Milliseconds the call ran, from [`Event::ActionStarted`] (after any approval) to its
+        /// result; `0` for a call denied before it ran.
+        #[serde(default)]
+        duration_ms: u64,
     },
     /// Custom data a hook ([`HookCx::custom`](crate::HookCx::custom)) or a tool
     /// ([`ToolCx::custom`](crate::ToolCx::custom)) recorded. It is in the session records too,
