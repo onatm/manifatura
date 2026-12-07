@@ -1688,6 +1688,110 @@ async fn the_status_tells_what_the_session_recorded_from_what_it_inherits() {
 }
 
 #[tokio::test]
+async fn provider_state_goes_back_only_to_the_model_that_wrote_it() {
+    let thought = |text: &str, sig: &str| {
+        reply(
+            vec![
+                Content::Thinking {
+                    text: text.into(),
+                    native: Some(Native::new(sig)),
+                },
+                Content::text("ok"),
+            ],
+            StopReason::Stop,
+        )
+    };
+    let p = ScriptedProvider::new()
+        .respond(thought("seen", "sig-1"))
+        .respond(thought("", "hidden"))
+        .text("a")
+        .text("b");
+    let rt = runtime(&p, mem());
+    let s = rt.session(&Agent::new("x").model("m"), SessionId::new());
+    for ask in ["one", "two", "three"] {
+        s.prompt(ask).await.unwrap().wait().await.unwrap();
+    }
+    let thinking = |req: &ModelRequest| -> Vec<(String, Option<String>)> {
+        req.messages
+            .iter()
+            .flat_map(|m| &m.content)
+            .filter_map(|c| match c {
+                Content::Thinking { text, native } => Some((
+                    text.clone(),
+                    native.as_ref().map(|n| n.as_str().unwrap().to_string()),
+                )),
+                _ => None,
+            })
+            .collect()
+    };
+    // The model that wrote it gets it all back, and its origin is stored with it.
+    assert_eq!(
+        thinking(&p.requests()[2]),
+        [
+            ("seen".to_string(), Some("sig-1".to_string())),
+            (String::new(), Some("hidden".to_string()))
+        ]
+    );
+    let stored = s.history().await.unwrap();
+    let Content::Thinking { native, .. } = &stored[1].content[0] else {
+        panic!("{stored:?}")
+    };
+    assert_eq!(native.as_ref().unwrap().origin.as_deref(), Some("m"));
+
+    // Another model gets the readable text only; hidden reasoning is left out.
+    s.set_model("n").await.unwrap();
+    s.prompt("four").await.unwrap().wait().await.unwrap();
+    assert_eq!(thinking(&p.requests()[3]), [("seen".to_string(), None)]);
+}
+
+#[test]
+fn a_signature_stored_before_provider_state_had_an_origin_still_reads() {
+    let c: Content =
+        serde_json::from_value(json!({"type": "thinking", "text": "t", "signature": "abc"}))
+            .unwrap();
+    let Content::Thinking {
+        native: Some(n), ..
+    } = c
+    else {
+        panic!()
+    };
+    assert_eq!((n.origin, n.data), (None, json!("abc")));
+}
+
+#[tokio::test]
+async fn an_effort_changed_mid_session_is_marked_where_it_changed() {
+    let p =
+        ScriptedProvider::new().fallback(|_| reply(vec![Content::text("ok")], StopReason::Stop));
+    let store = mem();
+    let rt = runtime(&p, store.clone());
+    let agent = Agent::new("x").model("m").reasoning(Effort::Low);
+    let s = rt.session(&agent, SessionId::new());
+    s.prompt("one").await.unwrap().wait().await.unwrap();
+    s.set_reasoning(Effort::High).await.unwrap();
+    s.set_reasoning(Effort::High).await.unwrap();
+    s.prompt("two").await.unwrap().wait().await.unwrap();
+    let last = p.requests().last().unwrap().clone();
+    assert_eq!(last.reasoning, Some(Effort::High));
+    let shape: Vec<String> = last
+        .messages
+        .iter()
+        .map(|m| match &m.content[0] {
+            Content::EffortChange { from, to } => format!("{from:?}->{to:?}"),
+            _ => m.text(),
+        })
+        .collect();
+    assert_eq!(shape, ["one", "ok", "Some(Low)->Some(High)", "two"]);
+    // The marker is for requests only: the session stores none.
+    assert_eq!(s.history().await.unwrap().len(), 4);
+
+    // Reopened, the change is where it was: a request never moves one.
+    let again = runtime(&p, store).session(&agent, s.id().clone());
+    again.prompt("three").await.unwrap().wait().await.unwrap();
+    let reopened = p.requests().last().unwrap().clone();
+    assert_eq!(reopened.messages[..4], last.messages[..4]);
+}
+
+#[tokio::test]
 async fn an_effort_the_model_does_not_take_fails_before_it_is_sent() {
     let efforts = Reasoning::Efforts(vec![Effort::Low, Effort::High]);
     let p = ScriptedProvider::new()

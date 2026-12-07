@@ -255,8 +255,9 @@ impl Replay<'_> {
                         // Reasoning goes back only as the encrypted item the API gave us.
                         Content::Thinking {
                             text,
-                            signature: Some(enc),
-                        } => {
+                            native: Some(native),
+                        } if native.as_str().is_some() => {
+                            let enc = native.as_str().unwrap_or_default();
                             let summary: Vec<Value> = if text.is_empty() {
                                 Vec::new()
                             } else {
@@ -561,7 +562,7 @@ impl Responses {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifatura_core::ToolChoice;
+    use manifatura_core::{Native, ToolChoice};
 
     fn req() -> ModelRequest {
         ModelRequest::new(
@@ -574,7 +575,7 @@ mod tests {
                     vec![
                         Content::Thinking {
                             text: "t".into(),
-                            signature: Some("enc".into()),
+                            native: Some(Native::new("enc")),
                         },
                         Content::ToolCall {
                             id: "c1".into(),

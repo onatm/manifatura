@@ -45,12 +45,13 @@ pub enum Content {
     },
     /// The model's reasoning before it answers.
     Thinking {
-        /// The reasoning, as the model wrote it.
+        /// The reasoning, as the model wrote it; empty when the provider keeps it hidden.
         text: String,
-        /// An opaque token some providers need to accept the reasoning back; `None` when the
-        /// provider sends none.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        signature: Option<String>,
+        /// What the provider needs back to accept the reasoning on a later request (a
+        /// signature, encrypted reasoning); `None` when it gives nothing. Only the model that
+        /// wrote it gets it back: see [`Native`].
+        #[serde(default, alias = "signature", skip_serializing_if = "Option::is_none")]
+        native: Option<Native>,
     },
     /// A call the model made.
     ToolCall {
@@ -78,6 +79,72 @@ pub enum Content {
         /// The image, base64-encoded.
         data: String,
     },
+    /// The reasoning effort changed here, mid-conversation. The runtime puts one in a
+    /// [`Role::System`] message of a request, right after the message the change followed, in
+    /// the same place on every request; the session stores none. A provider that can change
+    /// effort mid-conversation without losing its prompt cache sends it as such, asks for the
+    /// first `from` at the start of the conversation, and sends `to` from here on; any other
+    /// provider skips it, as [`ModelRequest::reasoning`] already holds the effort in force.
+    EffortChange {
+        /// The effort before; `None` for the model's default.
+        from: Option<Effort>,
+        /// The effort from here on; `None` for the model's default.
+        to: Option<Effort>,
+    },
+}
+
+/// Provider state that rides on a block, opaque to everything but the provider that wrote it:
+/// a thinking block's signature, encrypted reasoning.
+///
+/// The runtime sets `origin` to the model that wrote it (the request's `model`, as
+/// `provider/model-id` through a registry), and sends it back only to that model. Sent to
+/// another model, the block keeps its readable text and loses this, and a block with neither
+/// is left out. A provider builds one with [`Native::new`] and finds its data in `data`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct Native {
+    /// The model that wrote it; `None` until the runtime records it, and for state saved before
+    /// it was recorded, which then goes back to no model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// The provider's data.
+    pub data: Value,
+}
+
+impl Native {
+    /// State a provider wrote, whose origin the runtime fills in.
+    pub fn new(data: impl Into<Value>) -> Self {
+        Self {
+            origin: None,
+            data: data.into(),
+        }
+    }
+
+    /// The data as a string, for providers whose state is one.
+    pub fn as_str(&self) -> Option<&str> {
+        self.data.as_str()
+    }
+}
+
+/// Reads both a `Native` and the bare `signature` string sessions stored before it, which has
+/// no origin.
+impl<'de> Deserialize<'de> for Native {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Either {
+            Signature(String),
+            Native {
+                #[serde(default)]
+                origin: Option<String>,
+                data: Value,
+            },
+        }
+        Ok(match Either::deserialize(d)? {
+            Either::Signature(s) => Native::new(s),
+            Either::Native { origin, data } => Native { origin, data },
+        })
+    }
 }
 
 impl Content {

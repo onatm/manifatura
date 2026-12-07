@@ -36,6 +36,41 @@ pub(crate) struct Live {
     pub summary: Option<String>,
     /// Provider-reported tokens for the context up to `.1` messages.
     pub measured: Option<(u64, usize)>,
+    /// Where the effort changed after the conversation began: after the message with entry id
+    /// `.0`, from `.1` to `.2`. Changes stay where they were made, so a request sends them in
+    /// the same place every time.
+    pub effort_changes: Vec<(String, Option<Effort>, Option<Effort>)>,
+}
+
+/// Where the effort changed along `path`, in log order: each change after the last message of
+/// the path logged before it. A change before any message is the effort the conversation
+/// starts at, not a change.
+fn effort_changes(
+    entries: &[Entry],
+    path: &[&Entry],
+) -> Vec<(String, Option<Effort>, Option<Effort>)> {
+    let on_path: HashSet<&str> = path.iter().map(|e| e.id.as_str()).collect();
+    let mut after: Option<&str> = None;
+    let mut effort = None;
+    let mut changes = Vec::new();
+    for e in entries {
+        match &e.record {
+            Record::Message { .. } if on_path.contains(e.id.as_str()) => after = Some(&e.id),
+            Record::ModelChange {
+                reasoning: Some(to),
+                ..
+            } => {
+                if let Some(after) = after
+                    && effort != Some(*to)
+                {
+                    changes.push((after.to_string(), effort, Some(*to)));
+                }
+                effort = Some(*to);
+            }
+            _ => {}
+        }
+    }
+    changes
 }
 
 /// The tree entries from the first to `leaf`, without meta records.
@@ -73,10 +108,12 @@ impl Live {
         for e in entries.iter().filter(|e| e.record.is_meta()) {
             live.apply(e);
         }
-        for e in path_to(entries, leaf) {
+        let path = path_to(entries, leaf);
+        for e in &path {
             live.apply(e);
         }
         live.repair_dangling();
+        live.effort_changes = effort_changes(entries, &path);
         live
     }
 
@@ -117,6 +154,12 @@ impl Live {
                     self.model = model.clone();
                 }
                 if reasoning.is_some() {
+                    if let Some(after) = self.ids.last().filter(|id| !id.is_empty())
+                        && *reasoning != self.reasoning
+                    {
+                        self.effort_changes
+                            .push((after.clone(), self.reasoning, *reasoning));
+                    }
                     self.reasoning = *reasoning;
                 }
             }
@@ -124,6 +167,26 @@ impl Live {
             // The projection's leaf; an append never applies one.
             Record::Header { .. } | Record::Custom { .. } | Record::Branch { .. } => {}
         }
+    }
+
+    /// The messages for a request: the context, with a [`Content::EffortChange`] where the
+    /// effort changed while the session was open. `inherited` is the effort when the session
+    /// chose none (the agent's).
+    pub fn request_messages(&self, inherited: Option<Effort>) -> Vec<Message> {
+        let mut out = self.messages.clone();
+        // From the last, so earlier positions stay put; a change whose message a compaction
+        // replaced is behind the summary.
+        for (after, from, to) in self.effort_changes.iter().rev() {
+            let Some(i) = self.ids.iter().position(|id| id == after) else {
+                continue;
+            };
+            let change = Content::EffortChange {
+                from: from.or(inherited),
+                to: to.or(inherited),
+            };
+            out.insert(i + 1, Message::new(Role::System, vec![change]));
+        }
+        out
     }
 
     fn push(&mut self, message: Message, id: String) {
@@ -240,6 +303,7 @@ pub fn estimate_tokens(m: &Message) -> u64 {
             Content::ToolCall { name, input, .. } => name.len() + input.to_string().len(),
             Content::ToolResult { output, .. } => output.len(),
             Content::Image { .. } => 6_000,
+            Content::EffortChange { .. } => 0,
         })
         .sum();
     chars_to_tokens(chars) + 4

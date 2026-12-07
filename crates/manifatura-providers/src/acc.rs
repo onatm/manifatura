@@ -1,8 +1,8 @@
 //! Accumulates streamed blocks into the final assistant message.
 
 use manifatura_core::{
-    Content, ErrorKind, Message, Phase, ProviderError, Response, Role, StopReason, TEXT_INPUT,
-    Usage,
+    Content, ErrorKind, Message, Native, Phase, ProviderError, Response, Role, StopReason,
+    TEXT_INPUT, Usage,
 };
 use serde_json::Value;
 
@@ -86,7 +86,10 @@ impl Acc {
                 }
                 Block::Text { .. } => None,
                 Block::Thinking { text, signature } => (!text.is_empty() || signature.is_some())
-                    .then_some(Content::Thinking { text, signature }),
+                    .then_some(Content::Thinking {
+                        text,
+                        native: signature.map(Native::new),
+                    }),
                 Block::Tool {
                     id,
                     name,
