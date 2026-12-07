@@ -349,8 +349,10 @@ impl GrammarSyntax {
     }
 }
 
-/// Tokens a model call used, as the provider reports them; zeros when it reports none.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Tokens a model call used, as the provider reports them; zeros when it reports none. The
+/// fields past the token counts are filled only from what the provider reports: manifatura
+/// prices nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     /// Input tokens processed afresh, not counting those read from or written to a cache.
     pub input: u64,
@@ -362,15 +364,66 @@ pub struct Usage {
     /// Input tokens written to the provider's prompt cache.
     #[serde(default)]
     pub cache_write: u64,
+    /// The part of `cache_write` kept for the provider's longer lifetime (Anthropic's one hour),
+    /// which costs more.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_long: u64,
+    /// What the provider says the call cost, in picodollars (millionths of a millionth of a US
+    /// dollar); `None` when it says nothing. A reported zero is a free call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<u64>,
+    /// The service tier the provider says the call ran at, as it names it: `fast` (Anthropic's
+    /// fast mode), `priority`, `flex`, `default`, … `None` when it says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl std::ops::AddAssign for Usage {
+    /// Adds up the tokens and the costs reported (a sum of the calls that reported one), and keeps
+    /// a tier only while every call ran at it.
     fn add_assign(&mut self, o: Self) {
+        let first = *self == Self::default();
         self.input += o.input;
         self.output += o.output;
         self.cache_read += o.cache_read;
         self.cache_write += o.cache_write;
+        self.cache_write_long += o.cache_write_long;
+        self.cost = match (self.cost, o.cost) {
+            (Some(a), Some(b)) => Some(a + b),
+            (a, b) => a.or(b),
+        };
+        self.tier = if first || self.tier == o.tier {
+            o.tier
+        } else {
+            None
+        };
     }
+}
+
+/// How long a model call took, measured from sending the request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timing {
+    /// Milliseconds until the first token streamed (text, reasoning or a tool call); `None` when
+    /// none did before the response ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_token_ms: Option<u64>,
+    /// Milliseconds until the response ended.
+    pub total_ms: u64,
+}
+
+/// One model call: the model the request named, what it used and how long it took.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCall {
+    /// The model called, as the request named it.
+    pub model: String,
+    /// What it used.
+    pub usage: Usage,
+    /// How long it took.
+    pub timing: Timing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -642,4 +695,32 @@ pub enum StreamEvent {
     },
     /// The call ended, with its complete response.
     Done(Response),
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::Usage;
+
+    #[test]
+    fn usage_adds_up_the_costs_reported_and_keeps_a_tier_all_calls_share() {
+        let call = |cost: Option<u64>, tier: Option<&str>| Usage {
+            input: 1,
+            cost,
+            tier: tier.map(str::to_owned),
+            ..Usage::default()
+        };
+        let mut total = Usage::default();
+        total += call(Some(5), Some("fast"));
+        total += call(None, Some("fast"));
+        total += call(Some(7), Some("fast"));
+        assert_eq!(
+            (total.input, total.cost, total.tier.as_deref()),
+            (3, Some(12), Some("fast"))
+        );
+        total += call(None, Some("priority"));
+        assert_eq!(total.tier, None);
+        let mut none = Usage::default();
+        none += call(None, None);
+        assert_eq!(none.cost, None);
+    }
 }

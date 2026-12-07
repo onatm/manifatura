@@ -123,13 +123,12 @@ pub enum Record {
         /// The message.
         message: Message,
     },
-    /// What a model call used, recorded after its reply. The context's size is measured from the
-    /// latest one on the branch, and a session's spend adds up every one in the log.
-    Usage {
-        /// The model called, as the request named it.
-        model: String,
-        /// The tokens it used.
-        usage: crate::types::Usage,
+    /// A model call: its model, usage and timing, recorded after its reply. The context's size is
+    /// measured from the latest one on the branch.
+    ModelCall {
+        /// The call.
+        #[serde(flatten)]
+        call: crate::types::ModelCall,
     },
     /// `null` removes the key.
     State {

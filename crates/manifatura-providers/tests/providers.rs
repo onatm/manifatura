@@ -185,7 +185,8 @@ async fn openai_streams_text_and_split_tool_calls() {
             input: 20,
             output: 7,
             cache_read: 10,
-            cache_write: 0
+            cache_write: 0,
+            ..Usage::default()
         }
     );
     assert_eq!(
@@ -875,7 +876,8 @@ mod anthropic {
                 input: 12,
                 output: 6,
                 cache_read: 4000,
-                cache_write: 300
+                cache_write: 300,
+                ..Usage::default()
             }
         );
 

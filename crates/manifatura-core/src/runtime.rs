@@ -366,9 +366,6 @@ pub struct SessionStatus {
     pub context_tokens: u64,
     /// The model's context window, when known.
     pub context_window: Option<u32>,
-    /// What every model call of the session used, by model as each request named it: on every
-    /// branch, compacted or not, so it never goes down.
-    pub usage: BTreeMap<String, Usage>,
 }
 
 pub(crate) struct Shared {
@@ -584,7 +581,6 @@ impl Shared {
             prompt_tokens(&self.agent.instructions, &specs)
         });
         s.context_tokens = live.estimate(prompt);
-        s.usage = live.spent.clone();
     }
 
     pub(crate) fn cx(
