@@ -148,8 +148,6 @@ New: the test helpers, moved out of `manifatura-core`.
 
 - `Local`: a dropped `Process` stops its command and everything it started. Before, a command run with `exec` kept running, and a program from `spawn` left what it started.
 
-## 0.11.0
-
 ### rho
 
 - rho builds on manifatura 0.11. The session format started again in 0.9: sessions saved by a rho before that no longer open.
