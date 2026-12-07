@@ -152,7 +152,7 @@ New: the test helpers, moved out of `manifatura-core`.
 
 ### rho
 
-- rho builds on manifatura 0.8, whose session format starts again: sessions saved by an earlier rho no longer open.
+- rho builds on manifatura 0.9, whose session format starts again: sessions saved by an earlier rho no longer open.
 - An effort of `default` sends none, so the model reasons at its own. It comes first in `/models` and `/effort`, a model moved to starts at it, and a session can go back to it. The other levels are the ones the model takes.
 - rho connects several providers at once: OpenAI (a ChatGPT plan or an API key), Anthropic, OpenRouter (each with a key, saved or from the environment) and an OpenAI-compatible server. `/models` lists every connected provider's models as `<provider>/<model id>`, and choosing one switches provider mid-session. Connections are saved in `connections.json`, and `/connect` lists each provider with how it is connected and a way to disconnect it; `rho auth logout` disconnects them all. `openai.json` is no longer read: connect again once.
 - `/connect` and `rho auth login` connect to an OpenAI-compatible server, such as llama.cpp's `llama-server` or vLLM: its URL and, if it needs one, a key. rho checks that the server lists models before keeping it, uses its only model when it has one, and takes the context window from llama.cpp.
@@ -191,6 +191,14 @@ New: the test helpers, moved out of `manifatura-core`.
 - A failed `update_plan` no longer changes the sidebar's plan, live or resumed; a running subagent with one call says "1 call"; `/theme` recolours plans already on the screen.
 - The task panel's highlight stays on its task when a command finishes and the list reorders.
 - Quitting while a subagent is shown leaves the session's own transcript in the shell; a block above the screen changing height no longer moves what a scrolled-up reader sees; `/models` and `/effort` say rho is still connecting instead of doing nothing.
+
+## 0.9.0
+
+### manifatura-core
+
+#### Breaking
+
+- `Session::set_reasoning` takes an `Option<Effort>`: `None` goes back to the model's default effort, over the agent's, and sends none. `Record::ModelChange`'s `reasoning` is an `Option<Option<Effort>>` (absent leaves it unchanged, `null` is the default), and `SessionStatus::session_reasoning` says which.
 
 ## 0.8.0
 
