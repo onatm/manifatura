@@ -1,4 +1,5 @@
-//! File tools (`read`, `grep`, `glob`, `apply_patch`) and managed commands ([`exec`]).
+//! File tools (`read`, `grep`, `glob`, `apply_patch`), managed commands ([`exec`]) and, with
+//! the `fetch` feature, web pages (`fetch`).
 //! Each acts through the session's [`Env`], so
 //! the same tools run wherever the env points: locally, in a sandbox, or on a host that
 //! implements it. [`Local`] (`local` feature, on by default) is the env on this machine.
@@ -15,6 +16,9 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod exec;
+#[cfg(feature = "fetch")]
+#[cfg_attr(docsrs, doc(cfg(feature = "fetch")))]
+pub mod fetch;
 mod files;
 #[cfg(feature = "local")]
 mod local;
@@ -29,6 +33,8 @@ use std::path::{Path, PathBuf};
 
 use manifatura_core::{Env, Tool};
 
+#[cfg(feature = "fetch")]
+pub use fetch::web_fetch;
 pub use files::read;
 #[cfg(feature = "local")]
 pub use local::Local;

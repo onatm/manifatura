@@ -13,6 +13,10 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 - `Exec::types_into_escalated` takes the tool's name and input (`types_into_escalated(&call.name, &call.input, session)`) in place of a `ToolCall`, as `is_escalation` does, so a policy can ask it about an action.
 
+#### Added
+
+- `web_fetch` (the `fetch` feature, `tools::fetch::WebFetch`): a web page by URL, as Markdown, a part at a time with `offset`. It upgrades `http` to HTTPS, reads 10 MB at most, and never connects to a loopback, private or link-local address, checking the addresses it connects to (`WebFetch::private_hosts(true)` allows them). It follows redirects itself and asks the hooks before one to another host, as `Authorize<Redirect>`, so a policy decides it as a fetch of where it goes.
+
 ## 0.11.0
 
 ### manifatura-core
