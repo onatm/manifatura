@@ -554,3 +554,54 @@ fn env_key(key: &str) -> Option<String> {
 fn env_or(key: &str, default: &str) -> String {
     env_key(key).unwrap_or_else(|| default.to_string())
 }
+
+/// A cost in US dollars as a provider wrote it (`0.0012`, `1.2e-5`), in picodollars: read from its
+/// decimal text, never through arithmetic on a float. A part below a picodollar is rounded to
+/// the nearest; `None` for a negative or unreadable amount.
+#[cfg(feature = "openai")]
+pub(crate) fn picodollars(n: &serde_json::Number) -> Option<u64> {
+    let text = n.to_string();
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((m, e)) => (m.to_owned(), e.parse::<i32>().ok()?),
+        None => (text, 0),
+    };
+    if mantissa.starts_with('-') {
+        return None;
+    }
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((&mantissa, ""));
+    let digits = format!("{whole}{fraction}");
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // The amount is digits × 10^(exponent − fraction length) dollars: shift to picodollars.
+    let shift = exponent - fraction.len() as i32 + 12;
+    let value: u128 = digits.parse().ok()?;
+    let pico = if shift >= 0 {
+        value.checked_mul(10u128.checked_pow(shift as u32)?)?
+    } else {
+        let div = 10u128.checked_pow((-shift) as u32)?;
+        (value + div / 2) / div
+    };
+    u64::try_from(pico).ok()
+}
+
+#[cfg(all(test, feature = "openai"))]
+mod cost_tests {
+    use super::picodollars;
+
+    fn pico(json: &str) -> Option<u64> {
+        picodollars(&serde_json::from_str(json).unwrap())
+    }
+
+    #[test]
+    fn a_reported_cost_reads_exactly_in_picodollars() {
+        assert_eq!(pico("0.0012"), Some(1_200_000_000));
+        assert_eq!(pico("0.95"), Some(950_000_000_000));
+        assert_eq!(pico("0"), Some(0));
+        assert_eq!(pico("3"), Some(3_000_000_000_000));
+        assert_eq!(pico("1.2e-5"), Some(12_000_000));
+        assert_eq!(pico("0.0000000000004"), Some(0));
+        assert_eq!(pico("0.0000000000006"), Some(1));
+        assert_eq!(pico("-0.1"), None);
+    }
+}

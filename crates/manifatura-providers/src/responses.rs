@@ -506,6 +506,9 @@ impl Responses {
                         .saturating_sub(cached);
                     acc.usage.cache_read = cached;
                     acc.usage.output = u["output_tokens"].as_u64().unwrap_or(0);
+                    if let Some(tier) = v["response"]["service_tier"].as_str() {
+                        acc.usage.tier = Some(tier.to_owned());
+                    }
                     acc.stop = Some(if ty == "response.incomplete" {
                         StopReason::Length
                     } else if acc.has_tools() {
