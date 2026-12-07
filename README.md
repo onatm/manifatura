@@ -79,6 +79,7 @@ manifatura needs Rust 1.91 or newer. `Local` runs commands on Unix: Linux and ma
 | `policy` | no | `manifatura::policy`: allow, ask and deny rules for actions and the resources they act on: commands, paths, hosts |
 | `sandbox` | no | `manifatura::sandbox`: an env whose commands run in a sandbox (macOS Seatbelt, Linux bubblewrap), writing only to the workspace, without the network |
 | `pty` | no | Terminals for `Local`; managed commands in `tools::exec` also run without a terminal |
+| `fetch` | no | `manifatura::tools::fetch`: `web_fetch`, a web page as Markdown, public hosts only, asking before a redirect to another host |
 | `mcp` | no | `manifatura::mcp`: MCP servers' tools, over stdio or HTTP |
 | `mcp-oauth` | no | `manifatura::mcp::oauth`: signing in to MCP servers that ask for OAuth |
 | `testing` | no | `manifatura::testing`: a scripted provider for tests |

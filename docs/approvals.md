@@ -107,8 +107,10 @@ let policy = Policy::new()
 let agent = Agent::new("…")
     .hooks(policy.hide_denied())
     .hooks(policy.tool_calls(&approvals))
-    .hooks(policy.authorize(&approvals, |c: &Connect| {
-        Action::new("connect", json!({ "url": c.url })).summary(format!("connect to {}", c.url))
+    // A redirect `web_fetch` asks about is decided as a fetch of where it goes.
+    .hooks(policy.authorize(&approvals, |r: &tools::fetch::Redirect| {
+        Action::new("web_fetch", json!({ "url": r.to }))
+            .summary(format!("follow a redirect from {} to {}", r.from, r.to))
     }));
 ```
 

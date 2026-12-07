@@ -17,6 +17,7 @@
 //! | `skills` (default) | [`skills`]: [Agent Skills](https://agentskills.io), a catalog for the prompt and a `skill` tool |
 //! | `mcp` | [`mcp`]: MCP servers' tools, over stdio or HTTP |
 //! | `pty` | Terminal support for [`tools::Local`]. [`tools::exec`] runs commands without a terminal with just `tools`. |
+//! | `fetch` | `web_fetch` in [`tools::fetch`]: a web page as Markdown, asking before it follows a redirect to another host. |
 //! | `mcp-oauth` | `mcp::oauth`: signing in to MCP servers that ask for OAuth |
 //! | `policy` | [`policy`]: allow, ask and deny rules for actions and the resources they act on (commands, paths, hosts), asking through [`kit::Approvals`] |
 //! | `snapshots` | [`snapshots`]: the files as each turn found them, in a git repository of their own, to restore later |
