@@ -152,7 +152,7 @@ New: the test helpers, moved out of `manifatura-core`.
 
 ### rho
 
-- rho builds on manifatura 0.9, whose session format starts again: sessions saved by an earlier rho no longer open.
+- rho builds on manifatura 0.10. The session format started again in 0.9: sessions saved by a rho before that no longer open.
 - An effort of `default` sends none, so the model reasons at its own. It comes first in `/models` and `/effort`, a model moved to starts at it, and a session can go back to it. The other levels are the ones the model takes.
 - rho connects several providers at once: OpenAI (a ChatGPT plan or an API key), Anthropic, OpenRouter (each with a key, saved or from the environment) and an OpenAI-compatible server. `/models` lists every connected provider's models as `<provider>/<model id>`, and choosing one switches provider mid-session. Connections are saved in `connections.json`, and `/connect` lists each provider with how it is connected and a way to disconnect it; `rho auth logout` disconnects them all. `openai.json` is no longer read: connect again once.
 - `/connect` and `rho auth login` connect to an OpenAI-compatible server, such as llama.cpp's `llama-server` or vLLM: its URL and, if it needs one, a key. rho checks that the server lists models before keeping it, uses its only model when it has one, and takes the context window from llama.cpp.
@@ -191,6 +191,27 @@ New: the test helpers, moved out of `manifatura-core`.
 - A failed `update_plan` no longer changes the sidebar's plan, live or resumed; a running subagent with one call says "1 call"; `/theme` recolours plans already on the screen.
 - The task panel's highlight stays on its task when a command finishes and the list reorders.
 - Quitting while a subagent is shown leaves the session's own transcript in the shell; a block above the screen changing height no longer moves what a scrolled-up reader sees; `/models` and `/effort` say rho is still connecting instead of doing nothing.
+
+## 0.10.0
+
+### manifatura-core
+
+#### Breaking
+
+- `Event::MessageAppended` carries `call: Option<ModelCall>` (the model, its usage and timing) in place of `usage`.
+- `Usage` is no longer `Copy`: it has `cost` (what the provider says the call cost, in picodollars), `tier` (the service tier the provider says it ran at, such as `fast` or `priority`) and `cache_write_long` (the part of `cache_write` kept for the longer cache lifetime). manifatura prices nothing: these come only from the provider. Adding usages adds the costs reported and keeps a tier only while every call shares it.
+
+#### Changes
+
+- Each model call is recorded beside its reply as `Record::ModelCall`: its model, usage and `Timing` (milliseconds to the first token and to the end of the response). A call stopped partway is recorded too when the provider reported any usage.
+- `Event::ActionResult` has `duration_ms`: how long the call ran, after any approval.
+- `SessionStatus::context_tokens` is the number `Event::StepStarted` gives, measured up to the last reply and estimated after it. It is updated as soon as a reply is recorded, and is still measured after reopening a session or moving to another branch. Before the first request it counts the agent's tools too.
+
+### manifatura-providers
+
+#### Changes
+
+- A call's `Usage` has what the provider reports beyond tokens: OpenRouter's `cost` (in picodollars, read exactly from the number it sends), the service tier (Anthropic's fast mode as `fast`, else its `service_tier`; OpenAI's and OpenRouter's `service_tier`), and Anthropic's one-hour cache writes as `cache_write_long`.
 
 ## 0.9.0
 
