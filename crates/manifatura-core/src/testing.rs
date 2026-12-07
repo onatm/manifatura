@@ -7,6 +7,7 @@ use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 use serde_json::Value;
 
+use crate::model::ModelInfo;
 use crate::provider::{Abort, Provider};
 use crate::types::{
     Content, ErrorKind, Message, ModelRequest, Response, Role, StopReason, StreamEvent, Usage,
@@ -35,6 +36,7 @@ struct Inner {
     script: VecDeque<Script>,
     fallback: Option<Script>,
     requests: Vec<ModelRequest>,
+    models: Vec<ModelInfo>,
 }
 
 impl ScriptedProvider {
@@ -85,6 +87,13 @@ impl ScriptedProvider {
         self
     }
 
+    /// Serves a model described by `info`: [`Provider::model_info`] and [`Provider::models`]
+    /// answer with it.
+    pub fn model(self, info: ModelInfo) -> Self {
+        self.inner.lock().unwrap().models.push(info);
+        self
+    }
+
     /// Every request the provider was sent, in order.
     pub fn requests(&self) -> Vec<ModelRequest> {
         self.inner.lock().unwrap().requests.clone()
@@ -125,5 +134,17 @@ impl Provider for ScriptedProvider {
 
     fn default_model(&self) -> Option<String> {
         Some("scripted".into())
+    }
+
+    fn model_info(&self, model: &str) -> Option<ModelInfo> {
+        let inner = self.inner.lock().unwrap();
+        inner.models.iter().find(|m| m.id == model).cloned()
+    }
+
+    fn models(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<Vec<ModelInfo>, crate::ProviderError>> {
+        let models = self.inner.lock().unwrap().models.clone();
+        Box::pin(async move { Ok(models) })
     }
 }
