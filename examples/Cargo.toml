@@ -11,7 +11,10 @@ repository.workspace = true
 manifatura = { workspace = true, features = ["auth"] }
 schemars.workspace = true
 serde.workspace = true
-tokio = { workspace = true, features = ["rt", "macros", "io-std", "io-util"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "io-std", "io-util", "process", "time"] }
+
+[dev-dependencies]
+manifatura = { workspace = true, features = ["testing"] }
 
 [[example]]
 name = "hello"
@@ -36,3 +39,8 @@ path = "review-hook.rs"
 [[example]]
 name = "sign-in"
 path = "sign-in.rs"
+
+[[example]]
+name = "container-env"
+path = "container-env.rs"
+test = true

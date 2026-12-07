@@ -132,7 +132,7 @@ let env = tools::Local::new("/srv/checkouts/shop")?
 let rt = Runtime::builder().provider(providers::from_env()?).env(env).build();
 ```
 
-A sandbox, a container or a remote machine is another `Env` implementation; the tools do not change. Paths the model gives resolve against the env's working directory, and `Local` does not stop them leaving it: isolation belongs to the env.
+A sandbox, a container or a remote machine is another `Env` implementation; the tools do not change. Paths the model gives resolve against the env's working directory, and `Local` does not stop them leaving it: isolation belongs to the env. [Environments](environments.md) shows how to write one, with a Docker container as the example.
 
 ### A sandbox
 
