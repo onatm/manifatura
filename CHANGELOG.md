@@ -5,6 +5,14 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
+## Unreleased
+
+### manifatura-tools
+
+#### Breaking
+
+- `exec::is_escalation` takes the tool's name and input (`is_escalation(&call.name, &call.input)`) in place of a `ToolCall`, so code that decides other shapes of call, such as a policy's actions, can ask it too.
+
 ## 0.10.0
 
 ### manifatura-core

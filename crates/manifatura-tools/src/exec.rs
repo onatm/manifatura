@@ -726,11 +726,12 @@ struct ExecInput {
     max_output_tokens: Option<usize>,
 }
 
-/// Whether `call` asks to run a command outside the env's sandbox (`exec_command` with
-/// `sandbox_permissions: "require_escalated"`, offered with [`Exec::escalation`]): the calls an
-/// approval hook asks the user about.
-pub fn is_escalation(call: &ToolCall) -> bool {
-    call.name == EXEC_TOOL && call.input["sandbox_permissions"] == "require_escalated"
+/// Whether a call of the tool `name` with `input` asks to run a command outside the env's
+/// sandbox (`exec_command` with `sandbox_permissions: "require_escalated"`, offered with
+/// [`Exec::escalation`]): the calls an approval hook asks the user about. It takes the name and
+/// input, not a [`ToolCall`], so a policy deciding an action can ask it too.
+pub fn is_escalation(name: &str, input: &serde_json::Value) -> bool {
+    name == EXEC_TOOL && input["sandbox_permissions"] == "require_escalated"
 }
 
 /// What a sandbox's refusals print.
