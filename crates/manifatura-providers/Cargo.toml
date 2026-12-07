@@ -1,6 +1,6 @@
 [package]
 name = "manifatura-providers"
-description = "Model providers for manifatura: llama.cpp and other OpenAI-compatible servers, and OpenAI's Responses API."
+description = "Model providers for manifatura: llama.cpp and other OpenAI-compatible servers, OpenAI's Responses API, and Anthropic's Messages API."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,6 +16,8 @@ default = ["openai"]
 openai = []
 # OpenAI's Responses API, with pluggable credentials.
 responses = []
+# Anthropic's Messages API, with prompt caching.
+anthropic = []
 
 [dependencies]
 futures-util.workspace = true
