@@ -87,7 +87,7 @@ use manifatura::policy::{Decision, Policy, Rules};
 let rules: Rules = toml::from_str(&std::fs::read_to_string(".myapp/rules.toml")?)?;
 let policy = Policy::new()
     .rules(".myapp/rules.toml", &rules)?
-    .when(|call, _| manifatura::tools::exec::is_escalation(call), Decision::Ask)
+    .when(|call, _| manifatura::tools::exec::is_escalation(&call.name, &call.input), Decision::Ask)
     .tool_default("exec_command", Decision::Allow)   // sandboxed: no need to ask
     .tool_default("read", Decision::Allow)
     .default(Decision::Ask)

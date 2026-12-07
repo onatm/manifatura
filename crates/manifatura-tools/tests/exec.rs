@@ -221,15 +221,10 @@ fn escalation_adds_its_fields_only_when_on() {
     assert!(p.get("sandbox_permissions").is_some() && p.get("justification").is_some());
     assert!(p.get("cmd").is_some(), "the usual fields stay");
 
-    let call = |input: Value| manifatura_core::ToolCall {
-        id: "c".into(),
-        name: "exec_command".into(),
-        input,
-    };
-    assert!(is_escalation(&call(
-        json!({"cmd": "npm i", "sandbox_permissions": "require_escalated"})
-    )));
-    assert!(!is_escalation(&call(json!({"cmd": "ls"}))));
+    let escalated = json!({"cmd": "npm i", "sandbox_permissions": "require_escalated"});
+    assert!(is_escalation("exec_command", &escalated));
+    assert!(!is_escalation("exec_command", &json!({"cmd": "ls"})));
+    assert!(!is_escalation("other", &escalated), "only exec_command");
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
