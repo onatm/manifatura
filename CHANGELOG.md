@@ -24,6 +24,8 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 #### Breaking
 
 - `Request` asks about an `Action` (`request.action`) in place of a `ToolCall` (`request.call`). An `Action` is a tool call (`Action::from(&call)`, with its `call_id`) or one an app names (`Action::new("connect", input)`), with an `alias`, a `summary` to show a person, and the `grants` the code asking proposes. `Request::new` takes either.
+- `Request::remember: Option<String>` is now `Request::grants: Vec<String>`, one per grant, set with `Request::grants`.
+- `Approvals::gate(when, scope)` is now `Approvals::approve_by(when, scope)`, as the `approve_by` it mirrors.
 - The custom `approval` record names the action (`"action"`) in place of `"tool"`, and has a `call_id` only for a tool call. `record` takes the `Action`.
 
 ### manifatura-tools

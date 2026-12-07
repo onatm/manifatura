@@ -101,8 +101,8 @@ pub enum Answer {
     /// hook decides the scope: the tool for [`approve`], the exact call for [`approve_when`],
     /// whatever its `scope` function says for [`approve_by`].
     AllowAlways,
-    /// Allow this call, and keep what the request offers to remember
-    /// ([`Request::remember`], such as a rule) beyond this session. Where nothing is offered,
+    /// Allow this call, and keep the grants the request offers ([`Request::grants`], such as
+    /// a rule) beyond this session. Where none is offered,
     /// it is [`Answer::AllowAlways`]. Where the request offers [`places`](Request::places),
     /// it is kept in the first.
     AllowAndRemember,
@@ -232,9 +232,10 @@ pub struct Request {
     /// Why it asks, if there is more to say than the call: a rule that asks, the model's
     /// justification for running a command outside the sandbox.
     pub reason: Option<String>,
-    /// What [`Answer::AllowAndRemember`] keeps beyond the session (such as a rule like
-    /// `exec_command(git commit)`); `None` when there is nothing to offer.
-    pub remember: Option<String>,
+    /// The grants [`Answer::AllowAndRemember`] keeps beyond the session, such as rules like
+    /// `exec_command(git commit)`; empty when there is none to offer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<String>,
     /// Where it may be kept, such as `this workspace` or `everywhere`, for
     /// [`Answer::AllowAndRememberIn`]; empty when there is one place, or none to choose.
     #[serde(default)]
@@ -255,7 +256,7 @@ impl Request {
             scope: format!("{} {}", action.name, action.input),
             action,
             reason: None,
-            remember: None,
+            grants: Vec::new(),
             places: Vec::new(),
             agent: None,
         }
@@ -273,9 +274,9 @@ impl Request {
         self
     }
 
-    /// What "allow and remember" keeps beyond the session.
-    pub fn remember(mut self, what: impl Into<String>) -> Self {
-        self.remember = Some(what.into());
+    /// The grants "allow and remember" keeps beyond the session.
+    pub fn grants<S: Into<String>>(mut self, grants: impl IntoIterator<Item = S>) -> Self {
+        self.grants = grants.into_iter().map(Into::into).collect();
         self
     }
 
@@ -329,7 +330,7 @@ pub enum ApprovalEvent {
 /// use manifatura_kit::{Answer, ApprovalEvent, Approvals};
 ///
 /// let approvals = Approvals::new();
-/// let agent = Agent::new("…").hooks(approvals.gate(|call: &ToolCall| call.name == "exec_command", manifatura_kit::call_scope));
+/// let agent = Agent::new("…").hooks(approvals.approve_by(|call: &ToolCall| call.name == "exec_command", manifatura_kit::call_scope));
 ///
 /// let mut events = approvals.subscribe();
 /// # async {
@@ -432,7 +433,7 @@ impl Approvals {
     /// true; "always" allows later calls whose `scope` is the same, for the rest of the session
     /// (as [`approve_by`]). Each answer is recorded in the session as a custom `approval`
     /// record.
-    pub fn gate<P, K>(&self, when: P, scope: K) -> Hooks
+    pub fn approve_by<P, K>(&self, when: P, scope: K) -> Hooks
     where
         P: Fn(&ToolCall) -> bool + Send + Sync + 'static,
         K: Fn(&ToolCall) -> String + Send + Sync + 'static,

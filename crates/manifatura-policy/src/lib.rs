@@ -924,7 +924,7 @@ impl Policy {
                 }
                 if !remember.is_empty() {
                     let texts: Vec<String> = remember.iter().map(Rule::to_string).collect();
-                    request = request.remember(texts.join(", ")).places(places.clone());
+                    request = request.grants(texts).places(places.clone());
                 }
                 let answer = approvals.ask(request, cx.abort()).await;
                 record(&cx, &manifatura_kit::Action::from(&e.call), &answer);

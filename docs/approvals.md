@@ -1,6 +1,6 @@
 # Approvals
 
-An approval is a question to a person before an action happens: a tool call, or anything else the app asks about, such as a connection to a host ([`Authorize`](hooks.md#points-of-your-own)). `kit::approve` asks through a callback, for an app where the question and the answer happen in one place ([hooks](hooks.md#ask-before-a-tool-runs)). This guide covers the two pieces for the rest: `kit::Approvals`, pending requests any client can answer, and `manifatura-policy`, rules deciding which calls ask at all.
+An approval is a question to a person before an action happens: a tool call, or anything else the app asks about, such as a connection to a host ([`Authorize`](hooks.md#asking-hooks-from-a-tool)). `kit::approve` asks through a callback, for an app where the question and the answer happen in one place ([hooks](hooks.md#ask-before-a-tool-runs)). This guide covers the two pieces for the rest: `kit::Approvals`, pending requests any client can answer, and `manifatura-policy`, rules deciding which calls ask at all.
 
 ## Pending requests
 
@@ -14,7 +14,7 @@ let exec = tools::exec::Exec::new();
 let agent = Agent::new("…")
     .tools(exec.tools())
     .hooks(exec.hooks())
-    .hooks(approvals.gate(|_| true, kit::call_scope));
+    .hooks(approvals.approve_by(|_| true, kit::call_scope));
 
 // In a client:
 let mut events = approvals.subscribe();
@@ -29,7 +29,7 @@ while let Ok(e) = events.recv().await {
 approvals.answer(&id, Answer::Allow); // when the person chooses
 ```
 
-A `Request` carries the session, the `Action` asked about, its `scope` (what "always" allows for the rest of the session), an optional `reason` (why it asks) and an optional `remember` (what "allow and remember" keeps beyond the session) and its `places` (where it may be kept, to choose from; empty when there is one). An `Action` is a tool call (`Action::from(&call)`, with its `call_id`) or one the app names (`Action::new("connect", input)`), with an optional `summary` to show and the `grants` the code asking proposes, such as the host. The answers:
+A `Request` carries the session, the `Action` asked about, its `scope` (what "always" allows for the rest of the session), an optional `reason` (why it asks), the `grants` it offers (what "allow and remember" keeps beyond the session) and its `places` (where it may be kept, to choose from; empty when there is one). An `Action` is a tool call (`Action::from(&call)`, with its `call_id`) or one the app names (`Action::new("connect", input)`), with an optional `summary` to show and the `grants` the code asking proposes, such as the host. The answers:
 
 | Answer | Means |
 | --- | --- |
