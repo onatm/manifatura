@@ -47,8 +47,8 @@ pub mod title;
 mod tools;
 
 pub use approve::{
-    Answer, ApprovalEvent, Approvals, Request, approval_key, approve, approve_by, approve_when,
-    call_scope, denial, record,
+    Action, Answer, ApprovalEvent, Approvals, Request, approval_key, approve, approve_by,
+    approve_when, call_scope, denial, record,
 };
 pub use catalog::{CALL_TOOL, SEARCH_TOOL, catalog, unwrap_call};
 pub use compaction::Summarizer;
