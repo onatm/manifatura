@@ -875,9 +875,9 @@ impl Policy {
                 }
                 let v = policy.decide(&e.call, context);
                 match v.decision {
-                    Decision::Allow => return hook::Decision::Run(e),
+                    Decision::Allow => return hook::ToolDecision::Run(e),
                     Decision::Deny => {
-                        return hook::Decision::Deny(match &v.rule {
+                        return hook::ToolDecision::Deny(match &v.rule {
                             Some(r) => format!("the policy denies this call (rule {r})"),
                             None => "the policy denies this call".into(),
                         });
@@ -902,7 +902,7 @@ impl Policy {
                         .unwrap()
                         .contains(&(tree.clone(), key.clone()))
                 {
-                    return hook::Decision::Run(e);
+                    return hook::ToolDecision::Run(e);
                 }
                 let mut request = Request::new(cx.session_id().clone(), e.call.clone())
                     .scope(scope)
@@ -929,7 +929,7 @@ impl Policy {
                 let answer = approvals.ask(request, cx.abort()).await;
                 record(&cx, &e.call, &answer);
                 match answer {
-                    Answer::Deny(reason) => hook::Decision::Deny(denial(reason.as_deref())),
+                    Answer::Deny(reason) => hook::ToolDecision::Deny(denial(reason.as_deref())),
                     Answer::AllowAndRemember | Answer::AllowAndRememberIn(_)
                         if !remember.is_empty() =>
                     {
@@ -941,7 +941,7 @@ impl Policy {
                         // for the session, as "always" does.
                         if has_places && !place.as_ref().is_some_and(|p| places.contains(p)) {
                             hold_always(tree, key);
-                            return hook::Decision::Run(e);
+                            return hook::ToolDecision::Run(e);
                         }
                         // The rule joins as its place's source, so that source's limits hold
                         // for it now too.
@@ -966,15 +966,15 @@ impl Policy {
                                 save(&r, place.as_deref());
                             }
                         }
-                        hook::Decision::Run(e)
+                        hook::ToolDecision::Run(e)
                     }
                     Answer::AllowAlways
                     | Answer::AllowAndRemember
                     | Answer::AllowAndRememberIn(_) => {
                         hold_always(tree, key);
-                        hook::Decision::Run(e)
+                        hook::ToolDecision::Run(e)
                     }
-                    _ => hook::Decision::Run(e),
+                    _ => hook::ToolDecision::Run(e),
                 }
             }
         })

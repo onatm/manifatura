@@ -12,7 +12,7 @@ pub fn repair() -> Hooks {
         if let Some(tool) = tool {
             e.call.input = repair_input(std::mem::take(&mut e.call.input), tool.spec());
         }
-        hook::Decision::Run(e)
+        hook::ToolDecision::Run(e)
     })
 }
 

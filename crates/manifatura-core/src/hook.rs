@@ -9,9 +9,9 @@
 //!
 //! let agent = Agent::new("…").on(|e: hook::ToolCall, _cx| async move {
 //!     if e.call.name == "exec_command" {
-//!         return hook::Decision::Deny("no shell here".into());
+//!         return hook::ToolDecision::Deny("no shell here".into());
 //!     }
-//!     hook::Decision::Run(e)
+//!     hook::ToolDecision::Run(e)
 //! });
 //! ```
 //!
@@ -28,7 +28,7 @@
 //! | [`ModelError`] | [`Recover`] | the first `Retry` wins |
 //! | [`Response`] | `Response`: the assistant message, persisted afterwards | chained |
 //! | [`StepEnd`] | `()` | all run |
-//! | [`ToolCall`] | [`Decision`] | chained; `Deny` and `Result` stop |
+//! | [`ToolCall`] | [`ToolDecision`] | chained; `Deny` and `Result` stop |
 //! | [`ToolResult`] | `ToolResult`, persisted with the batch | chained |
 //! | [`TurnEnd`] | [`Next`] | the first `FollowUp` wins |
 //! | [`BeforeCompact`] | [`CompactDecision`] | chained; `Summary` and `Cancel` stop |
@@ -282,7 +282,7 @@ pub struct ToolCall {
 /// What happens to a tool call.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
-pub enum Decision {
+pub enum ToolDecision {
     /// Run it (possibly changed: another tool, other input; the call id is kept).
     Run(ToolCall),
     /// Do not run it; the reason goes back to the model as a tool error.
@@ -292,15 +292,15 @@ pub enum Decision {
 }
 
 impl HookEvent for ToolCall {
-    type Out = Decision;
-    fn next(out: Decision, _: Option<Self>) -> ControlFlow<Decision, Self> {
+    type Out = ToolDecision;
+    fn next(out: ToolDecision, _: Option<Self>) -> ControlFlow<ToolDecision, Self> {
         match out {
-            Decision::Run(e) => ControlFlow::Continue(e),
+            ToolDecision::Run(e) => ControlFlow::Continue(e),
             d => ControlFlow::Break(d),
         }
     }
-    fn finish(self) -> Decision {
-        Decision::Run(self)
+    fn finish(self) -> ToolDecision {
+        ToolDecision::Run(self)
     }
 }
 

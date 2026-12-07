@@ -9,6 +9,10 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 ### manifatura-core
 
+#### Breaking
+
+- `hook::Decision`, the answer to a `ToolCall` hook, is now `hook::ToolDecision`, named for its point as `CompactDecision` is, and apart from a policy's decisions.
+
 #### Changes
 
 - `HookEvent` is no longer sealed, and its `keep`, `next` and `finish` are documented: any type that implements it is a point hooks attach to, raised by the code that does the work with `HookCx::run` or `ToolCx::run`.

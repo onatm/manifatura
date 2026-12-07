@@ -24,7 +24,7 @@ struct Note {
 fn approve(tools: &'static [&'static str]) -> Hooks {
     Hooks::new().on(move |e: hook::ToolCall, _cx| async move {
         if !tools.contains(&e.call.name.as_str()) {
-            return hook::Decision::Run(e);
+            return hook::ToolDecision::Run(e);
         }
         let question = format!("\nallow {} {}? [y/N] ", e.call.name, e.call.input);
         let yes = tokio::task::spawn_blocking(move || {
@@ -36,9 +36,9 @@ fn approve(tools: &'static [&'static str]) -> Hooks {
         .await
         .unwrap_or(false);
         if yes {
-            hook::Decision::Run(e)
+            hook::ToolDecision::Run(e)
         } else {
-            hook::Decision::Deny("the user declined".into())
+            hook::ToolDecision::Deny("the user declined".into())
         }
     })
 }

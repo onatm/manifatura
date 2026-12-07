@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 use crate::compact::{CompactCx, CompactPlan, CompactReport, Compactor};
 use crate::context::{Live, prompt_tokens};
 use crate::event::{Event, Outcome};
-use crate::hook::{self, CompactDecision, Decision, Next, Recover};
+use crate::hook::{self, CompactDecision, Next, Recover, ToolDecision};
 use crate::hooks::HookCx;
 use crate::provider::Abort;
 use crate::record::{Entry, Record, StoreError};
@@ -509,15 +509,15 @@ async fn run_tools(
                 tool: tools.iter().find(|t| t.name() == call.name).cloned(),
             };
             match shared.hooks.run(e, cx).await {
-                Decision::Run(e) => {
+                ToolDecision::Run(e) => {
                     let mut c = e.call;
                     c.id = call.id.clone();
                     resolve(c, tools)
                 }
-                Decision::Deny(reason) => {
+                ToolDecision::Deny(reason) => {
                     Plan::Done(call.clone(), ToolResult::error(format!("denied: {reason}")))
                 }
-                Decision::Result(r) => Plan::Done(call.clone(), r),
+                ToolDecision::Result(r) => Plan::Done(call.clone(), r),
             }
         };
         plans.push(plan);

@@ -8,9 +8,9 @@ use manifatura::{Agent, hook};
 let agent = Agent::new("You are a coding agent.").on(|e: hook::ToolCall, _cx| async move {
     let command = e.call.input["cmd"].as_str().unwrap_or_default();
     if e.call.name == "exec_command" && command.contains("rm -rf") {
-        return hook::Decision::Deny("not here: delete files one at a time".into());
+        return hook::ToolDecision::Deny("not here: delete files one at a time".into());
     }
-    hook::Decision::Run(e)
+    hook::ToolDecision::Run(e)
 });
 ```
 
@@ -29,7 +29,7 @@ The event comes by value and the hook returns what the loop uses next, so a hook
 | `ModelError` | the provider's error and the attempt | `Recover::Retry` or `Recover::Fail` | the first `Retry` wins |
 | `Response` | the reply, its usage and stop reason | `Response`, then recorded | chained |
 | `StepEnd` | usage, estimated context tokens, the window | `()` | all run |
-| `ToolCall` | the call and the tool it names | `Decision`: `Run(call)`, `Deny(reason)` or `Result(result)` | chained; `Deny` and `Result` stop |
+| `ToolCall` | the call and the tool it names | `ToolDecision`: `Run(call)`, `Deny(reason)` or `Result(result)` | chained; `Deny` and `Result` stop |
 | `ToolResult` | the call and its result | `ToolResult`, then recorded | chained |
 | `TurnEnd` | the final reply and the turn's usage | `Next::Done` or `Next::FollowUp(text)` | the first `FollowUp` wins |
 | `BeforeCompact` | the compaction plan | `Proceed(plan)`, `Summary(text)` or `Cancel` | chained; `Summary` and `Cancel` stop |
@@ -99,7 +99,7 @@ fn audit() -> Hooks {
     Hooks::new()
         .on(|e: hook::ToolCall, cx| async move {
             println!("[{}] {} {}", cx.session_id(), e.call.name, e.call.input);
-            hook::Decision::Run(e)
+            hook::ToolDecision::Run(e)
         })
         .on(|e: hook::ToolResult, _cx| async move {
             println!("  → {} bytes{}", e.result.output.len(), if e.result.is_error { ", failed" } else { "" });

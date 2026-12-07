@@ -1327,22 +1327,22 @@ async fn tool_call_hooks_chain_deny_stops_and_result_short_circuits() {
         .tool(echo("real"))
         .on(|e: hook::ToolCall, _cx| async move {
             match e.call.input["mode"].as_str() {
-                Some("deny") => hook::Decision::Deny("not today".into()),
-                Some("stub") => hook::Decision::Result(ToolResult::ok("stubbed")),
+                Some("deny") => hook::ToolDecision::Deny("not today".into()),
+                Some("stub") => hook::ToolDecision::Result(ToolResult::ok("stubbed")),
                 Some("redirect") => {
                     let mut e = e;
                     e.call.name = "real".into();
                     e.call.id = "changed-id".into();
-                    hook::Decision::Run(e)
+                    hook::ToolDecision::Run(e)
                 }
-                _ => hook::Decision::Run(e),
+                _ => hook::ToolDecision::Run(e),
             }
         })
         .on(move |e: hook::ToolCall, _cx| {
             let ls = ls.clone();
             async move {
                 ls.lock().unwrap().push(e.call.name.clone());
-                hook::Decision::Run(e)
+                hook::ToolDecision::Run(e)
             }
         });
     let p = ScriptedProvider::new()
@@ -1391,7 +1391,7 @@ async fn tool_call_hooks_chain_deny_stops_and_result_short_circuits() {
 async fn tool_result_hooks_chain_for_every_result() {
     let agent = Agent::new("x")
         .tool(echo("a"))
-        .on(|_: hook::ToolCall, _cx| async { hook::Decision::Deny("no".into()) })
+        .on(|_: hook::ToolCall, _cx| async { hook::ToolDecision::Deny("no".into()) })
         .on(|mut e: hook::ToolResult, _cx| async move {
             e.result.output = format!("<{}>", e.result.output);
             e
@@ -1517,7 +1517,7 @@ async fn hook_cx_writes_state_notes_and_custom_records_at_safe_points() {
             cx.set_state("calls", cx.state::<u32>("calls").unwrap_or(0) + 1);
             cx.note("remember the rules");
             cx.custom("audit", json!({ "tool": e.call.name }));
-            hook::Decision::Run(e)
+            hook::ToolDecision::Run(e)
         });
     let p = ScriptedProvider::new()
         .calls(&[("a", json!({})), ("a", json!({}))])
