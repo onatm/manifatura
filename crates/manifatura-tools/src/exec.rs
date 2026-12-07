@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use manifatura_core::{
-    Env, ExecSpec, Hooks, ProcessInput, SessionId, Tool, ToolCall, ToolCx, ToolError, TtySize, hook,
+    Env, ExecSpec, Hooks, ProcessInput, SessionId, Tool, ToolCx, ToolError, TtySize, hook,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -274,15 +274,21 @@ impl Exec {
         })
     }
 
-    /// Whether `call` types into the terminal of a command running outside the sandbox: what
-    /// it types runs there too, so an approval policy should ask about it as it asks about
-    /// an escalation. Interrupting (`"\u{3}"`) and waiting for output do not count.
-    pub fn types_into_escalated(&self, call: &ToolCall, session: &SessionId) -> bool {
-        let chars = call.input["chars"].as_str().unwrap_or_default();
-        if call.name != STDIN_TOOL || chars.is_empty() || chars == "\u{3}" {
+    /// Whether a call of tool `name` with `input`, in `session`, types into the terminal of a
+    /// command running outside the sandbox: what it types runs there too, so an approval
+    /// policy should ask about it as it asks about an escalation. Interrupting (`"\u{3}"`) and
+    /// waiting for output do not count.
+    pub fn types_into_escalated(
+        &self,
+        name: &str,
+        input: &serde_json::Value,
+        session: &SessionId,
+    ) -> bool {
+        let chars = input["chars"].as_str().unwrap_or_default();
+        if name != STDIN_TOOL || chars.is_empty() || chars == "\u{3}" {
             return false;
         }
-        call.input["session_id"]
+        input["session_id"]
             .as_u64()
             .and_then(|id| self.get(session, u32::try_from(id).ok()?))
             .is_some_and(|p| p.escalated)
