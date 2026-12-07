@@ -735,7 +735,7 @@ struct ExecInput {
 /// Whether a call of the tool `name` with `input` asks to run a command outside the env's
 /// sandbox (`exec_command` with `sandbox_permissions: "require_escalated"`, offered with
 /// [`Exec::escalation`]): the calls an approval hook asks the user about. It takes the name and
-/// input, not a [`ToolCall`], so a policy deciding an action can ask it too.
+/// input, not a [`ToolCall`](manifatura_core::ToolCall), so a policy deciding an action can ask it too.
 pub fn is_escalation(name: &str, input: &serde_json::Value) -> bool {
     name == EXEC_TOOL && input["sandbox_permissions"] == "require_escalated"
 }
