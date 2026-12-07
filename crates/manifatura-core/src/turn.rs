@@ -178,7 +178,7 @@ async fn body(
             .hooks
             .run(
                 hook::Context {
-                    messages: live.messages.clone(),
+                    messages: live.request_messages(agent.reasoning),
                 },
                 &cx,
             )
@@ -188,11 +188,13 @@ async fn body(
             .tools(specs);
         request.max_tokens = agent.max_tokens;
         request.reasoning = live.reasoning.or(agent.reasoning);
-        let request = shared
+        let mut request = shared
             .hooks
             .run(hook::Request { request }, &cx)
             .await
             .request;
+        for_model(&mut request.messages, &request.model);
+        let model = request.model.clone();
         let window = shared.window(&request.model);
         // Measured once: the estimate after the response needs it only if the provider
         // reports no usage.
@@ -209,9 +211,10 @@ async fn body(
             )
             .await;
 
-        let Some(resp) = stream(shared, &cx, turn, request, abort).await else {
+        let Some(mut resp) = stream(shared, &cx, turn, request, abort).await else {
             return Err(Stop::Aborted);
         };
+        stamp_origin(&mut resp.message, &model);
         *usage += resp.usage;
         match &resp.stop {
             StopReason::Error(e) => {
@@ -349,6 +352,38 @@ async fn body(
 
 /// Streams one model call, forwarding deltas. `None` means the turn was aborted before the
 /// provider returned a response.
+/// Keeps provider state only where `model` wrote it: other models get a thinking block's
+/// readable text, and a block with neither is left out.
+fn for_model(messages: &mut [Message], model: &str) {
+    for m in messages {
+        m.content.retain_mut(|c| match c {
+            Content::Thinking { text, native } => {
+                if native
+                    .as_ref()
+                    .is_some_and(|n| n.origin.as_deref() != Some(model))
+                {
+                    *native = None;
+                }
+                !text.is_empty() || native.is_some()
+            }
+            _ => true,
+        });
+    }
+}
+
+/// Records `model` as the origin of the provider state in a reply.
+fn stamp_origin(message: &mut Message, model: &str) {
+    for c in &mut message.content {
+        if let Content::Thinking {
+            native: Some(n), ..
+        } = c
+            && n.origin.is_none()
+        {
+            n.origin = Some(model.to_string());
+        }
+    }
+}
+
 async fn stream(
     shared: &Shared,
     cx: &HookCx,

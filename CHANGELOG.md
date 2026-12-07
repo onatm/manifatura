@@ -13,6 +13,8 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 - `ModelInfo` describes a model, not just its limits: it has an `id`, a `name`, `reasoning` and `images`, is `#[non_exhaustive]`, and is no longer `Copy`. Build one with `ModelInfo::new(id, context_window, max_output)` and its setters in place of a literal.
 - An effort the model does not take fails the step with `ErrorKind::InvalidRequest` before the request is sent, when the provider's `model_info` lists the levels the model takes. A request with no effort is always sent, and the model reasons at its default.
+- `Content::Thinking`'s `signature: Option<String>` is now `native: Option<Native>`: provider state that records the model that wrote it and goes back only to that model. Providers build it with `Native::new(data)` and read `native.data`. Sessions stored with a `signature` still load; that state has no origin, so it goes back to no model.
+- `Content` has a new variant, `EffortChange`: match it, or use `..`, where `Content` is matched exhaustively in a crate's own code.
 
 #### Changes
 
@@ -20,6 +22,8 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `Provider::models` lists the models a provider serves, asking the API where it can. Its default lists none.
 - `ModelRef` names a model as `provider/model-id#effort`, parsed at the first `/` and the first `#` after it, so a gateway's model ids keep their slashes.
 - `Effort` is ordered, from `Off` to `Ultra`.
+- Requests keep a reasoning block's provider state only for the model that wrote it. Sent to another model, the block keeps its readable text, and a block with neither is left out, so a session can switch models and providers without the API refusing another's signature.
+- An effort changed after a conversation began reaches requests as a `Content::EffortChange` after the message it followed, for providers that can change effort mid-conversation without losing their prompt cache. The session stores no marker: it is rebuilt from the session's model changes, so every request, after a reopen too, has it in the same place.
 - `testing::ScriptedProvider::model` serves a model's `ModelInfo`.
 
 ### manifatura-kit
@@ -30,6 +34,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 #### Breaking
 
+- `responses::Responses` keeps encrypted reasoning in `Content::Thinking`'s `native`, and sends it back only to the model that wrote it.
 - `Models::with_info` sets only the context window and output limit over what the provider says of a model; a model the provider knows nothing of takes the whole info, as before.
 
 #### Changes
