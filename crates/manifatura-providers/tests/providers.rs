@@ -490,7 +490,7 @@ mod responses {
             r.message.content[0],
             Content::Thinking {
                 text: "thinking".into(),
-                signature: Some("ENC".into())
+                native: Some(Native::new("ENC"))
             }
         );
         assert_eq!(

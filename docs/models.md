@@ -146,6 +146,8 @@ impl Provider for Echo {
 
 - **Tool calls** are `Content::ToolCall { id, name, input }` blocks in the reply's message, with `StopReason::ToolUse`. A `StreamEvent::ToolCallStarted` lets a UI show the call before its input has streamed.
 - **Reasoning** goes in `Content::Thinking` blocks, and streams as `ReasoningDelta`. Spell `ModelRequest::reasoning` as the API wants it, and send nothing when it is `None`.
+- **Provider state** that the API needs back on later requests (a thinking block's signature, encrypted reasoning) goes in the block's `native`, built with `Native::new(data)`. The runtime records which model wrote it and sends it back only to that model: in a request, a `Native` is always yours. Another model gets the block's readable text, and a block with neither is left out, so a session can move between models and providers.
+- **A mid-session effort change** reaches the request as a `Content::EffortChange { from, to }`, in a `Role::System` message right after the message it followed, in the same place on every request. An API that can change effort mid-conversation without losing its prompt cache asks for the first `from` at the top of the request and sends each change where it sits. Any other provider skips these messages: `ModelRequest::reasoning` is the effort in force.
 - **Models**: answer `model_info` from what the provider knows, and `models` from the API's list where it has one, filled in from that.
 - **Usage** should count what the model processed. When it reports nothing, the loop estimates the context at about 3.5 characters per token.
 - **Abort**: when `abort` fires, end the stream soon with `StopReason::Aborted`, keeping what was generated.
