@@ -28,6 +28,22 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `Approvals::gate(when, scope)` is now `Approvals::approve_by(when, scope)`, as the `approve_by` it mirrors.
 - The custom `approval` record names the action (`"action"`) in place of `"tool"`, and has a `call_id` only for a tool call. `record` takes the `Action`.
 
+### manifatura-policy
+
+#### Breaking
+
+- Rules decide actions, a tool call or anything an app asks to authorize, by name and by the resources they act on. `Rule { action, resource }` (`Rule::action`, `Rule::resource`) replaces `Rule { tool, command }`; a pattern is kept as written (`exec_command(git commit:*)` prints as it reads) and matched by the action's resources.
+- `Effect` replaces `Decision`; `Entry::effect` and `Verdict::effect` replace `decision`, and `Verdict::grants` replaces `remember`.
+- `Policy::decide`, `denies_tool`, and the functions given to `when`, `when_named`, `guard` and `limit` take an `Action` (`manifatura_kit::Action`, re-exported); the tool's alias moves from `Context` to `Action::alias`.
+- `Policy::command_tool(tool, field)` is now `Policy::resources(tool, Resources::shell(field))`.
+- Renamed: `tool_default` to `default_for`, `remember_in` to `grant_in`, `on_remember` to `on_grant`, `remember_tools` to `grant_whole`, and `hooks` to `tool_calls`. `Rules::grants`, the `allow` rules `restrictions` leaves out, is now `Rules::allows`, as a grant is a remembered answer.
+
+#### Changes
+
+- `Resources` says how an action's resources are read and matched, set per action with `Policy::resources`: `Resources::shell` (`exec_command`'s, as before), `Resources::glob` for paths, `Resources::host` for the host of a URL, or `Resources::new(read, matches)` with `.grant(f)`. `Policy::resource_actions` lists the actions that have them.
+- `Policy::authorize(&approvals, |t: &T| action)` applies the policy to `hook::Authorize<T>`, as `tool_calls` does to tool calls.
+- A question offers the grants the code asking proposes (`Action::grant`) when they would allow the action next time.
+
 ### manifatura-tools
 
 #### Breaking

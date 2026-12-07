@@ -925,6 +925,7 @@ dependencies = [
  "tokio",
  "tree-sitter",
  "tree-sitter-bash",
+ "url",
 ]
 
 [[package]]

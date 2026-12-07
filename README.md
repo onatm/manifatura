@@ -76,7 +76,7 @@ manifatura needs Rust 1.91 or newer. `Local` runs commands on Unix: Linux and ma
 | `store-jsonl` | yes | `manifatura::store`: sessions as JSON lines |
 | `tools` | yes | `manifatura::tools`: file tools, `exec_command`, `write_stdin` and `Local` |
 | `snapshots` | no | `manifatura::snapshots`: the files as each turn found them, to restore later |
-| `policy` | no | `manifatura::policy`: allow, ask and deny rules for tools and shell command prefixes |
+| `policy` | no | `manifatura::policy`: allow, ask and deny rules for actions and the resources they act on: commands, paths, hosts |
 | `sandbox` | no | `manifatura::sandbox`: an env whose commands run in a sandbox (macOS Seatbelt, Linux bubblewrap), writing only to the workspace, without the network |
 | `pty` | no | Terminals for `Local`; managed commands in `tools::exec` also run without a terminal |
 | `mcp` | no | `manifatura::mcp`: MCP servers' tools, over stdio or HTTP |
@@ -137,7 +137,7 @@ Hooks registered on the runtime run before the agent's own, each in the order ad
 | [`manifatura-auth`](https://docs.rs/manifatura-auth) | Signing in to a model vendor: OpenAI's Sign in with ChatGPT |
 | [`manifatura-store`](https://docs.rs/manifatura-store) | Sessions as JSON lines |
 | [`manifatura-snapshots`](https://docs.rs/manifatura-snapshots) | Workspace snapshots per turn, in a git repository of their own |
-| [`manifatura-policy`](https://docs.rs/manifatura-policy) | Approval rules for tools and shell commands, split with tree-sitter-bash |
+| [`manifatura-policy`](https://docs.rs/manifatura-policy) | Approval rules for actions and their resources: shell commands split with tree-sitter-bash, paths, hosts |
 | [`manifatura-sandbox`](https://docs.rs/manifatura-sandbox) | A sandboxed env: commands under macOS Seatbelt or Linux bubblewrap |
 | [`manifatura-tools`](https://docs.rs/manifatura-tools) | File tools, managed shell commands, script tools and `Local` |
 | [`manifatura-mcp`](https://docs.rs/manifatura-mcp) | MCP servers' tools, over stdio or streamable HTTP |
@@ -151,7 +151,7 @@ The guides are on [manifatura.dev](https://manifatura.dev), and in [`docs/`](doc
 - [Tools](docs/tools.md): your own, the basic ones, commands that keep running, MCP servers, deferred tools, environments
 - [Environments](docs/environments.md): where tools act, and writing an `Env` of your own, with a Docker container as the example
 - [Hooks](docs/hooks.md): every point in the loop, and recipes
-- [Approvals](docs/approvals.md): pending requests any client answers, and rules for which calls ask (`policy` feature)
+- [Approvals](docs/approvals.md): pending requests any client answers, and rules for which actions ask (`policy` feature)
 - [Models](docs/models.md): providers, and writing your own
 - [System prompts](docs/system-prompts.md): `AGENTS.md` files, tool guidelines, keeping the prompt cache warm
 - [Skills](docs/skills.md): Agent Skills from `.agents/skills` and your own, loaded when a task calls for them (`skills` feature)
