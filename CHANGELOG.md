@@ -18,9 +18,10 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 #### Breaking
 
+- The session format starts again at version 1 (`RECORD_VERSION`) while the API settles. Sessions written by 0.7 (version 2) are refused as written by a newer manifatura, and a thinking block's `signature` from before 0.8 is not read.
 - `ModelInfo` describes a model, not just its limits: it has an `id`, a `name`, `reasoning` and `images`, is `#[non_exhaustive]`, and is no longer `Copy`. Build one with `ModelInfo::new(id, context_window, max_output)` and its setters in place of a literal.
 - An effort the model does not take fails the step with `ErrorKind::InvalidRequest` before the request is sent, when the provider's `model_info` lists the levels the model takes. A request with no effort is always sent, and the model reasons at its default.
-- `Content::Thinking`'s `signature: Option<String>` is now `native: Option<Native>`: provider state that records the model that wrote it and goes back only to that model. Providers build it with `Native::new(data)` and read `native.data`. Sessions stored with a `signature` still load; that state has no origin, so it goes back to no model.
+- `Content::Thinking`'s `signature: Option<String>` is now `native: Option<Native>`: provider state that records the model that wrote it and goes back only to that model. Providers build it with `Native::new(data)` and read `native.data`.
 - `Content` has a new variant, `EffortChange`: match it, or use `..`, where `Content` is matched exhaustively in a crate's own code.
 
 #### Changes

@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::types::Message;
 
 /// The version written in each session's header record.
-pub const RECORD_VERSION: u32 = 2;
+pub const RECORD_VERSION: u32 = 1;
 
 /// A session's id: any string, or a new time-ordered one from [`SessionId::new`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

@@ -1744,20 +1744,6 @@ async fn provider_state_goes_back_only_to_the_model_that_wrote_it() {
     assert_eq!(thinking(&p.requests()[3]), [("seen".to_string(), None)]);
 }
 
-#[test]
-fn a_signature_stored_before_provider_state_had_an_origin_still_reads() {
-    let c: Content =
-        serde_json::from_value(json!({"type": "thinking", "text": "t", "signature": "abc"}))
-            .unwrap();
-    let Content::Thinking {
-        native: Some(n), ..
-    } = c
-    else {
-        panic!()
-    };
-    assert_eq!((n.origin, n.data), (None, json!("abc")));
-}
-
 #[tokio::test]
 async fn an_effort_changed_mid_session_is_marked_where_it_changed() {
     let p =
