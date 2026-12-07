@@ -5,6 +5,16 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
+## Unreleased
+
+### manifatura-core
+
+#### Changes
+
+- A model call's usage is recorded beside its reply as `Record::Usage { model, usage }`, so a reopened session knows what it used. A call stopped partway records its usage too, when the provider reported any.
+- `SessionStatus::usage` adds up what every model call of the session used, by model: on every branch, compacted or not, so it never goes down.
+- `SessionStatus::context_tokens` is the number `Event::StepStarted` gives, measured up to the last reply and estimated after it. It is updated as soon as a reply is recorded, and is still measured after reopening a session or moving to another branch. Before the first request it counts the agent's tools too.
+
 ## 0.9.0
 
 ### manifatura-core

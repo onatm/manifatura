@@ -33,6 +33,7 @@ fn kinds(entries: &[Entry]) -> Vec<&'static str> {
             Record::Label { .. } => "label",
             Record::ModelChange { .. } => "model",
             Record::Branch { .. } => "branch",
+            Record::Usage { .. } => "usage",
             _ => "other",
         })
         .collect()
@@ -1031,6 +1032,76 @@ async fn step_end_reports_usage_and_context() {
         .await
         .unwrap();
     assert_eq!(*seen.lock().unwrap(), [(1_000, 1_010, Some(8_000))]);
+}
+
+fn used(text: &str, input: u64, output: u64) -> Response {
+    let mut resp = reply(vec![Content::text(text)], StopReason::Stop);
+    resp.usage.input = input;
+    resp.usage.output = output;
+    resp
+}
+
+#[tokio::test]
+async fn usage_is_recorded_with_each_reply_and_status_measures_and_adds_it_up() {
+    let p = ScriptedProvider::new()
+        .respond(used("r1", 1_000, 10))
+        .respond(used("r2", 2_000, 20));
+    let store = mem();
+    let id = SessionId::new();
+    let s = runtime(&p, store.clone()).session(&Agent::new("x"), id.clone());
+    s.prompt("a").await.unwrap().wait().await.unwrap();
+    // Right after the reply: measured, not left at the estimate the step started with.
+    assert_eq!(s.status().context_tokens, 1_010);
+    s.prompt("b").await.unwrap().wait().await.unwrap();
+    let entries = s.entries().await.unwrap();
+    assert_eq!(
+        kinds(&entries),
+        ["header", "user", "assistant", "usage", "user", "assistant", "usage"]
+    );
+    let status = s.status();
+    assert_eq!(status.context_tokens, 2_020);
+    let spent = status.usage["scripted"];
+    assert_eq!((spent.input, spent.output), (3_000, 30));
+    drop(s);
+
+    // Reopened: the same numbers, from the records.
+    let s = runtime(&p, store).session(&Agent::new("x"), id);
+    s.history().await.unwrap();
+    assert_eq!(s.status().context_tokens, 2_020);
+    assert_eq!(s.status().usage["scripted"].input, 3_000);
+
+    // Back to the first reply: its context, but nothing spent is taken back.
+    let first = entries
+        .iter()
+        .find(|e| matches!(&e.record, Record::Usage { usage, .. } if usage.input == 1_000))
+        .unwrap()
+        .id
+        .clone();
+    s.branch(Some(first)).await.unwrap();
+    assert_eq!(s.status().context_tokens, 1_010);
+    assert_eq!(s.status().usage["scripted"].input, 3_000);
+}
+
+#[tokio::test]
+async fn status_estimates_the_context_as_a_step_would_before_any_reply() {
+    let started = Arc::new(Mutex::new(None));
+    let s2 = started.clone();
+    let p = ScriptedProvider::new().text("ok");
+    let agent = Agent::new("Be brief.").tool(echo("echo"));
+    let rt = runtime(&p, mem());
+    let s = rt.session(&agent, SessionId::new());
+    s.history().await.unwrap();
+    let before = s.status().context_tokens;
+    let mut events = s.subscribe();
+    s.prompt("").await.unwrap().wait().await.unwrap();
+    while let Ok(e) = events.try_recv() {
+        if let Event::StepStarted { context_tokens, .. } = e {
+            *s2.lock().unwrap() = Some(context_tokens);
+        }
+    }
+    // The tools count before the first step too; an empty message adds only its framing.
+    let step = started.lock().unwrap().unwrap();
+    assert!(before > 0 && step >= before && step - before <= 8, "{before} {step}");
 }
 
 #[tokio::test]

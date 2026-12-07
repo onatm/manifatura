@@ -11,7 +11,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::record::{Entry, Record};
-use crate::types::{Content, Effort, Message, Role, ToolSpec};
+use crate::types::{Content, Effort, Message, Role, ToolSpec, Usage};
 
 pub(crate) const SUMMARY_PREFIX: &str =
     "The earlier part of this conversation was compacted. Summary of it:\n\n";
@@ -40,6 +40,10 @@ pub(crate) struct Live {
     pub summary: Option<String>,
     /// Provider-reported tokens for the context up to `.1` messages.
     pub measured: Option<(u64, usize)>,
+    /// Estimated tokens of the last request's system prompt and tools; `None` until one is sent.
+    pub prompt: Option<u64>,
+    /// What every model call in the log used, by model: on every branch, compacted or not.
+    pub spent: BTreeMap<String, Usage>,
     /// Where the effort changed after the conversation began: after the message with entry id
     /// `.0`, from `.1` to `.2`, each as [`Live::reasoning`] has it. Changes stay where they
     /// were made, so a request sends them in the same place every time.
@@ -72,6 +76,17 @@ fn effort_changes(entries: &[Entry], path: &[&Entry]) -> Vec<(String, Choice, Ch
         }
     }
     changes
+}
+
+/// What every model call in `entries` used, by model.
+fn spent(entries: &[Entry]) -> BTreeMap<String, Usage> {
+    let mut spent = BTreeMap::<String, Usage>::new();
+    for e in entries {
+        if let Record::Usage { model, usage } = &e.record {
+            *spent.entry(model.clone()).or_default() += *usage;
+        }
+    }
+    spent
 }
 
 /// The tree entries from the first to `leaf`, without meta records.
@@ -115,6 +130,7 @@ impl Live {
         }
         live.repair_dangling();
         live.effort_changes = effort_changes(entries, &path);
+        live.spent = spent(entries);
         live
     }
 
@@ -163,6 +179,13 @@ impl Live {
                     }
                     self.reasoning = *reasoning;
                 }
+            }
+            Record::Usage { model, usage } => {
+                let measured = usage.input + usage.cache_read + usage.cache_write + usage.output;
+                if measured > 0 {
+                    self.measured = Some((measured, self.messages.len()));
+                }
+                *self.spent.entry(model.clone()).or_default() += *usage;
             }
             Record::Label { name } => self.label = Some(name.clone()),
             // The projection's leaf; an append never applies one.

@@ -72,6 +72,8 @@ session.branch(Some(earlier)).await?; // the next prompt continues from there
 
 The other branch stays in the store, and the choice is recorded too: a session reopens on the branch it was left on, at its last entry, even when nothing was sent after the switch. Model changes (`set_model`, `set_reasoning`) and labels (`set_label`) are recorded too; `set_reasoning(None)` goes back to the model's default effort, sending none. `append_custom(kind, data)` records anything of the app's own, which never reaches the model.
 
+Each model call's usage is recorded beside its reply. `session.status()` gives the context's size as the next request would send it (`context_tokens`, measured by the provider up to the last reply, and the model's `context_window`) and what the whole session used, by model (`usage`): every branch counts, so moving to an earlier one never takes anything back.
+
 When a session is opened, its history is read from the store. Tool calls left without results by a process that died get an "interrupted" result, so the conversation is valid for the model again.
 
 Stores implement `Store`: `JsonlStore` writes one file per session, `MemoryStore` keeps them in memory. `rt.store().list()` lists sessions, with the agent named in each and when it last changed.

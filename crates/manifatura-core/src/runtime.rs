@@ -25,7 +25,7 @@ use crate::record::{
 };
 use crate::turn::{self, TurnJob};
 use crate::types::{
-    Effort, ErrorKind, Message, ModelRequest, ProviderError, Response, StreamEvent, Usage,
+    Effort, ErrorKind, Message, ModelRequest, ProviderError, Response, StreamEvent, ToolSpec, Usage,
 };
 
 /// Why a turn or a session operation failed.
@@ -360,10 +360,15 @@ pub struct SessionStatus {
     pub session_reasoning: Option<Option<Effort>>,
     /// The session's label, if it has one.
     pub label: Option<String>,
-    /// Estimated input tokens of the current context.
+    /// Input tokens of the current context, as the next request would send it: measured by the
+    /// provider up to the last reply, estimated for what came after. The same number
+    /// [`Event::StepStarted`](crate::Event::StepStarted) gives.
     pub context_tokens: u64,
     /// The model's context window, when known.
     pub context_window: Option<u32>,
+    /// What every model call of the session used, by model as each request named it: on every
+    /// branch, compacted or not, so it never goes down.
+    pub usage: BTreeMap<String, Usage>,
 }
 
 pub(crate) struct Shared {
@@ -567,7 +572,19 @@ impl Shared {
         s.session_model = live.model.clone();
         s.session_reasoning = live.reasoning;
         s.label = live.label.clone();
-        s.context_tokens = live.estimate(prompt_tokens(&self.agent.instructions, &[]));
+        // The last request's prompt; before one, the agent's own, as a step would send it.
+        let prompt = live.prompt.unwrap_or_else(|| {
+            let specs: Vec<ToolSpec> = self
+                .agent
+                .tools
+                .iter()
+                .filter(|t| !t.is_deferred())
+                .map(|t| t.spec().clone())
+                .collect();
+            prompt_tokens(&self.agent.instructions, &specs)
+        });
+        s.context_tokens = live.estimate(prompt);
+        s.usage = live.spent.clone();
     }
 
     pub(crate) fn cx(

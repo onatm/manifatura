@@ -199,6 +199,7 @@ async fn body(
         // Measured once: the estimate after the response needs it only if the provider
         // reports no usage.
         let prompt = prompt_tokens(&request.system, &request.tools);
+        live.prompt = Some(prompt);
         shared
             .emit(
                 &cx,
@@ -243,9 +244,20 @@ async fn body(
                     .into_iter()
                     .filter(|c| matches!(c, Content::Text { .. }))
                     .collect();
+                let mut records = Vec::new();
                 if !text.is_empty() {
                     let message = Message::new(Role::Assistant, text);
-                    append(shared, live, vec![Record::Message { message }]).await?;
+                    records.push(Record::Message { message });
+                }
+                // What a stopped call used still counts toward the session's spend.
+                if resp.usage != Usage::default() {
+                    records.push(Record::Usage {
+                        model: model.clone(),
+                        usage: resp.usage,
+                    });
+                }
+                if !records.is_empty() {
+                    append(shared, live, records).await?;
                 }
                 return Err(Stop::Aborted);
             }
@@ -264,19 +276,17 @@ async fn body(
             )
             .await;
         let message = resp.message;
-        append(
-            shared,
-            live,
-            vec![Record::Message {
-                message: message.clone(),
-            }],
-        )
-        .await?;
-        let measured =
-            resp.usage.input + resp.usage.cache_read + resp.usage.cache_write + resp.usage.output;
-        if measured > 0 {
-            live.measured = Some((measured, live.messages.len()));
+        let mut records = vec![Record::Message {
+            message: message.clone(),
+        }];
+        // Kept beside the reply, so the context's size and the session's spend survive a reopen.
+        if resp.usage != Usage::default() {
+            records.push(Record::Usage {
+                model: model.clone(),
+                usage: resp.usage,
+            });
         }
+        append(shared, live, records).await?;
         shared
             .emit(
                 &cx,
