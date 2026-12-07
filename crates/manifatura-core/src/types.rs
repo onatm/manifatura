@@ -50,7 +50,7 @@ pub enum Content {
         /// What the provider needs back to accept the reasoning on a later request (a
         /// signature, encrypted reasoning); `None` when it gives nothing. Only the model that
         /// wrote it gets it back: see [`Native`].
-        #[serde(default, alias = "signature", skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         native: Option<Native>,
     },
     /// A call the model made.
@@ -100,11 +100,10 @@ pub enum Content {
 /// `provider/model-id` through a registry), and sends it back only to that model. Sent to
 /// another model, the block keeps its readable text and loses this, and a block with neither
 /// is left out. A provider builds one with [`Native::new`] and finds its data in `data`.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Native {
-    /// The model that wrote it; `None` until the runtime records it, and for state saved before
-    /// it was recorded, which then goes back to no model.
+    /// The model that wrote it; `None` until the runtime records it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
     /// The provider's data.
@@ -123,27 +122,6 @@ impl Native {
     /// The data as a string, for providers whose state is one.
     pub fn as_str(&self) -> Option<&str> {
         self.data.as_str()
-    }
-}
-
-/// Reads both a `Native` and the bare `signature` string sessions stored before it, which has
-/// no origin.
-impl<'de> Deserialize<'de> for Native {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Either {
-            Signature(String),
-            Native {
-                #[serde(default)]
-                origin: Option<String>,
-                data: Value,
-            },
-        }
-        Ok(match Either::deserialize(d)? {
-            Either::Signature(s) => Native::new(s),
-            Either::Native { origin, data } => Native { origin, data },
-        })
     }
 }
 

@@ -5,21 +5,23 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
-## Unreleased
+## 0.8.0
 
 ### manifatura
 
 - `examples/container-env.rs` is an `Env` for a Docker container, through the `docker` CLI: the file tools and `exec_command` run in the container, and killing a command stops everything it started there. Its tests drive the tools with `testing::ScriptedProvider`. The new [environments guide](docs/environments.md) explains writing an `Env` with it: paths, file operations and their error kinds, commands, stopping them, and testing.
 - The `providers-openai` feature covers OpenAI and OpenRouter as well as other OpenAI-compatible servers.
 - New feature `providers-anthropic` (off by default): `manifatura::providers::anthropic`, Anthropic's Messages API.
+- Every crate takes tokio 1.40 or later, down from 1.53.3, so a program on an older tokio can add manifatura without upgrading it.
 
 ### manifatura-core
 
 #### Breaking
 
+- The session format starts again at version 1 (`RECORD_VERSION`) while the API settles. Sessions written by 0.7 (version 2) are refused as written by a newer manifatura, and a thinking block's `signature` from before 0.8 is not read.
 - `ModelInfo` describes a model, not just its limits: it has an `id`, a `name`, `reasoning` and `images`, is `#[non_exhaustive]`, and is no longer `Copy`. Build one with `ModelInfo::new(id, context_window, max_output)` and its setters in place of a literal.
 - An effort the model does not take fails the step with `ErrorKind::InvalidRequest` before the request is sent, when the provider's `model_info` lists the levels the model takes. A request with no effort is always sent, and the model reasons at its default.
-- `Content::Thinking`'s `signature: Option<String>` is now `native: Option<Native>`: provider state that records the model that wrote it and goes back only to that model. Providers build it with `Native::new(data)` and read `native.data`. Sessions stored with a `signature` still load; that state has no origin, so it goes back to no model.
+- `Content::Thinking`'s `signature: Option<String>` is now `native: Option<Native>`: provider state that records the model that wrote it and goes back only to that model. Providers build it with `Native::new(data)` and read `native.data`.
 - `Content` has a new variant, `EffortChange`: match it, or use `..`, where `Content` is matched exhaustively in a crate's own code.
 
 #### Changes
