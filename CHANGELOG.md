@@ -153,7 +153,8 @@ New: the test helpers, moved out of `manifatura-core`.
 ### rho
 
 - rho builds on manifatura 0.8, whose session format starts again: sessions saved by an earlier rho no longer open.
-- `/connect` and `rho auth login` connect to an OpenAI-compatible server, such as llama.cpp's `llama-server` or vLLM: its URL and, if it needs one, a key. rho checks that the server lists models before keeping it, uses its only model when it has one, and takes the context window from llama.cpp. No reasoning effort is sent to a server until you choose one with `/effort`.
+- An effort of `default` sends none, so the model reasons at its own. It comes first in `/models` and `/effort`, a model moved to starts at it, and a session can go back to it. The other levels are the ones the model takes.
+- `/connect` and `rho auth login` connect to an OpenAI-compatible server, such as llama.cpp's `llama-server` or vLLM: its URL and, if it needs one, a key. rho checks that the server lists models before keeping it, uses its only model when it has one, and takes the context window from llama.cpp.
 - Choosing a model or effort in a session where nothing has been sent no longer saves the session. The choice is recorded with the first message.
 - rho's prompt no longer says the user approves every command run outside the sandbox. It says your rules and auto mode decide whether a call runs, asks or is refused, and that a call being allowed is not a go-ahead to make a change.
 - A session open in another rho is no longer written by two at once. Sending to it, or resuming it, says it is open in another rho and suggests `/new` or `/sessions`.
