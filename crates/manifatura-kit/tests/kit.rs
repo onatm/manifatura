@@ -58,14 +58,20 @@ fn lookup() -> Tool {
 
 #[tokio::test]
 async fn summarizer_sends_a_transcript_with_the_focus() {
-    let p = ScriptedProvider::new().text("1").text("2").with(|req| {
-        assert!(is_summary_request(req));
-        assert_eq!(req.reasoning, Some(Effort::Off));
-        let ask = req.messages[0].text();
-        assert!(ask.contains("<transcript>\n[user]\na"));
-        assert!(ask.contains("Pay particular attention to: the API"));
-        text("focused")
-    });
+    // A model that cannot stop reasoning summarises at its least.
+    let efforts = Reasoning::Efforts(vec![Effort::Low, Effort::High]);
+    let p = ScriptedProvider::new()
+        .model(ModelInfo::new("scripted", 100_000, 8_000).reasoning(efforts))
+        .text("1")
+        .text("2")
+        .with(|req| {
+            assert!(is_summary_request(req));
+            assert_eq!(req.reasoning, Some(Effort::Low));
+            let ask = req.messages[0].text();
+            assert!(ask.contains("<transcript>\n[user]\na"));
+            assert!(ask.contains("Pay particular attention to: the API"));
+            text("focused")
+        });
     let rt = runtime(&p);
     let s = rt.session(&Agent::new("x"), SessionId::new());
     s.prompt("a").await.unwrap().wait().await.unwrap();

@@ -1,10 +1,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use tokio::sync::Notify;
 
-use crate::types::{ModelInfo, ModelRequest, StreamEvent};
+use crate::model::ModelInfo;
+use crate::types::{ModelRequest, ProviderError, StreamEvent};
 
 /// A model backend. `stream` never fails: errors arrive as the final
 /// [`StreamEvent::Done`] with [`StopReason::Error`](crate::StopReason::Error).
@@ -18,9 +20,17 @@ pub trait Provider: Send + Sync {
         None
     }
 
-    /// Context window and output limit for `model`, if known.
+    /// What the provider knows of `model` without asking it: a table it was built with, or
+    /// what its last [`models`](Self::models) listing said. `None` when it knows nothing, and
+    /// the runtime uses its defaults.
     fn model_info(&self, _model: &str) -> Option<ModelInfo> {
         None
+    }
+
+    /// The models the provider serves, asked of it where it can say (an API's model list) and
+    /// filled in from what it knows. Empty when it cannot list them.
+    fn models(&self) -> BoxFuture<'_, Result<Vec<ModelInfo>, ProviderError>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
 }
 
@@ -33,6 +43,9 @@ impl<P: Provider + ?Sized> Provider for Arc<P> {
     }
     fn model_info(&self, model: &str) -> Option<ModelInfo> {
         (**self).model_info(model)
+    }
+    fn models(&self) -> BoxFuture<'_, Result<Vec<ModelInfo>, ProviderError>> {
+        (**self).models()
     }
 }
 

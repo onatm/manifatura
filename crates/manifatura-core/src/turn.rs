@@ -356,6 +356,12 @@ async fn stream(
     req: ModelRequest,
     abort: &Abort,
 ) -> Option<Response> {
+    // A level the model does not take fails here rather than at the provider.
+    if let Some(info) = shared.rt.provider.model_info(&req.model)
+        && let Err(e) = info.check(req.reasoning)
+    {
+        return Some(Response::error(e.kind, e.message));
+    }
     let mut stream = shared.rt.provider.stream(req, abort.clone());
     loop {
         let ev = tokio::select! {

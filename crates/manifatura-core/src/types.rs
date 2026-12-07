@@ -328,18 +328,11 @@ impl std::ops::AddAssign for Usage {
     }
 }
 
-/// What the runtime needs to know about a model to manage its context.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ModelInfo {
-    /// Input plus output tokens the model accepts.
-    pub context_window: u32,
-    /// The largest output the model produces.
-    pub max_output: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-/// How much the model reasons before it answers.
+/// How much the model reasons before it answers, from the least. A request that names none
+/// leaves it to the model's own default; a model's [`Reasoning`](crate::Reasoning) says which
+/// levels it takes.
 #[non_exhaustive]
 pub enum Effort {
     /// Ask the model not to reason, where the API allows it.

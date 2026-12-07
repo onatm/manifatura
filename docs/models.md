@@ -6,7 +6,7 @@ The loop talks to models through one trait, `Provider`. `manifatura::providers` 
 
 `providers::from_env()` registers [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server` as `llamacpp`, at `LLAMACPP_URL` (default `http://localhost:8080`). The default model is `MANIFATURA_MODEL`.
 
-A model is named `provider/model-id`, so `llamacpp/qwen3.5-9b` goes to llama.cpp as `qwen3.5-9b`, and `vllm/qwen3.5-32b` to a server registered as `vllm`. The model comes from, in order: the session (`Session::set_model`), the agent (`Agent::model`), the runtime (`RuntimeBuilder::model`), then the provider's default.
+A model is named `provider/model-id`, so `llamacpp/qwen3.5-9b` goes to llama.cpp as `qwen3.5-9b`, and `vllm/qwen3.5-32b` to a server registered as `vllm`. The provider ends at the first `/`, so a gateway's ids, which hold slashes of their own, pass through whole: `openrouter/anthropic/claude-opus-5-5` goes to `openrouter` as `anthropic/claude-opus-5-5`. The model comes from, in order: the session (`Session::set_model`), the agent (`Agent::model`), the runtime (`RuntimeBuilder::model`), then the provider's default.
 
 Other OpenAI-compatible servers (vLLM, hosted APIs) register by name, in code or from an app's config file:
 
@@ -34,6 +34,38 @@ let models = providers::from_env()?.configure("vllm", &config)?;
 ```
 
 The context window is what the loop reports in events and what `kit::compaction::auto` measures against. The registry assumes 8,192 tokens for `llamacpp` and knows nothing of other servers: set it to the server's real window (llama.cpp's `-c`) with `context_window` or `Models::with_info`.
+
+## What a model is and can do
+
+A provider describes each model it serves with a `ModelInfo`: its id, a name for people, its context window and output limit, whether it reads images, and the reasoning levels it takes. `Provider::model_info(model)` says what the provider knows without asking anyone, and `Provider::models()` lists what it serves, asking the API where it can. Through `Models`, both give ids as `provider/model-id`, and `Models::models()` lists every registered provider's models in turn.
+
+`ModelInfo::reasoning` is a `Reasoning`:
+
+| `Reasoning` | Meaning |
+|---|---|
+| `Efforts(levels)` | These levels, from the least. `Effort::Off` is among them only when the model can stop reasoning. |
+| `Unknown` | Not known, as for a model on a local server. Any level is sent as asked, and the server may refuse it. |
+| `None` | The model has no reasoning control. |
+
+The default effort is no effort: a request whose `reasoning` is `None` sends nothing, and the model reasons as it does by default. A level the model does not take fails before it is sent, with `ErrorKind::InvalidRequest` naming the levels it does take (`ModelInfo::check`), whether the request comes from the loop or straight to `Models`. Nothing is quietly swapped for another level. An app that wants the nearest level asks for `Reasoning::fit(wanted)`, and `Reasoning::least()` is the least a model takes, which is what `kit::compaction`'s summarizer uses.
+
+A `ModelRef` names a model with an effort, `provider/model-id#effort`, for a config file or a command line: `anthropic/claude-opus-5-5#high`. `#default`, or no `#`, is the model's default. `ModelRef::spec()` is the `provider/model-id` part, for `Agent::model`, and `effort` goes to `Agent::reasoning`.
+
+```rust
+use manifatura::{ModelRef, Reasoning};
+
+let pick: ModelRef = "openrouter/anthropic/claude-opus-5-5#high".parse()?;
+let info = models.model_info(&pick.spec());
+let effort = match (pick.effort, &info) {
+    (Some(e), Some(info)) => info.reasoning.fit(e), // lenient: the nearest level it takes
+    (e, _) => e,
+};
+let agent = agent.model(pick.spec());
+let agent = match effort {
+    Some(e) => agent.reasoning(e),
+    None => agent,
+};
+```
 
 ## OpenAI's Responses API and Sign in with ChatGPT
 
@@ -84,8 +116,8 @@ A provider streams a reply to a `ModelRequest`: the model name, the system promp
 
 ```rust
 use manifatura::{
-    Abort, BoxStream, Message, ModelInfo, ModelRequest, Provider, Response, StopReason,
-    StreamEvent, Usage,
+    Abort, BoxStream, Message, ModelInfo, ModelRequest, Provider, Reasoning, Response,
+    StopReason, StreamEvent, Usage,
 };
 
 /// Repeats the last message back.
@@ -106,14 +138,15 @@ impl Provider for Echo {
         Some("echo".into())
     }
 
-    fn model_info(&self, _model: &str) -> Option<ModelInfo> {
-        Some(ModelInfo { context_window: 8_192, max_output: 1_024 })
+    fn model_info(&self, model: &str) -> Option<ModelInfo> {
+        Some(ModelInfo::new(model, 8_192, 1_024).name("Echo").reasoning(Reasoning::None))
     }
 }
 ```
 
 - **Tool calls** are `Content::ToolCall { id, name, input }` blocks in the reply's message, with `StopReason::ToolUse`. A `StreamEvent::ToolCallStarted` lets a UI show the call before its input has streamed.
-- **Reasoning** goes in `Content::Thinking` blocks, and streams as `ReasoningDelta`.
+- **Reasoning** goes in `Content::Thinking` blocks, and streams as `ReasoningDelta`. Spell `ModelRequest::reasoning` as the API wants it, and send nothing when it is `None`.
+- **Models**: answer `model_info` from what the provider knows, and `models` from the API's list where it has one, filled in from that.
 - **Usage** should count what the model processed. When it reports nothing, the loop estimates the context at about 3.5 characters per token.
 - **Abort**: when `abort` fires, end the stream soon with `StopReason::Aborted`, keeping what was generated.
 - **A full context** is `Response::error(ErrorKind::ContextOverflow, message)`, so `kit::compaction::on_overflow` can compact and retry.

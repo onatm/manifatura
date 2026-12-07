@@ -8,8 +8,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use manifatura_core::{
-    CompactCx, CompactPlan, Compactor, Content, Effort, ErrorKind, Hooks, Message, ModelRequest,
-    Role, StopReason, StreamEvent, estimate_tokens, hook,
+    CompactCx, CompactPlan, Compactor, Content, ErrorKind, Hooks, Message, ModelRequest, Role,
+    StopReason, StreamEvent, estimate_tokens, hook,
 };
 
 /// Window assumed when neither the agent nor the provider knows one.
@@ -75,7 +75,10 @@ impl Compactor for Summarizer {
 
     async fn summarize(&self, plan: &CompactPlan, cx: &CompactCx) -> Result<String, String> {
         let info = cx.model_info();
-        let window = info.map(|i| i.context_window).unwrap_or(DEFAULT_WINDOW);
+        let window = info
+            .as_ref()
+            .map(|i| i.context_window)
+            .unwrap_or(DEFAULT_WINDOW);
         // Leave half the window for the summary prompt's own overhead and the reply.
         let text = transcript(&plan.messages, window as usize * 7 / 4);
         let mut ask =
@@ -85,12 +88,15 @@ impl Compactor for Summarizer {
         }
         let model = self.model.clone().unwrap_or_else(|| cx.model().to_string());
         let max_tokens = info
+            .as_ref()
             .map(|i| i.max_output.min(self.max_tokens))
             .unwrap_or(self.max_tokens);
-        let req = ModelRequest::new(model, vec![Message::user(ask)])
+        let mut req = ModelRequest::new(model, vec![Message::user(ask)])
             .system(SUMMARY_PROMPT)
-            .max_tokens(max_tokens)
-            .reasoning(Effort::Off);
+            .max_tokens(max_tokens);
+        // A summary needs little reasoning: the least the model takes, or its default when
+        // that is not known.
+        req.reasoning = info.and_then(|i| i.reasoning.least());
         let mut stream = cx.provider().stream(req, cx.abort().clone());
         while let Some(ev) = stream.next().await {
             if let StreamEvent::Done(r) = ev {

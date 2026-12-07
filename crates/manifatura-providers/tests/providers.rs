@@ -339,20 +339,8 @@ async fn models_routes_by_prefix() {
 fn model_info_prefers_overrides_then_catalog() {
     let m = Models::new()
         .with("llamacpp", OpenAi::compatible("http://x"))
-        .with_info(
-            "llamacpp",
-            ModelInfo {
-                context_window: 32_768,
-                max_output: 8_192,
-            },
-        )
-        .with_info(
-            "llamacpp/tiny",
-            ModelInfo {
-                context_window: 4_096,
-                max_output: 1_024,
-            },
-        );
+        .with_info("llamacpp", ModelInfo::new("llamacpp", 32_768, 8_192))
+        .with_info("llamacpp/tiny", ModelInfo::new("tiny", 4_096, 1_024));
     assert_eq!(
         m.model_info("llamacpp/qwen").unwrap().context_window,
         32_768
@@ -366,6 +354,80 @@ fn model_info_prefers_overrides_then_catalog() {
         8_192
     );
     assert!(m.model_info("groq/x").is_none());
+    assert_eq!(m.model_info("llamacpp/tiny").unwrap().id, "llamacpp/tiny");
+}
+
+/// Serves `info` and records the requests that reach it.
+#[derive(Clone, Default)]
+struct Listed {
+    info: Vec<ModelInfo>,
+    sent: Arc<std::sync::Mutex<Vec<ModelRequest>>>,
+}
+
+impl Provider for Listed {
+    fn stream(&self, req: ModelRequest, _: Abort) -> BoxStream<'static, StreamEvent> {
+        self.sent.lock().unwrap().push(req);
+        futures_util::stream::iter([StreamEvent::Done(Response::error(ErrorKind::Other, "x"))])
+            .boxed()
+    }
+    fn model_info(&self, model: &str) -> Option<ModelInfo> {
+        self.info.iter().find(|m| m.id == model).cloned()
+    }
+    fn models(&self) -> futures_util::future::BoxFuture<'_, Result<Vec<ModelInfo>, ProviderError>> {
+        let info = self.info.clone();
+        Box::pin(async move { Ok(info) })
+    }
+}
+
+#[tokio::test]
+async fn models_lists_every_provider_under_its_name_with_set_limits_over_it() {
+    let efforts = Reasoning::Efforts(vec![Effort::Low, Effort::High]);
+    let gateway = Listed {
+        info: vec![
+            ModelInfo::new("anthropic/claude-x", 200_000, 64_000)
+                .name("Claude X")
+                .reasoning(efforts.clone()),
+        ],
+        ..Default::default()
+    };
+    let local = Listed {
+        info: vec![ModelInfo::new("qwen", 8_192, 2_048)],
+        ..Default::default()
+    };
+    let m = Models::new()
+        .with("openrouter", gateway.clone())
+        .with("local", local)
+        .with_info("local", ModelInfo::new("local", 32_768, 8_192));
+    let all = m.models().await.unwrap();
+    let ids: Vec<(&str, u32)> = all
+        .iter()
+        .map(|i| (i.id.as_str(), i.context_window))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            ("openrouter/anthropic/claude-x", 200_000),
+            ("local/qwen", 32_768)
+        ]
+    );
+    assert_eq!(all[0].name, "Claude X");
+    assert_eq!(all[0].reasoning, efforts);
+    assert_eq!(m.model_info("local/qwen").unwrap().context_window, 32_768);
+
+    // A level the model lacks never reaches the provider.
+    let req = ModelRequest::new("openrouter/anthropic/claude-x", vec![]).reasoning(Effort::Off);
+    let Some(StreamEvent::Done(r)) = m.stream(req, Abort::new()).next().await else {
+        panic!("no response")
+    };
+    let StopReason::Error(e) = r.stop else {
+        panic!("{:?}", r.stop)
+    };
+    assert_eq!(e.kind, ErrorKind::InvalidRequest);
+    assert!(e.message.contains("low, high"), "{}", e.message);
+    assert!(gateway.sent.lock().unwrap().is_empty());
+    let req = ModelRequest::new("openrouter/anthropic/claude-x", vec![]).reasoning(Effort::High);
+    m.stream(req, Abort::new()).next().await;
+    assert_eq!(gateway.sent.lock().unwrap()[0].model, "anthropic/claude-x");
 }
 
 #[cfg(feature = "responses")]
