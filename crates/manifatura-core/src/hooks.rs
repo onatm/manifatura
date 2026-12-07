@@ -153,9 +153,9 @@ impl std::fmt::Debug for HookCx {
 }
 
 impl HookCx {
-    /// Raises the point `E` in this session: runs its hooks, the session's and its agent's, and
-    /// gives their answer. For points that code outside the loop raises, such as
-    /// [`hook::Authorize`](crate::hook::Authorize) or one of your own.
+    /// Runs the hooks for `event` in this session, the session's and its agent's, and gives
+    /// their answer. For events the loop does not run itself, such as
+    /// [`hook::Authorize`](crate::hook::Authorize) or one an app defines.
     pub async fn run<E: HookEvent>(&self, event: E) -> E::Out {
         self.shared.hooks.run(event, self).await
     }

@@ -125,7 +125,7 @@ pub enum Event {
         /// Whether the call failed or was denied.
         is_error: bool,
         /// Milliseconds the call ran, from [`Event::ActionStarted`] (after any approval) to its
-        /// result, less the time the hooks it raised took to answer
+        /// result, less the time the hooks it ran took to answer
         /// ([`ToolCx::run`](crate::ToolCx::run)); `0` for a call denied before it ran.
         #[serde(default)]
         duration_ms: u64,

@@ -489,7 +489,7 @@ pub struct ToolCx {
     /// The lineage of the session the call runs in.
     pub(crate) lineage: Option<Lineage>,
     pub(crate) turn: Option<String>,
-    /// The session's hooks, for the points a tool raises; none when detached.
+    /// The session's hooks, for the events a tool runs them for; none when detached.
     pub(crate) hooks: Option<crate::hooks::HookCx>,
     /// Milliseconds spent waiting on those hooks, left out of the call's run time.
     pub(crate) waited: Arc<std::sync::atomic::AtomicU64>,
@@ -525,7 +525,7 @@ impl ToolCx {
         }
     }
 
-    /// Raises the point `E` in the call's session: runs its hooks and gives their answer, as
+    /// Runs the hooks for `event` in the call's session and gives their answer, as
     /// [`HookCx::run`](crate::HookCx::run) does. Detached, no hook runs. The time it takes,
     /// such as a person answering, is not counted in the call's run time.
     pub async fn run<E: crate::hook::HookEvent>(&self, event: E) -> E::Out {

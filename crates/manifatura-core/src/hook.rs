@@ -36,12 +36,13 @@
 //! | [`Event`] | `()` | all run, inline: keep them quick, or use `Session::subscribe` |
 //! | [`Authorize<T>`] | [`Authorization`] | all must allow; the first `Deny` stops |
 //!
-//! The loop raises the points above but [`Authorize`]: that one, and any point you define,
-//! is raised by the code that does the work, with [`HookCx::run`](crate::HookCx::run) or
-//! [`HookCx::authorize`](crate::HookCx::authorize) in a hook, and
-//! [`ToolCx::run`](crate::ToolCx::run) or [`ToolCx::authorize`](crate::ToolCx::authorize) in a
-//! tool. A point is any type that implements [`HookEvent`]; its hooks are registered with
-//! [`Hooks::on`](crate::Hooks::on) like the loop's, and subagents inherit them.
+//! The loop runs the hooks for every event above but [`Authorize`]. A tool asks those itself,
+//! before it does something only it knows about, with
+//! [`ToolCx::authorize`](crate::ToolCx::authorize) ([`HookCx::authorize`](crate::HookCx::authorize)
+//! in a hook). An app can define hook events of its own by implementing [`HookEvent`], and run
+//! their hooks with [`ToolCx::run`](crate::ToolCx::run) or [`HookCx::run`](crate::HookCx::run).
+//! Their hooks are registered with [`Hooks::on`](crate::Hooks::on) like any other, and
+//! subagents inherit them.
 //!
 //! ```
 //! use manifatura_core::{Agent, ToolCx, hook::{Authorization, Authorize}};
@@ -72,9 +73,9 @@ use crate::event::Event;
 use crate::tool::Tool;
 use crate::types::{Message, ModelRequest, ProviderError, StopReason, Usage};
 
-/// A point hooks can attach to: the loop's, the types in this module, or one of your own.
+/// An event hooks run on: one of the loop's (the types in this module) or one an app defines.
 ///
-/// Hooks for a point run in the order registered. Each gets the event and returns an `Out`;
+/// Hooks for an event run in the order registered. Each gets the event and returns an `Out`;
 /// [`next`](Self::next) says whether that answer is final or what the next hook gets, and
 /// [`finish`](Self::finish) gives the answer when every hook has passed, or none is
 /// registered. The usual shapes:
@@ -88,8 +89,8 @@ pub trait HookEvent: Sized + Send + 'static {
     /// What a hook returns.
     type Out: Send + 'static;
 
-    /// A copy of the event for the next hook, for points where a hook's answer does not
-    /// carry one (observed points, decided ones that go on).
+    /// A copy of the event for the next hook, for events where a hook's answer does not
+    /// carry one (every hook sees the same event, or an answer may let the next hook go on).
     fn keep(&self) -> Option<Self> {
         None
     }
@@ -396,8 +397,8 @@ pub struct Compacted {
 
 /// May this happen? Asked by the code about to do it, a tool or a hook, with what it is about
 /// to do as `T` ([`HookCx::authorize`](crate::HookCx::authorize),
-/// [`ToolCx::authorize`](crate::ToolCx::authorize)); each kind of thing asked about is its own
-/// point, `Authorize<Connect>` apart from `Authorize<Spawn>`. Every hook must allow it: the
+/// [`ToolCx::authorize`](crate::ToolCx::authorize)); each `T` gets its own hooks, so hooks for
+/// `Authorize<Connect>` never see `Authorize<Delete>`. Every hook must allow it: the
 /// first to deny decides, and with no hook it is allowed. A policy answers these as it answers
 /// tool calls.
 #[derive(Clone, Debug)]

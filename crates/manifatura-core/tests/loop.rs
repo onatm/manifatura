@@ -1139,7 +1139,7 @@ struct Connect {
     host: String,
 }
 
-/// A point of the test's own: observed by every hook.
+/// A hook event of the test's own: every hook sees it.
 #[derive(Clone, Debug)]
 struct Seen(String);
 

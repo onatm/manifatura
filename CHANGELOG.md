@@ -11,13 +11,13 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 #### Breaking
 
-- `hook::Decision`, the answer to a `ToolCall` hook, is now `hook::ToolDecision`, named for its point as `CompactDecision` is, and apart from a policy's decisions.
+- `hook::Decision`, the answer to a `ToolCall` hook, is now `hook::ToolDecision`, named for its event as `CompactDecision` is, and apart from a policy's decisions.
 
 #### Changes
 
-- `HookEvent` is no longer sealed, and its `keep`, `next` and `finish` are documented: any type that implements it is a point hooks attach to, raised by the code that does the work with `HookCx::run` or `ToolCx::run`.
-- `hook::Authorize<T>` asks whether something may happen, with what is about to happen as `T`, from a tool (`ToolCx::authorize`) or a hook (`HookCx::authorize`). Each `T` is its own point; every hook must allow (`Authorization::Allow`), the first `Authorization::Deny(reason)` decides, and with no hook it is allowed.
-- `Event::ActionResult::duration_ms` no longer counts the time a tool waited on the hooks it raised, such as a person answering.
+- `HookEvent` is no longer sealed, and its `keep`, `next` and `finish` are documented: an app can define hook events of its own, and run their hooks from a tool or a hook with `ToolCx::run` or `HookCx::run`.
+- `hook::Authorize<T>` asks the hooks whether something may happen, with what is about to happen as `T`, from a tool (`ToolCx::authorize`) or a hook (`HookCx::authorize`). Each `T` gets its own hooks; every hook must allow (`Authorization::Allow`), the first `Authorization::Deny(reason)` decides, and with no hook it is allowed.
+- `Event::ActionResult::duration_ms` no longer counts the time a tool waited on the hooks it asked, such as a person answering.
 
 ### manifatura-tools
 
