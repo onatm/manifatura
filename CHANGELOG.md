@@ -5,13 +5,14 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
-## Unreleased
+## 0.8.0
 
 ### manifatura
 
 - `examples/container-env.rs` is an `Env` for a Docker container, through the `docker` CLI: the file tools and `exec_command` run in the container, and killing a command stops everything it started there. Its tests drive the tools with `testing::ScriptedProvider`. The new [environments guide](docs/environments.md) explains writing an `Env` with it: paths, file operations and their error kinds, commands, stopping them, and testing.
 - The `providers-openai` feature covers OpenAI and OpenRouter as well as other OpenAI-compatible servers.
 - New feature `providers-anthropic` (off by default): `manifatura::providers::anthropic`, Anthropic's Messages API.
+- Every crate takes tokio 1.40 or later, down from 1.53.3, so a program on an older tokio can add manifatura without upgrading it.
 
 ### manifatura-core
 
