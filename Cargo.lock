@@ -831,7 +831,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "manifatura"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "manifatura-auth",
  "manifatura-core",
@@ -850,7 +850,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-auth"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "base64 0.23.1",
  "manifatura-core",
@@ -866,7 +866,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-core"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -879,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-examples"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "manifatura",
  "schemars",
@@ -889,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-kit"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-mcp"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "manifatura-core",
  "reqwest",
@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-policy"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "manifatura-core",
  "manifatura-kit",
@@ -930,7 +930,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-providers"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "futures-util",
  "manifatura-core",
@@ -943,7 +943,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-sandbox"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "async-trait",
  "manifatura-core",
@@ -953,7 +953,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-skills"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "async-trait",
  "manifatura-core",
@@ -966,7 +966,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-snapshots"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "manifatura-core",
  "manifatura-tools",
@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-store"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "async-trait",
  "manifatura-core",
@@ -986,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "manifatura-tools"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "async-trait",
  "globset",
