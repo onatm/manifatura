@@ -19,6 +19,9 @@ pub(crate) const SUMMARY_PREFIX: &str =
 pub(crate) const INTERRUPTED: &str = "No result was recorded for this call: the process stopped \
 during the tool batch. It may have partially run; check its effects before retrying.";
 
+/// A session's effort choice: `None` until it makes one, `Some(None)` for the model's default.
+type Choice = Option<Option<Effort>>;
+
 #[derive(Default)]
 pub(crate) struct Live {
     pub leaf: Option<String>,
@@ -30,25 +33,23 @@ pub(crate) struct Live {
     tokens: Vec<u64>,
     pub state: Arc<BTreeMap<String, Value>>,
     pub model: Option<String>,
-    pub reasoning: Option<Effort>,
+    /// The session's effort.
+    pub reasoning: Choice,
     pub label: Option<String>,
     /// The latest summary in the context.
     pub summary: Option<String>,
     /// Provider-reported tokens for the context up to `.1` messages.
     pub measured: Option<(u64, usize)>,
     /// Where the effort changed after the conversation began: after the message with entry id
-    /// `.0`, from `.1` to `.2`. Changes stay where they were made, so a request sends them in
-    /// the same place every time.
-    pub effort_changes: Vec<(String, Option<Effort>, Option<Effort>)>,
+    /// `.0`, from `.1` to `.2`, each as [`Live::reasoning`] has it. Changes stay where they
+    /// were made, so a request sends them in the same place every time.
+    pub effort_changes: Vec<(String, Choice, Choice)>,
 }
 
 /// Where the effort changed along `path`, in log order: each change after the last message of
 /// the path logged before it. A change before any message is the effort the conversation
 /// starts at, not a change.
-fn effort_changes(
-    entries: &[Entry],
-    path: &[&Entry],
-) -> Vec<(String, Option<Effort>, Option<Effort>)> {
+fn effort_changes(entries: &[Entry], path: &[&Entry]) -> Vec<(String, Choice, Choice)> {
     let on_path: HashSet<&str> = path.iter().map(|e| e.id.as_str()).collect();
     let mut after: Option<&str> = None;
     let mut effort = None;
@@ -180,10 +181,12 @@ impl Live {
             let Some(i) = self.ids.iter().position(|id| id == after) else {
                 continue;
             };
-            let change = Content::EffortChange {
-                from: from.or(inherited),
-                to: to.or(inherited),
-            };
+            let (from, to) = (from.unwrap_or(inherited), to.unwrap_or(inherited));
+            // A choice of what the agent already asked for changes nothing.
+            if from == to {
+                continue;
+            }
+            let change = Content::EffortChange { from, to };
             out.insert(i + 1, Message::new(Role::System, vec![change]));
         }
         out
@@ -439,7 +442,7 @@ mod tests {
             },
             Record::ModelChange {
                 model: None,
-                reasoning: Some(Effort::Off),
+                reasoning: Some(Some(Effort::Off)),
             },
             Record::Label {
                 name: "fix bug".into(),
@@ -447,7 +450,7 @@ mod tests {
         ]);
         let live = Live::project(&entries);
         assert_eq!(live.model.as_deref(), Some("x/y"));
-        assert_eq!(live.reasoning, Some(Effort::Off));
+        assert_eq!(live.reasoning, Some(Some(Effort::Off)));
         assert_eq!(live.label.as_deref(), Some("fix bug"));
         assert_eq!(live.state.get("k"), Some(&serde_json::json!(1)));
         assert!(

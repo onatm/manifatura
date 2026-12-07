@@ -187,7 +187,7 @@ async fn body(
             .system(s.instructions.clone())
             .tools(specs);
         request.max_tokens = agent.max_tokens;
-        request.reasoning = live.reasoning.or(agent.reasoning);
+        request.reasoning = live.reasoning.unwrap_or(agent.reasoning);
         let mut request = shared
             .hooks
             .run(hook::Request { request }, &cx)

@@ -5,6 +5,14 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 Each release lists its changes by crate, with breaking changes first under **Breaking**. New entries start from [`.github/release-notes.md`](.github/release-notes.md).
 
 
+## Unreleased
+
+### manifatura-core
+
+#### Breaking
+
+- `Session::set_reasoning` takes an `Option<Effort>`: `None` goes back to the model's default effort, over the agent's, and sends none. `Record::ModelChange`'s `reasoning` is an `Option<Option<Effort>>` (absent leaves it unchanged, `null` is the default), and `SessionStatus::session_reasoning` says which.
+
 ## 0.8.0
 
 ### manifatura

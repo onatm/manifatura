@@ -70,7 +70,7 @@ let earlier = entries[4].id.clone();
 session.branch(Some(earlier)).await?; // the next prompt continues from there
 ```
 
-The other branch stays in the store, and the choice is recorded too: a session reopens on the branch it was left on, at its last entry, even when nothing was sent after the switch. Model changes (`set_model`, `set_reasoning`) and labels (`set_label`) are recorded too. `append_custom(kind, data)` records anything of the app's own, which never reaches the model.
+The other branch stays in the store, and the choice is recorded too: a session reopens on the branch it was left on, at its last entry, even when nothing was sent after the switch. Model changes (`set_model`, `set_reasoning`) and labels (`set_label`) are recorded too; `set_reasoning(None)` goes back to the model's default effort, sending none. `append_custom(kind, data)` records anything of the app's own, which never reaches the model.
 
 When a session is opened, its history is read from the store. Tool calls left without results by a process that died get an "interrupted" result, so the conversation is valid for the model again.
 
