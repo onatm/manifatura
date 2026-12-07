@@ -101,25 +101,25 @@ where
         let (when, scope, asker) = (when.clone(), scope.clone(), asker.clone());
         async move {
             if !when(&e.call) {
-                return hook::Decision::Run(e);
+                return hook::ToolDecision::Run(e);
             }
             let key = approval_key(&scope(&e.call));
             if cx.state::<bool>(&key) == Some(true) {
-                return hook::Decision::Run(e);
+                return hook::ToolDecision::Run(e);
             }
             let answer = tokio::select! {
                 a = asker(e.call.clone()) => a,
                 _ = cx.abort().aborted() => {
-                    return hook::Decision::Deny("aborted while waiting for approval".into());
+                    return hook::ToolDecision::Deny("aborted while waiting for approval".into());
                 }
             };
             match answer {
-                Answer::Allow => hook::Decision::Run(e),
+                Answer::Allow => hook::ToolDecision::Run(e),
                 Answer::AllowAlways | Answer::AllowAndRemember | Answer::AllowAndRememberIn(_) => {
                     cx.set_state(key, true);
-                    hook::Decision::Run(e)
+                    hook::ToolDecision::Run(e)
                 }
-                Answer::Deny(reason) => hook::Decision::Deny(denial(reason.as_deref())),
+                Answer::Deny(reason) => hook::ToolDecision::Deny(denial(reason.as_deref())),
             }
         }
     })
@@ -361,25 +361,25 @@ impl Approvals {
             let (approvals, when, scope) = (approvals.clone(), when.clone(), scope.clone());
             async move {
                 if !when(&e.call) {
-                    return hook::Decision::Run(e);
+                    return hook::ToolDecision::Run(e);
                 }
                 let scope = scope(&e.call);
                 let key = approval_key(&scope);
                 if cx.state::<bool>(&key) == Some(true) {
-                    return hook::Decision::Run(e);
+                    return hook::ToolDecision::Run(e);
                 }
                 let request = Request::new(cx.session_id().clone(), e.call.clone()).scope(scope);
                 let answer = approvals.ask(request, cx.abort()).await;
                 record(&cx, &e.call, &answer);
                 match answer {
-                    Answer::Deny(reason) => hook::Decision::Deny(denial(reason.as_deref())),
+                    Answer::Deny(reason) => hook::ToolDecision::Deny(denial(reason.as_deref())),
                     Answer::AllowAlways
                     | Answer::AllowAndRemember
                     | Answer::AllowAndRememberIn(_) => {
                         cx.set_state(key, true);
-                        hook::Decision::Run(e)
+                        hook::ToolDecision::Run(e)
                     }
-                    _ => hook::Decision::Run(e),
+                    _ => hook::ToolDecision::Run(e),
                 }
             }
         })

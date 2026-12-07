@@ -1133,6 +1133,159 @@ async fn a_tool_result_says_how_long_the_call_ran() {
     assert!(ran.unwrap() >= 30, "{ran:?}");
 }
 
+/// What a test tool asks to do.
+#[derive(Clone, Debug)]
+struct Connect {
+    host: String,
+}
+
+/// A hook event of the test's own: every hook sees it.
+#[derive(Clone, Debug)]
+struct Seen(String);
+
+impl HookEvent for Seen {
+    type Out = ();
+    fn keep(&self) -> Option<Self> {
+        Some(self.clone())
+    }
+    fn next(_: (), kept: Option<Self>) -> std::ops::ControlFlow<(), Self> {
+        match kept {
+            Some(e) => std::ops::ControlFlow::Continue(e),
+            None => std::ops::ControlFlow::Break(()),
+        }
+    }
+    fn finish(self) {}
+}
+
+#[tokio::test]
+async fn a_tool_asks_its_hooks_to_authorize_what_it_does_and_the_first_deny_decides() {
+    let connect = Tool::new("connect", "Connects.").run_json(
+        json!({"type":"object","properties":{"host":{"type":"string"}}}),
+        |input, cx| async move {
+            let host = input["host"].as_str().unwrap_or_default().to_owned();
+            cx.run(Seen(host.clone())).await;
+            match cx.authorize(Connect { host: host.clone() }).await {
+                hook::Authorization::Allow => Ok(format!("connected to {host}")),
+                hook::Authorization::Deny(why) => Err(ToolError::msg(why)),
+            }
+        },
+    );
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (a1, a2, s1, s2) = (asked.clone(), asked.clone(), seen.clone(), seen.clone());
+    let agent = Agent::new("x")
+        .tool(connect)
+        .on(move |a: hook::Authorize<Connect>, _| {
+            let asked = a1.clone();
+            async move {
+                asked.lock().unwrap().push(format!("first {}", a.0.host));
+                match a.0.host.ends_with(".internal") {
+                    true => hook::Authorization::Deny(format!("{} is internal", a.0.host)),
+                    false => hook::Authorization::Allow,
+                }
+            }
+        })
+        .on(move |a: hook::Authorize<Connect>, _| {
+            let asked = a2.clone();
+            async move {
+                asked.lock().unwrap().push(format!("second {}", a.0.host));
+                hook::Authorization::Allow
+            }
+        })
+        .on(move |e: Seen, _| {
+            let seen = s1.clone();
+            async move { seen.lock().unwrap().push(format!("one {}", e.0)) }
+        })
+        .on(move |e: Seen, _| {
+            let seen = s2.clone();
+            async move { seen.lock().unwrap().push(format!("two {}", e.0)) }
+        });
+    let p = ScriptedProvider::new()
+        .call("connect", json!({"host": "docs.rs"}))
+        .call("connect", json!({"host": "db.internal"}))
+        .text("ok");
+    let s = runtime(&p, mem()).session(&agent, SessionId::new());
+    s.prompt("go").await.unwrap().wait().await.unwrap();
+    // Every hook allows the first; the first hook's deny stops the second.
+    assert_eq!(
+        *asked.lock().unwrap(),
+        ["first docs.rs", "second docs.rs", "first db.internal"]
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            "one docs.rs",
+            "two docs.rs",
+            "one db.internal",
+            "two db.internal"
+        ]
+    );
+    let results: Vec<(String, bool)> = s
+        .history()
+        .await
+        .unwrap()
+        .iter()
+        .flat_map(|m| m.content.clone())
+        .filter_map(|c| match c {
+            Content::ToolResult {
+                output, is_error, ..
+            } => Some((output, is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        results,
+        [
+            ("connected to docs.rs".to_owned(), false),
+            ("db.internal is internal".to_owned(), true)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn time_a_tool_waits_on_its_hooks_is_not_counted_as_running() {
+    let connect =
+        Tool::new("connect", "Connects.").run_json(json!({"type":"object"}), |_, cx| async move {
+            cx.authorize(Connect {
+                host: "docs.rs".into(),
+            })
+            .await;
+            Ok("done")
+        });
+    let agent = Agent::new("x")
+        .tool(connect)
+        .on(|_: hook::Authorize<Connect>, _| async {
+            // A person taking their time.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            hook::Authorization::Allow
+        });
+    let p = ScriptedProvider::new()
+        .call("connect", json!({}))
+        .text("ok");
+    let s = runtime(&p, mem()).session(&agent, SessionId::new());
+    let mut events = s.subscribe();
+    s.prompt("go").await.unwrap().wait().await.unwrap();
+    let mut ran = None;
+    while let Ok(e) = events.try_recv() {
+        if let Event::ActionResult { duration_ms, .. } = e {
+            ran = Some(duration_ms);
+        }
+    }
+    assert!(ran.unwrap() < 300, "{ran:?}");
+}
+
+#[tokio::test]
+async fn a_detached_tool_is_authorized_with_no_hooks_asked() {
+    let cx = ToolCx::detached("c");
+    assert_eq!(
+        cx.authorize(Connect {
+            host: "anywhere".into()
+        })
+        .await,
+        hook::Authorization::Allow
+    );
+}
+
 #[tokio::test]
 async fn status_estimates_the_context_as_a_step_would_before_any_reply() {
     let started = Arc::new(Mutex::new(None));
@@ -1174,22 +1327,22 @@ async fn tool_call_hooks_chain_deny_stops_and_result_short_circuits() {
         .tool(echo("real"))
         .on(|e: hook::ToolCall, _cx| async move {
             match e.call.input["mode"].as_str() {
-                Some("deny") => hook::Decision::Deny("not today".into()),
-                Some("stub") => hook::Decision::Result(ToolResult::ok("stubbed")),
+                Some("deny") => hook::ToolDecision::Deny("not today".into()),
+                Some("stub") => hook::ToolDecision::Result(ToolResult::ok("stubbed")),
                 Some("redirect") => {
                     let mut e = e;
                     e.call.name = "real".into();
                     e.call.id = "changed-id".into();
-                    hook::Decision::Run(e)
+                    hook::ToolDecision::Run(e)
                 }
-                _ => hook::Decision::Run(e),
+                _ => hook::ToolDecision::Run(e),
             }
         })
         .on(move |e: hook::ToolCall, _cx| {
             let ls = ls.clone();
             async move {
                 ls.lock().unwrap().push(e.call.name.clone());
-                hook::Decision::Run(e)
+                hook::ToolDecision::Run(e)
             }
         });
     let p = ScriptedProvider::new()
@@ -1238,7 +1391,7 @@ async fn tool_call_hooks_chain_deny_stops_and_result_short_circuits() {
 async fn tool_result_hooks_chain_for_every_result() {
     let agent = Agent::new("x")
         .tool(echo("a"))
-        .on(|_: hook::ToolCall, _cx| async { hook::Decision::Deny("no".into()) })
+        .on(|_: hook::ToolCall, _cx| async { hook::ToolDecision::Deny("no".into()) })
         .on(|mut e: hook::ToolResult, _cx| async move {
             e.result.output = format!("<{}>", e.result.output);
             e
@@ -1364,7 +1517,7 @@ async fn hook_cx_writes_state_notes_and_custom_records_at_safe_points() {
             cx.set_state("calls", cx.state::<u32>("calls").unwrap_or(0) + 1);
             cx.note("remember the rules");
             cx.custom("audit", json!({ "tool": e.call.name }));
-            hook::Decision::Run(e)
+            hook::ToolDecision::Run(e)
         });
     let p = ScriptedProvider::new()
         .calls(&[("a", json!({})), ("a", json!({}))])

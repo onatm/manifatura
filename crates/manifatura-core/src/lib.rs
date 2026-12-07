@@ -8,7 +8,7 @@
 //! use manifatura_core::{Agent, Runtime, SessionId, hook};
 //!
 //! let agent = Agent::new("You are concise.").on(|e: hook::ToolCall, _cx| async move {
-//!     hook::Decision::Run(e)
+//!     hook::ToolDecision::Run(e)
 //! });
 //! let rt = Runtime::builder().provider(provider).build();
 //! let reply = rt.session(&agent, SessionId::new()).prompt("Hi").await?.wait().await?;

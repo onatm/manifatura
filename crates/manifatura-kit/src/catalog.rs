@@ -45,15 +45,15 @@ pub fn catalog() -> Hooks {
         })
         .on(|mut e: hook::ToolCall, cx| async move {
             if e.call.name != CALL_TOOL {
-                return hook::Decision::Run(e);
+                return hook::ToolDecision::Run(e);
             }
             match unwrap_call(&e.call) {
                 Ok(call) => {
                     e.tool = cx.tool(&call.name).cloned();
                     e.call = call;
-                    hook::Decision::Run(e)
+                    hook::ToolDecision::Run(e)
                 }
-                Err(msg) => hook::Decision::Result(ToolResult::error(msg)),
+                Err(msg) => hook::ToolDecision::Result(ToolResult::error(msg)),
             }
         })
 }

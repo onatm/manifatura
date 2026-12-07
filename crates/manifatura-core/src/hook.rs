@@ -9,9 +9,9 @@
 //!
 //! let agent = Agent::new("…").on(|e: hook::ToolCall, _cx| async move {
 //!     if e.call.name == "exec_command" {
-//!         return hook::Decision::Deny("no shell here".into());
+//!         return hook::ToolDecision::Deny("no shell here".into());
 //!     }
-//!     hook::Decision::Run(e)
+//!     hook::ToolDecision::Run(e)
 //! });
 //! ```
 //!
@@ -28,12 +28,43 @@
 //! | [`ModelError`] | [`Recover`] | the first `Retry` wins |
 //! | [`Response`] | `Response`: the assistant message, persisted afterwards | chained |
 //! | [`StepEnd`] | `()` | all run |
-//! | [`ToolCall`] | [`Decision`] | chained; `Deny` and `Result` stop |
+//! | [`ToolCall`] | [`ToolDecision`] | chained; `Deny` and `Result` stop |
 //! | [`ToolResult`] | `ToolResult`, persisted with the batch | chained |
 //! | [`TurnEnd`] | [`Next`] | the first `FollowUp` wins |
 //! | [`BeforeCompact`] | [`CompactDecision`] | chained; `Summary` and `Cancel` stop |
 //! | [`Compacted`] | `()` | all run |
 //! | [`Event`] | `()` | all run, inline: keep them quick, or use `Session::subscribe` |
+//! | [`Authorize<T>`] | [`Authorization`] | all must allow; the first `Deny` stops |
+//!
+//! The loop runs the hooks for every event above but [`Authorize`]. A tool asks those itself,
+//! before it does something only it knows about, with
+//! [`ToolCx::authorize`](crate::ToolCx::authorize) ([`HookCx::authorize`](crate::HookCx::authorize)
+//! in a hook). An app can define hook events of its own by implementing [`HookEvent`], and run
+//! their hooks with [`ToolCx::run`](crate::ToolCx::run) or [`HookCx::run`](crate::HookCx::run).
+//! Their hooks are registered with [`Hooks::on`](crate::Hooks::on) like any other, and
+//! subagents inherit them.
+//!
+//! ```
+//! use manifatura_core::{Agent, ToolCx, hook::{Authorization, Authorize}};
+//!
+//! /// Asked before a tool connects to a host.
+//! #[derive(Clone, Debug)]
+//! struct Connect { host: String }
+//!
+//! let agent = Agent::new("…").on(|a: Authorize<Connect>, _cx| async move {
+//!     match a.0.host.ends_with(".internal") {
+//!         true => Authorization::Deny(format!("{} is internal", a.0.host)),
+//!         false => Authorization::Allow,
+//!     }
+//! });
+//!
+//! async fn fetch(cx: &ToolCx, host: &str) -> Result<(), String> {
+//!     if let Authorization::Deny(why) = cx.authorize(Connect { host: host.into() }).await {
+//!         return Err(why);
+//!     }
+//!     Ok(())
+//! }
+//! ```
 
 use std::ops::ControlFlow;
 
@@ -42,50 +73,34 @@ use crate::event::Event;
 use crate::tool::Tool;
 use crate::types::{Message, ModelRequest, ProviderError, StopReason, Usage};
 
-/// A point in the loop that hooks can attach to: one of the types in this module. Sealed:
-/// the loop decides where its points are.
-pub trait HookEvent: sealed::Sealed + Sized + Send + 'static {
+/// An event hooks run on: one of the loop's (the types in this module) or one an app defines.
+///
+/// Hooks for an event run in the order registered. Each gets the event and returns an `Out`;
+/// [`next`](Self::next) says whether that answer is final or what the next hook gets, and
+/// [`finish`](Self::finish) gives the answer when every hook has passed, or none is
+/// registered. The usual shapes:
+///
+/// - Chained: each hook returns the event, changed or not, for the next: `Out = Self`,
+///   `next` continues with it, `finish` returns it.
+/// - Observed: every hook sees the same event: `Out = ()`, [`keep`](Self::keep) returns a
+///   copy, `next` continues with it.
+/// - Decided: a hook may stop the chain with an answer, as [`Authorize`] does.
+pub trait HookEvent: Sized + Send + 'static {
     /// What a hook returns.
     type Out: Send + 'static;
 
-    /// A copy of the event for the next hook, for events where a hook's answer does not carry
-    /// one (observers, first-wins events).
-    #[doc(hidden)]
+    /// A copy of the event for the next hook, for events where a hook's answer does not
+    /// carry one (every hook sees the same event, or an answer may let the next hook go on).
     fn keep(&self) -> Option<Self> {
         None
     }
 
-    /// Given one hook's answer, either the event for the next hook or the final answer.
-    #[doc(hidden)]
+    /// Given one hook's answer and the copy [`keep`](Self::keep) made, either the event for
+    /// the next hook or the final answer.
     fn next(out: Self::Out, kept: Option<Self>) -> ControlFlow<Self::Out, Self>;
 
     /// The answer when every hook has passed (or none is registered).
-    #[doc(hidden)]
     fn finish(self) -> Self::Out;
-}
-
-mod sealed {
-    pub trait Sealed {}
-    macro_rules! sealed {
-        ($($t:ty),*) => {$(impl Sealed for $t {})*};
-    }
-    sealed!(
-        super::SessionStart,
-        super::Input,
-        super::TurnStart,
-        super::Step,
-        super::Context,
-        super::Request,
-        super::ModelError,
-        super::Response,
-        super::StepEnd,
-        super::ToolCall,
-        super::ToolResult,
-        super::TurnEnd,
-        super::BeforeCompact,
-        super::Compacted,
-        crate::event::Event
-    );
 }
 
 macro_rules! transform {
@@ -268,7 +283,7 @@ pub struct ToolCall {
 /// What happens to a tool call.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
-pub enum Decision {
+pub enum ToolDecision {
     /// Run it (possibly changed: another tool, other input; the call id is kept).
     Run(ToolCall),
     /// Do not run it; the reason goes back to the model as a tool error.
@@ -278,15 +293,15 @@ pub enum Decision {
 }
 
 impl HookEvent for ToolCall {
-    type Out = Decision;
-    fn next(out: Decision, _: Option<Self>) -> ControlFlow<Decision, Self> {
+    type Out = ToolDecision;
+    fn next(out: ToolDecision, _: Option<Self>) -> ControlFlow<ToolDecision, Self> {
         match out {
-            Decision::Run(e) => ControlFlow::Continue(e),
+            ToolDecision::Run(e) => ControlFlow::Continue(e),
             d => ControlFlow::Break(d),
         }
     }
-    fn finish(self) -> Decision {
-        Decision::Run(self)
+    fn finish(self) -> ToolDecision {
+        ToolDecision::Run(self)
     }
 }
 
@@ -378,6 +393,40 @@ pub struct Compacted {
     pub tokens_before: u64,
     /// Estimated input tokens after.
     pub tokens_after: u64,
+}
+
+/// May this happen? Asked by the code about to do it, a tool or a hook, with what it is about
+/// to do as `T` ([`HookCx::authorize`](crate::HookCx::authorize),
+/// [`ToolCx::authorize`](crate::ToolCx::authorize)); each `T` gets its own hooks, so hooks for
+/// `Authorize<Connect>` never see `Authorize<Delete>`. Every hook must allow it: the
+/// first to deny decides, and with no hook it is allowed. A policy answers these as it answers
+/// tool calls.
+#[derive(Clone, Debug)]
+pub struct Authorize<T>(pub T);
+
+/// The answer to an [`Authorize`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Authorization {
+    /// It may happen; the next hook is asked too.
+    Allow,
+    /// It may not: why, for the model or the person.
+    Deny(String),
+}
+
+impl<T: Clone + Send + 'static> HookEvent for Authorize<T> {
+    type Out = Authorization;
+    fn keep(&self) -> Option<Self> {
+        Some(self.clone())
+    }
+    fn next(out: Authorization, kept: Option<Self>) -> ControlFlow<Authorization, Self> {
+        match (out, kept) {
+            (Authorization::Allow, Some(e)) => ControlFlow::Continue(e),
+            (out, _) => ControlFlow::Break(out),
+        }
+    }
+    fn finish(self) -> Authorization {
+        Authorization::Allow
+    }
 }
 
 transform!(Step, Context, Request, Response, ToolResult);

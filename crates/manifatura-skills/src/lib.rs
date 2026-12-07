@@ -523,11 +523,11 @@ impl SkillSet {
                     .map(str::to_owned);
                 async move {
                     match name {
-                        Some(name) => hook::Decision::Result(ToolResult::ok(format!(
+                        Some(name) => hook::ToolDecision::Result(ToolResult::ok(format!(
                             "The skill {name:?} is already loaded earlier in this conversation; \
                              its instructions there still apply."
                         ))),
-                        None => hook::Decision::Run(e),
+                        None => hook::ToolDecision::Run(e),
                     }
                 }
             })
