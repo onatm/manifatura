@@ -265,10 +265,7 @@ async fn remembered_rules_allow_later_calls_and_reach_the_app() {
 
     let asked = asked.lock().unwrap();
     assert_eq!(asked.len(), 2);
-    assert_eq!(
-        asked[0].remember.as_deref(),
-        Some("exec_command(git commit)")
-    );
+    assert_eq!(asked[0].grants, ["exec_command(git commit)"]);
     assert_eq!(*saved.lock().unwrap(), ["exec_command(git commit)"]);
     assert!(approvals.pending().is_empty());
 }
@@ -892,7 +889,7 @@ async fn a_guard_asks_whatever_the_rules_allow_and_offers_nothing_to_remember() 
     assert_eq!(ran, [true, true, false, true], "{results:?}");
     let asked = asked.lock().unwrap();
     assert_eq!(asked.len(), 2, "the same call again holds for the session");
-    assert!(asked.iter().all(|r| r.remember.is_none()));
+    assert!(asked.iter().all(|r| r.grants.is_empty()));
     assert_eq!(asked[0].reason.as_deref(), Some("deletes files"));
     assert!(saved.lock().unwrap().is_empty(), "nothing is remembered");
 }

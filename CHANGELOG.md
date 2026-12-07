@@ -19,6 +19,15 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `hook::Authorize<T>` asks the hooks whether something may happen, with what is about to happen as `T`, from a tool (`ToolCx::authorize`) or a hook (`HookCx::authorize`). Each `T` gets its own hooks; every hook must allow (`Authorization::Allow`), the first `Authorization::Deny(reason)` decides, and with no hook it is allowed.
 - `Event::ActionResult::duration_ms` no longer counts the time a tool waited on the hooks it asked, such as a person answering.
 
+### manifatura-kit
+
+#### Breaking
+
+- `Request` asks about an `Action` (`request.action`) in place of a `ToolCall` (`request.call`). An `Action` is a tool call (`Action::from(&call)`, with its `call_id`) or one an app names (`Action::new("connect", input)`), with an `alias`, a `summary` to show a person, and the `grants` the code asking proposes. `Request::new` takes either.
+- `Request::remember: Option<String>` is now `Request::grants: Vec<String>`, one per grant, set with `Request::grants`.
+- `Approvals::gate(when, scope)` is now `Approvals::approve_by(when, scope)`, as the `approve_by` it mirrors.
+- The custom `approval` record names the action (`"action"`) in place of `"tool"`, and has a `call_id` only for a tool call. `record` takes the `Action`.
+
 ### manifatura-tools
 
 #### Breaking

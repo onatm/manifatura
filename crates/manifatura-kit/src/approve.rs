@@ -1,7 +1,7 @@
-//! Approvals: a `ToolCall` hook that asks someone (a TUI prompt, a chat button, a policy
-//! function) before a call runs. [`approve`] and its siblings ask through a callback;
-//! [`Approvals`] keeps each question as a pending request with an id, which any client can
-//! list and answer.
+//! Approvals: asking someone (a TUI prompt, a chat button, a policy function) before an
+//! [`Action`] happens: a tool call, or anything else an app asks about. [`approve`] and its
+//! siblings ask before tool calls through a callback; [`Approvals`] keeps each question as a
+//! pending request with an id, which any client can list and answer.
 
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
@@ -9,6 +9,85 @@ use std::sync::{Arc, Mutex};
 
 use manifatura_core::{Abort, Hooks, SessionId, ToolCall, hook};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// What is asked about: a tool call, or anything an app asks to authorize
+/// ([`hook::Authorize`]), such as a connection to a host. A policy decides actions, and a person
+/// approves them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Action {
+    /// The tool's name, or the name an app gives the action, such as `connect`.
+    pub name: String,
+    /// Another name rules may use for it, such as `mcp__server__tool` for an MCP tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    /// Its input: a tool call's arguments, or what the app says about the action.
+    #[serde(default)]
+    pub input: Value,
+    /// The call's id, when the action is a tool call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    /// What to show a person, when the name and input don't say it: `connect to docs.rs:443`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// What a grant for it would cover, as the code that asks proposes it, in its resources'
+    /// terms (`docs.rs`); empty to leave that to the policy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<String>,
+}
+
+impl Action {
+    /// The action `name`, with `input`.
+    pub fn new(name: impl Into<String>, input: Value) -> Self {
+        Self {
+            name: name.into(),
+            alias: None,
+            input,
+            call_id: None,
+            summary: None,
+            grants: Vec::new(),
+        }
+    }
+
+    /// The other name rules may use for it.
+    pub fn alias(mut self, alias: impl Into<String>) -> Self {
+        self.alias = Some(alias.into());
+        self
+    }
+
+    /// What to show a person.
+    pub fn summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = Some(summary.into());
+        self
+    }
+
+    /// Proposes what a grant would cover: the resource patterns to keep, such as a host.
+    pub fn grant<S: Into<String>>(mut self, grants: impl IntoIterator<Item = S>) -> Self {
+        self.grants = grants.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Whether it is a tool call.
+    pub fn is_call(&self) -> bool {
+        self.call_id.is_some()
+    }
+}
+
+impl From<&ToolCall> for Action {
+    fn from(call: &ToolCall) -> Self {
+        Self {
+            call_id: Some(call.id.clone()),
+            ..Self::new(call.name.clone(), call.input.clone())
+        }
+    }
+}
+
+impl From<ToolCall> for Action {
+    fn from(call: ToolCall) -> Self {
+        Self::from(&call)
+    }
+}
 use tokio::sync::{broadcast, oneshot};
 
 /// What the person said.
@@ -22,8 +101,8 @@ pub enum Answer {
     /// hook decides the scope: the tool for [`approve`], the exact call for [`approve_when`],
     /// whatever its `scope` function says for [`approve_by`].
     AllowAlways,
-    /// Allow this call, and keep what the request offers to remember
-    /// ([`Request::remember`], such as a rule) beyond this session. Where nothing is offered,
+    /// Allow this call, and keep the grants the request offers ([`Request::grants`], such as
+    /// a rule) beyond this session. Where none is offered,
     /// it is [`Answer::AllowAlways`]. Where the request offers [`places`](Request::places),
     /// it is kept in the first.
     AllowAndRemember,
@@ -138,24 +217,25 @@ pub fn denial(reason: Option<&str>) -> String {
     }
 }
 
-/// A question waiting for an answer: which call, in which session, and what an answer covers.
+/// A question waiting for an answer: which action, in which session, and what an answer covers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Request {
     /// Its id, for [`Approvals::answer`].
     pub id: String,
-    /// The session the call is in.
+    /// The session the action is in.
     pub session: SessionId,
-    /// The call.
-    pub call: ToolCall,
+    /// What is asked about: a tool call ([`Action::is_call`]) or another action.
+    pub action: Action,
     /// What [`Answer::AllowAlways`] allows for the rest of the session; show it to the person.
     pub scope: String,
     /// Why it asks, if there is more to say than the call: a rule that asks, the model's
     /// justification for running a command outside the sandbox.
     pub reason: Option<String>,
-    /// What [`Answer::AllowAndRemember`] keeps beyond the session (such as a rule like
-    /// `exec_command(git commit)`); `None` when there is nothing to offer.
-    pub remember: Option<String>,
+    /// The grants [`Answer::AllowAndRemember`] keeps beyond the session, such as rules like
+    /// `exec_command(git commit)`; empty when there is none to offer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<String>,
     /// Where it may be kept, such as `this workspace` or `everywhere`, for
     /// [`Answer::AllowAndRememberIn`]; empty when there is one place, or none to choose.
     #[serde(default)]
@@ -166,15 +246,17 @@ pub struct Request {
 }
 
 impl Request {
-    /// A request about `call` in `session`, whose "always" covers the same call again.
-    pub fn new(session: SessionId, call: ToolCall) -> Self {
+    /// A request about `action` (such as a [`ToolCall`]) in `session`, whose "always" covers
+    /// the same action again: the same name and input.
+    pub fn new(session: SessionId, action: impl Into<Action>) -> Self {
+        let action = action.into();
         Self {
             id: String::new(),
             session,
-            scope: call_scope(&call),
-            call,
+            scope: format!("{} {}", action.name, action.input),
+            action,
             reason: None,
-            remember: None,
+            grants: Vec::new(),
             places: Vec::new(),
             agent: None,
         }
@@ -192,9 +274,9 @@ impl Request {
         self
     }
 
-    /// What "allow and remember" keeps beyond the session.
-    pub fn remember(mut self, what: impl Into<String>) -> Self {
-        self.remember = Some(what.into());
+    /// The grants "allow and remember" keeps beyond the session.
+    pub fn grants<S: Into<String>>(mut self, grants: impl IntoIterator<Item = S>) -> Self {
+        self.grants = grants.into_iter().map(Into::into).collect();
         self
     }
 
@@ -215,6 +297,8 @@ impl Request {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
+// A request is the point of the event; events are few, so it is kept whole, not boxed.
+#[allow(clippy::large_enum_variant)]
 pub enum ApprovalEvent {
     /// A request is waiting.
     Requested(Request),
@@ -246,7 +330,7 @@ pub enum ApprovalEvent {
 /// use manifatura_kit::{Answer, ApprovalEvent, Approvals};
 ///
 /// let approvals = Approvals::new();
-/// let agent = Agent::new("…").hooks(approvals.gate(|call: &ToolCall| call.name == "exec_command", manifatura_kit::call_scope));
+/// let agent = Agent::new("…").hooks(approvals.approve_by(|call: &ToolCall| call.name == "exec_command", manifatura_kit::call_scope));
 ///
 /// let mut events = approvals.subscribe();
 /// # async {
@@ -349,7 +433,7 @@ impl Approvals {
     /// true; "always" allows later calls whose `scope` is the same, for the rest of the session
     /// (as [`approve_by`]). Each answer is recorded in the session as a custom `approval`
     /// record.
-    pub fn gate<P, K>(&self, when: P, scope: K) -> Hooks
+    pub fn approve_by<P, K>(&self, when: P, scope: K) -> Hooks
     where
         P: Fn(&ToolCall) -> bool + Send + Sync + 'static,
         K: Fn(&ToolCall) -> String + Send + Sync + 'static,
@@ -370,7 +454,7 @@ impl Approvals {
                 }
                 let request = Request::new(cx.session_id().clone(), e.call.clone()).scope(scope);
                 let answer = approvals.ask(request, cx.abort()).await;
-                record(&cx, &e.call, &answer);
+                record(&cx, &Action::from(&e.call), &answer);
                 match answer {
                     Answer::Deny(reason) => hook::ToolDecision::Deny(denial(reason.as_deref())),
                     Answer::AllowAlways
@@ -386,10 +470,12 @@ impl Approvals {
     }
 }
 
-/// Records an answer in the session, as a custom `approval` record the model never sees.
-pub fn record(cx: &manifatura_core::HookCx, call: &ToolCall, answer: &Answer) {
-    cx.custom(
-        "approval",
-        serde_json::json!({ "call_id": call.id, "tool": call.name, "answer": answer }),
-    );
+/// Records an answer in the session, as a custom `approval` record the model never sees: the
+/// action's name, the call's id when it is a tool call, and the answer.
+pub fn record(cx: &manifatura_core::HookCx, action: &Action, answer: &Answer) {
+    let mut data = serde_json::json!({ "action": action.name, "answer": answer });
+    if let Some(id) = &action.call_id {
+        data["call_id"] = id.clone().into();
+    }
+    cx.custom("approval", data);
 }
