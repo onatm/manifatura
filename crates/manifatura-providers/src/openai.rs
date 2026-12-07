@@ -1,28 +1,50 @@
-//! OpenAI-compatible Chat Completions: llama.cpp's `llama-server` and other compatible servers.
+//! OpenAI-compatible Chat Completions: OpenAI, OpenRouter, llama.cpp's `llama-server`, vLLM and
+//! other compatible servers. How a server differs from OpenAI's own API is a [`Compat`].
+//!
+//! [`OpenAi::models`](manifatura_core::Provider::models) lists a server's `/models`, with what
+//! the server says of each: OpenRouter's limits and reasoning levels, vLLM's `max_model_len`,
+//! llama.cpp's context size from its `/props`. What it does not say is filled in: a 200,000
+//! token window, and a quarter of it (at most 32,000) for output.
 
 use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 
+use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use manifatura_core::{
-    Abort, Content, ErrorKind, Message, ModelRequest, Provider, ProviderError, Response, Role,
-    StopReason, StreamEvent, system_note_text,
+    Abort, Content, Effort, ErrorKind, Message, ModelInfo, ModelRequest, Provider, ProviderError,
+    Reasoning, Response, Role, StopReason, StreamEvent, system_note_text,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::acc::{Acc, Block};
+use crate::compat::{Compat, EffortParam, MaxTokensField, ReasoningReplay};
 use crate::http::{self, SendError};
 use crate::sse::{self, ReadEnd};
 
 /// The OpenAI API's base URL.
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
-/// A provider for the OpenAI chat completions API, and servers compatible with it (llama.cpp,
-/// vLLM, hosted APIs).
+/// OpenRouter's base URL.
+pub const OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
+
+/// The context window of a listed model whose server does not say.
+pub const DEFAULT_CONTEXT_WINDOW: u32 = 200_000;
+
+/// The most output assumed for a listed model whose server does not say.
+pub const DEFAULT_MAX_OUTPUT: u32 = 32_000;
+
+/// A provider for the OpenAI chat completions API, and servers compatible with it (OpenRouter,
+/// llama.cpp, vLLM, hosted APIs).
 #[derive(Clone)]
 pub struct OpenAi {
     key: Option<String>,
     base: String,
+    compat: Compat,
+    headers: Vec<(String, String)>,
+    /// What the last listing said, by model id.
+    listed: Arc<RwLock<HashMap<String, ModelInfo>>>,
 }
 
 /// Leaves the key out.
@@ -31,17 +53,25 @@ impl std::fmt::Debug for OpenAi {
         f.debug_struct("OpenAi")
             .field("base", &self.base)
             .field("key", &self.key.as_ref().map(|_| "…"))
-            .finish()
+            .field("compat", &self.compat)
+            .finish_non_exhaustive()
     }
 }
 
 impl OpenAi {
     /// The OpenAI API.
     pub fn new(api_key: impl Into<String>) -> Self {
-        Self {
-            key: Some(api_key.into()),
-            base: DEFAULT_BASE_URL.into(),
-        }
+        Self::compatible(DEFAULT_BASE_URL)
+            .key(api_key)
+            .compat(Compat::openai())
+    }
+
+    /// OpenRouter, with its [`Compat::openrouter`]. To be credited on OpenRouter, add its
+    /// `HTTP-Referer` and `X-OpenRouter-Title` headers with [`header`](Self::header).
+    pub fn openrouter(api_key: impl Into<String>) -> Self {
+        Self::compatible(OPENROUTER_BASE_URL)
+            .key(api_key)
+            .compat(Compat::openrouter())
     }
 
     /// A compatible server without authentication, e.g. `http://localhost:8080/v1`.
@@ -49,6 +79,9 @@ impl OpenAi {
         Self {
             key: None,
             base: base_url.into().trim_end_matches('/').to_string(),
+            compat: Compat::default(),
+            headers: Vec::new(),
+            listed: Arc::default(),
         }
     }
 
@@ -64,8 +97,140 @@ impl OpenAi {
         self
     }
 
-    fn is_openai(&self) -> bool {
-        self.base.starts_with("https://api.openai.com")
+    /// How the server differs from OpenAI's API.
+    pub fn compat(mut self, compat: Compat) -> Self {
+        self.compat = compat;
+        self
+    }
+
+    /// Adds a header to every request.
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    fn request(&self, r: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        let mut r = r;
+        if let Some(k) = &self.key {
+            r = r.bearer_auth(k);
+        }
+        for (name, value) in &self.headers {
+            r = r.header(name, value);
+        }
+        r
+    }
+
+    /// The server's `/models`, and llama.cpp's context size when it lists none.
+    async fn list(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        let client = http::client();
+        let get = |url: String| {
+            let client = client.clone();
+            async move {
+                let resp =
+                    self.request(client.get(&url))
+                        .send()
+                        .await
+                        .map_err(|e| ProviderError {
+                            kind: ErrorKind::Network,
+                            message: format!("could not reach {url}: {}", http::error_chain(&e)),
+                        })?;
+                let status = resp.status().as_u16();
+                let body = resp.text().await.unwrap_or_default();
+                if !(200..300).contains(&status) {
+                    return Err(http::classify(status, &body));
+                }
+                serde_json::from_str::<Value>(&body).map_err(|e| ProviderError {
+                    kind: ErrorKind::Other,
+                    message: format!("{url} did not answer JSON: {e}"),
+                })
+            }
+        };
+        let listing = get(format!("{}/models", self.base)).await?;
+        let entries = listing["data"]
+            .as_array()
+            .or(listing["models"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        // llama.cpp says the context it was started with at `/props`, next to `/v1`.
+        let mut served_context = None;
+        if entries.iter().any(|m| context_of(m).is_none())
+            && let Some(root) = self.base.strip_suffix("/v1")
+            && let Ok(props) = get(format!("{root}/props")).await
+        {
+            served_context = props["default_generation_settings"]["n_ctx"]
+                .as_u64()
+                .map(|n| n as u32);
+        }
+        Ok(entries
+            .iter()
+            .filter_map(|m| listed(m, served_context))
+            .collect())
+    }
+}
+
+/// A listed model's context window, where the listing gives one.
+fn context_of(m: &Value) -> Option<u32> {
+    m["context_length"]
+        .as_u64()
+        .or(m["max_model_len"].as_u64())
+        .or(m["top_provider"]["context_length"].as_u64())
+        .map(|n| n as u32)
+}
+
+/// A model from a `/models` listing, with what it says of the model.
+fn listed(m: &Value, served_context: Option<u32>) -> Option<ModelInfo> {
+    let id = m["id"].as_str().filter(|id| !id.is_empty())?;
+    let context = context_of(m)
+        .or(served_context)
+        .unwrap_or(DEFAULT_CONTEXT_WINDOW);
+    let output = m["top_provider"]["max_completion_tokens"]
+        .as_u64()
+        .map(|n| n as u32)
+        .unwrap_or_else(|| (context / 4).clamp(1_024, DEFAULT_MAX_OUTPUT));
+    let name = m["name"].as_str().unwrap_or_else(|| file_name(id));
+    let images = m["architecture"]["input_modalities"]
+        .as_array()
+        .is_some_and(|ms| ms.iter().any(|x| x == "image"));
+    Some(
+        ModelInfo::new(id, context, output)
+            .name(name)
+            .reasoning(reasoning_of(m))
+            .images(images),
+    )
+}
+
+/// llama-server names a model by its file unless started with `--alias`: its name is the file's.
+fn file_name(id: &str) -> &str {
+    let name = id.rsplit('/').next().unwrap_or(id);
+    let name = name.strip_suffix(".gguf").unwrap_or(name);
+    if name.is_empty() { id } else { name }
+}
+
+/// The levels a listed model takes: OpenRouter's `reasoning.supported_efforts`, with `none`
+/// only where reasoning is not mandatory; none when its `supported_parameters` leave reasoning
+/// out; unknown when the listing does not say.
+fn reasoning_of(m: &Value) -> Reasoning {
+    let r = &m["reasoning"];
+    if let Some(efforts) = r["supported_efforts"].as_array() {
+        let mandatory = r["mandatory"].as_bool().unwrap_or(false);
+        let mut levels: Vec<Effort> = efforts
+            .iter()
+            .filter_map(|e| e.as_str().and_then(Effort::parse))
+            .filter(|e| *e != Effort::Off || !mandatory)
+            .collect();
+        levels.sort();
+        levels.dedup();
+        return Reasoning::Efforts(levels);
+    }
+    match m["supported_parameters"].as_array() {
+        Some(params)
+            if !params
+                .iter()
+                .any(|p| p == "reasoning" || p == "reasoning_effort") =>
+        {
+            Reasoning::None
+        }
+        _ => Reasoning::Unknown,
     }
 }
 
@@ -74,15 +239,31 @@ impl Provider for OpenAi {
         let this = self.clone();
         http::spawn_stream(move |tx| async move { this.run(req, abort, tx).await })
     }
+
+    fn model_info(&self, model: &str) -> Option<ModelInfo> {
+        self.listed.read().unwrap().get(model).cloned()
+    }
+
+    fn models(&self) -> BoxFuture<'_, Result<Vec<ModelInfo>, ProviderError>> {
+        Box::pin(async move {
+            let models = self.list().await?;
+            *self.listed.write().unwrap() =
+                models.iter().map(|m| (m.id.clone(), m.clone())).collect();
+            Ok(models)
+        })
+    }
 }
 
-pub(crate) fn body(req: &ModelRequest, openai: bool) -> Value {
+pub(crate) fn body(req: &ModelRequest, compat: &Compat) -> Value {
     let mut msgs = Vec::new();
     if !req.system.is_empty() {
         msgs.push(json!({ "role": "system", "content": req.system }));
     }
     for m in &req.messages {
-        push_message(&mut msgs, m);
+        push_message(&mut msgs, m, compat.replay);
+    }
+    if compat.cache.applies(&req.model) {
+        mark_cache(&mut msgs);
     }
     let mut b = json!({
         "model": req.model,
@@ -104,20 +285,55 @@ pub(crate) fn body(req: &ModelRequest, openai: bool) -> Value {
         }
     }
     if let Some(n) = req.max_tokens {
-        // api.openai.com rejects `max_tokens` for reasoning models; other servers expect it.
-        b[if openai {
-            "max_completion_tokens"
-        } else {
-            "max_tokens"
-        }] = json!(n);
+        let field = match compat.max_tokens {
+            MaxTokensField::MaxCompletionTokens => "max_completion_tokens",
+            _ => "max_tokens",
+        };
+        b[field] = json!(n);
     }
     if let Some(e) = req.reasoning {
-        b["reasoning_effort"] = json!(e.as_str());
+        match compat.effort {
+            EffortParam::ReasoningEffort => b["reasoning_effort"] = json!(e.as_str()),
+            EffortParam::Object => b["reasoning"] = json!({ "effort": e.as_str() }),
+            _ => {}
+        }
     }
     b
 }
 
-fn push_message(out: &mut Vec<Value>, m: &Message) {
+/// Marks the system prompt and the latest message with a text part for the cache: the prompt
+/// stays the same, and the marker on the latest message moves forward each turn.
+fn mark_cache(msgs: &mut [Value]) {
+    let mark = |m: &mut Value| {
+        let parts = match m["content"].take() {
+            Value::String(text) if !text.is_empty() => json!([{ "type": "text", "text": text }]),
+            Value::Array(parts) => Value::Array(parts),
+            other => {
+                m["content"] = other;
+                return false;
+            }
+        };
+        m["content"] = parts;
+        match m["content"].as_array_mut().and_then(|p| p.last_mut()) {
+            Some(last) => {
+                last["cache_control"] = json!({ "type": "ephemeral" });
+                true
+            }
+            None => false,
+        }
+    };
+    if let Some(system) = msgs.first_mut().filter(|m| m["role"] == "system") {
+        mark(system);
+    }
+    if let Some(i) = (1..msgs.len())
+        .rev()
+        .find(|i| msgs[*i]["content"].is_string())
+    {
+        mark(&mut msgs[i]);
+    }
+}
+
+fn push_message(out: &mut Vec<Value>, m: &Message, replay: ReasoningReplay) {
     match m.role {
         Role::Tool => {
             for c in &m.content {
@@ -151,12 +367,31 @@ fn push_message(out: &mut Vec<Value>, m: &Message) {
                     _ => None,
                 })
                 .collect();
-            if text.is_empty() && calls.is_empty() {
+            // The reasoning the server sent with this message, unchanged and in order.
+            let details: Vec<Value> = match replay {
+                ReasoningReplay::Details => m
+                    .content
+                    .iter()
+                    .filter_map(|c| match c {
+                        Content::Thinking {
+                            native: Some(n), ..
+                        } => n.data["reasoning_details"].as_array(),
+                        _ => None,
+                    })
+                    .flatten()
+                    .cloned()
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if text.is_empty() && calls.is_empty() && details.is_empty() {
                 return;
             }
             let mut v = json!({ "role": "assistant", "content": if text.is_empty() { Value::Null } else { json!(text) } });
             if !calls.is_empty() {
                 v["tool_calls"] = json!(calls);
+            }
+            if !details.is_empty() {
+                v["reasoning_details"] = json!(details);
             }
             out.push(v);
         }
@@ -198,21 +433,55 @@ fn push_message(out: &mut Vec<Value>, m: &Message) {
     }
 }
 
+/// Folds a streamed `reasoning_details` item into those so far: a piece of an item already
+/// started (same `index`) extends its text, the rest are new items.
+fn merge_detail(details: &mut Vec<Value>, item: &Value) {
+    let index = item.get("index");
+    let same = details
+        .iter_mut()
+        .find(|d| index.is_some() && d.get("index") == index && d["type"] == item["type"]);
+    let Some(d) = same else {
+        details.push(item.clone());
+        return;
+    };
+    let Some(fields) = item.as_object() else {
+        return;
+    };
+    for (k, v) in fields {
+        match (k.as_str(), v) {
+            ("text" | "summary" | "data", Value::String(piece)) => {
+                let mut whole = d[k].as_str().unwrap_or_default().to_string();
+                whole.push_str(piece);
+                d[k] = json!(whole);
+            }
+            (_, Value::Null) => {}
+            _ => d[k] = v.clone(),
+        }
+    }
+}
+
+/// The readable text in a `reasoning_details` piece.
+fn detail_text(item: &Value) -> Option<&str> {
+    match item["type"].as_str()? {
+        "reasoning.text" => item["text"].as_str(),
+        "reasoning.summary" => item["summary"].as_str(),
+        _ => None,
+    }
+}
+
 impl OpenAi {
     async fn run(self, req: ModelRequest, abort: Abort, tx: mpsc::Sender<StreamEvent>) {
-        let body = body(&req, self.is_openai()).to_string();
+        let body = body(&req, &self.compat).to_string();
         let url = format!("{}/chat/completions", self.base);
         let client = http::client();
         let resp = http::send(
             || {
-                let mut r = client
-                    .post(&url)
-                    .header("content-type", "application/json")
-                    .body(body.clone());
-                if let Some(k) = &self.key {
-                    r = r.bearer_auth(k);
-                }
-                r
+                self.request(
+                    client
+                        .post(&url)
+                        .header("content-type", "application/json")
+                        .body(body.clone()),
+                )
             },
             &abort,
         )
@@ -229,6 +498,7 @@ impl OpenAi {
 
         let mut acc = Acc::default();
         let mut tools: HashMap<u64, usize> = HashMap::new();
+        let mut details: Vec<Value> = Vec::new();
         let mut failure = None;
         let mut done = false;
         let end = sse::read(resp, &abort, &tx, |e, deltas| {
@@ -240,12 +510,19 @@ impl OpenAi {
                 return true;
             };
             if let Some(err) = v.get("error") {
-                failure = Some(ProviderError {
-                    kind: ErrorKind::Other,
-                    message: err["message"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| err.to_string()),
+                let message = err["message"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| err.to_string());
+                failure = Some(match err["code"].as_u64() {
+                    Some(code) => ProviderError {
+                        message,
+                        ..http::classify(code as u16, &err.to_string())
+                    },
+                    None => ProviderError {
+                        kind: ErrorKind::Other,
+                        message,
+                    },
                 });
                 return false;
             }
@@ -253,20 +530,34 @@ impl OpenAi {
                 let cached = u["prompt_tokens_details"]["cached_tokens"]
                     .as_u64()
                     .unwrap_or(0);
+                let written = u["prompt_tokens_details"]["cache_write_tokens"]
+                    .as_u64()
+                    .unwrap_or(0);
                 acc.usage.input = u["prompt_tokens"]
                     .as_u64()
                     .unwrap_or(0)
-                    .saturating_sub(cached);
+                    .saturating_sub(cached + written);
                 acc.usage.cache_read = cached;
+                acc.usage.cache_write = written;
                 acc.usage.output = u["completion_tokens"].as_u64().unwrap_or(0);
             }
             let c = &v["choices"][0];
             let d = &c["delta"];
-            if let Some(t) = d["reasoning_content"].as_str().or(d["reasoning"].as_str())
-                && !t.is_empty()
-            {
-                acc.thinking(t);
-                deltas.push(StreamEvent::ReasoningDelta(t.to_string()));
+            let plain = d["reasoning_content"].as_str().or(d["reasoning"].as_str());
+            let mut reasoning = plain.unwrap_or_default().to_string();
+            if let Some(items) = d["reasoning_details"].as_array() {
+                for item in items {
+                    if plain.is_none()
+                        && let Some(t) = detail_text(item)
+                    {
+                        reasoning.push_str(t);
+                    }
+                    merge_detail(&mut details, item);
+                }
+            }
+            if !reasoning.is_empty() {
+                acc.thinking(&reasoning);
+                deltas.push(StreamEvent::ReasoningDelta(reasoning));
             }
             if let Some(t) = d["content"].as_str()
                 && !t.is_empty()
@@ -314,6 +605,24 @@ impl OpenAi {
             true
         })
         .await;
+        // Reasoning the server needs back rides on the reply's first reasoning block.
+        if self.compat.replay == ReasoningReplay::Details && !details.is_empty() {
+            let state = Some(json!({ "reasoning_details": details }));
+            match acc
+                .blocks
+                .iter_mut()
+                .find(|b| matches!(b, Block::Thinking { .. }))
+            {
+                Some(Block::Thinking { native, .. }) => *native = state,
+                _ => acc.blocks.insert(
+                    0,
+                    Block::Thinking {
+                        text: String::new(),
+                        native: state,
+                    },
+                ),
+            }
+        }
         // Some local servers report `stop` even when they emitted tool calls.
         if acc.stop == Some(StopReason::Stop) && acc.has_tools() {
             acc.stop = Some(StopReason::ToolUse);
@@ -342,17 +651,149 @@ impl OpenAi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifatura_core::{ToolChoice, ToolSpec};
+    use manifatura_core::{Native, ToolChoice, ToolSpec};
 
     #[test]
     fn tool_choice_is_sent_only_with_tools() {
+        let c = Compat::default();
         let mut req =
             ModelRequest::new("m", vec![Message::user("hi")]).tool_choice(ToolChoice::Off);
-        assert!(body(&req, false).get("tool_choice").is_none());
+        assert!(body(&req, &c).get("tool_choice").is_none());
         req.tools
             .push(ToolSpec::new("t", "d", json!({"type": "object"})));
-        assert_eq!(body(&req, false)["tool_choice"], "none");
+        assert_eq!(body(&req, &c)["tool_choice"], "none");
         req.tool_choice = ToolChoice::Auto;
-        assert!(body(&req, false).get("tool_choice").is_none());
+        assert!(body(&req, &c).get("tool_choice").is_none());
+    }
+
+    #[test]
+    fn compat_spells_limits_and_effort_as_the_server_takes_them() {
+        let req = ModelRequest::new("m", vec![Message::user("hi")])
+            .max_tokens(100)
+            .reasoning(Effort::High);
+        let b = body(&req, &Compat::default());
+        assert_eq!(
+            (b["max_tokens"].clone(), b["reasoning_effort"].clone()),
+            (json!(100), json!("high"))
+        );
+        let b = body(&req, &Compat::openai());
+        assert_eq!(b["max_completion_tokens"], 100);
+        let b = body(&req, &Compat::openrouter());
+        assert_eq!(b["reasoning"], json!({ "effort": "high" }));
+        assert!(b.get("reasoning_effort").is_none());
+        let b = body(&req, &Compat::default().effort(EffortParam::Omit));
+        assert!(b.get("reasoning_effort").is_none() && b.get("reasoning").is_none());
+        // No effort chosen: nothing sent.
+        let b = body(&ModelRequest::new("m", vec![]), &Compat::openrouter());
+        assert!(b.get("reasoning").is_none());
+    }
+
+    #[test]
+    fn openrouter_marks_the_cache_for_anthropic_and_sends_reasoning_back() {
+        let details =
+            json!([{ "type": "reasoning.text", "text": "hm", "signature": "s", "index": 0 }]);
+        let req = ModelRequest::new(
+            "anthropic/claude-x",
+            vec![
+                Message::user("hi"),
+                Message::new(
+                    Role::Assistant,
+                    vec![
+                        Content::Thinking {
+                            text: "hm".into(),
+                            native: Some(Native::new(json!({ "reasoning_details": details }))),
+                        },
+                        Content::text("hello"),
+                    ],
+                ),
+                Message::user("again"),
+            ],
+        )
+        .system("sys");
+        let b = body(&req, &Compat::openrouter());
+        let msgs = b["messages"].as_array().unwrap();
+        assert_eq!(msgs[0]["content"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(msgs[2]["reasoning_details"], details);
+        assert_eq!(
+            msgs[3]["content"][0],
+            json!({ "type": "text", "text": "again", "cache_control": { "type": "ephemeral" } })
+        );
+        assert!(msgs[1]["content"].is_string());
+        // Other models cache by themselves.
+        let mut other = req.clone();
+        other.model = "openai/gpt-x".into();
+        let b = body(&other, &Compat::openrouter());
+        assert!(b["messages"][0]["content"].is_string());
+        // A server that needs none gets none.
+        assert!(
+            body(&req, &Compat::default())["messages"][2]
+                .get("reasoning_details")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn streamed_reasoning_details_join_by_index() {
+        let mut d = Vec::new();
+        for piece in [
+            json!({ "type": "reasoning.text", "text": "Let ", "index": 0 }),
+            json!({ "type": "reasoning.text", "text": "me", "signature": null, "index": 0 }),
+            json!({ "type": "reasoning.text", "signature": "sig", "index": 0 }),
+            json!({ "type": "reasoning.encrypted", "data": "xyz", "index": 1 }),
+        ] {
+            merge_detail(&mut d, &piece);
+        }
+        assert_eq!(
+            Value::Array(d),
+            json!([
+                { "type": "reasoning.text", "text": "Let me", "signature": "sig", "index": 0 },
+                { "type": "reasoning.encrypted", "data": "xyz", "index": 1 }
+            ])
+        );
+    }
+
+    #[test]
+    fn a_listing_says_what_it_knows_and_the_rest_is_filled_in() {
+        let openrouter = json!({
+            "id": "anthropic/claude-x", "name": "Claude X", "context_length": 1_000_000,
+            "top_provider": { "max_completion_tokens": 128_000 },
+            "architecture": { "input_modalities": ["text", "image"] },
+            "supported_parameters": ["tools", "reasoning"],
+            "reasoning": { "supported_efforts": ["high", "low", "none", "medium"], "mandatory": true }
+        });
+        let m = listed(&openrouter, None).unwrap();
+        assert_eq!(
+            (m.context_window, m.max_output, m.images),
+            (1_000_000, 128_000, true)
+        );
+        assert_eq!(m.name, "Claude X");
+        assert_eq!(
+            m.reasoning,
+            Reasoning::Efforts(vec![Effort::Low, Effort::Medium, Effort::High])
+        );
+
+        let optional = json!({ "id": "x", "reasoning": { "supported_efforts": ["none", "low"] } });
+        assert_eq!(
+            listed(&optional, None).unwrap().reasoning.levels(),
+            [Effort::Off, Effort::Low]
+        );
+        let plain = json!({ "id": "y", "supported_parameters": ["tools"] });
+        assert_eq!(listed(&plain, None).unwrap().reasoning, Reasoning::None);
+
+        let llama = json!({ "id": "/models/Qwen3.5-9B-Q4_K_M.gguf" });
+        let m = listed(&llama, Some(16_384)).unwrap();
+        assert_eq!(
+            (m.name.as_str(), m.context_window, m.max_output),
+            ("Qwen3.5-9B-Q4_K_M", 16_384, 4_096)
+        );
+        assert_eq!(m.reasoning, Reasoning::Unknown);
+        let vllm = json!({ "id": "qwen", "max_model_len": 32_768 });
+        assert_eq!(listed(&vllm, None).unwrap().context_window, 32_768);
+        let bare = listed(&json!({ "id": "z" }), None).unwrap();
+        assert_eq!(
+            (bare.context_window, bare.max_output),
+            (DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT)
+        );
+        assert!(listed(&json!({ "name": "no id" }), None).is_none());
     }
 }

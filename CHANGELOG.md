@@ -30,17 +30,31 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 - `compaction::Summarizer` asks for the least effort the model takes (`Reasoning::least`), not always `Effort::Off`, which some models refuse; for a model whose levels are not known it sends none.
 
+### manifatura
+
+- The `providers-openai` feature covers OpenAI and OpenRouter as well as other OpenAI-compatible servers.
+
 ### manifatura-providers
 
 #### Breaking
 
+- `Models` is shared: its clones see the same providers. `Models::set`, `remove`, `set_default` and `set_override` change it through `&self`, so an app can connect a provider while sessions use it. `Models::names` returns a `Vec<String>`.
+- `Models::configure` registers through `&self` and returns `Result<(), ModelsError>`; call it on the registry instead of chaining it.
+- `ProviderConfig`'s `kind` is now `api`, and `Kind` is now `Api`, which is `#[non_exhaustive]` and has `OpenRouter`. `ProviderConfig` is `#[non_exhaustive]`: build one with `ProviderConfig::new(api)` or from a config file.
+- `Models::with_info` is replaced by `Models::with_override` and `set_override`, which take a `ModelOverride`: each field set replaces what the provider says of a provider's models or of one model.
 - `responses::Responses` keeps encrypted reasoning in `Content::Thinking`'s `native`, and sends it back only to the model that wrote it.
-- `Models::with_info` sets only the context window and output limit over what the provider says of a model; a model the provider knows nothing of takes the whole info, as before.
 
 #### Changes
 
 - `Models` lists every registered provider's models through `Provider::models`, as `provider/model-id`, and `Models::model_info` asks the provider before its own table.
 - `Models` refuses an effort the model does not take before routing the request.
+- `Models::list` gives each provider's models, or the error that kept it from listing them.
+- `compat::Compat` says how an OpenAI-compatible server differs from OpenAI's API: the output limit's field, how effort is sent, whether `reasoning_details` go back, and which models get `cache_control` markers. Set it with `OpenAi::compat`, or `compat` in a `ProviderConfig`.
+- `OpenAi::openrouter(key)` is OpenRouter, with `Compat::openrouter()`. `ProviderConfig`'s `api = "openrouter"` does the same, and `from_env` registers `openrouter` when `OPENROUTER_API_KEY` is set and `openai` when `OPENAI_API_KEY` is.
+- `OpenAi::header` adds a header to every request, as OpenRouter's attribution headers.
+- `OpenAi` lists a server's models (`Provider::models`): OpenRouter's limits, input modalities and reasoning levels, vLLM's `max_model_len`, llama.cpp's context size from `/props`, and its `.gguf` file name. What the server does not say is filled in, and `model_info` answers from the listing.
+- `OpenAi` counts cache writes OpenRouter reports (`prompt_tokens_details.cache_write_tokens`) in `Usage::cache_write`, and maps an error in the stream by its `code`.
+- `ProviderConfig` takes `headers`, `compat` and `models`, overrides by model id.
 
 ## 0.7.1
 
