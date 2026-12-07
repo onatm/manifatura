@@ -603,6 +603,7 @@ async fn run_one(
 ) -> (usize, ToolResult, CallWrites) {
     let writes: Writes = Arc::default();
     let custom: Writes = Arc::default();
+    let waited: Arc<std::sync::atomic::AtomicU64> = Arc::default();
     let tcx = ToolCx {
         call_id: call.id.clone(),
         session: shared.id.clone(),
@@ -615,6 +616,8 @@ async fn run_one(
         agent: shared.agent.clone(),
         lineage: shared.lineage().cloned(),
         turn: Some(turn.to_string()),
+        hooks: Some(cx.clone()),
+        waited: waited.clone(),
         log: {
             let events = shared.events.clone();
             let (turn, call_id) = (turn.to_string(), call.id.clone());
@@ -643,7 +646,9 @@ async fn run_one(
         .catch_unwind()
         .await
         .unwrap_or_else(|_| ToolResult::error("the tool panicked"));
-    let ran_ms = started.elapsed().as_millis() as u64;
+    // How long it ran: not the time its hooks took to answer, such as a person approving.
+    let ran_ms = (started.elapsed().as_millis() as u64)
+        .saturating_sub(waited.load(std::sync::atomic::Ordering::Relaxed));
     // Reported as the call ends, so a UI has them with its result; saved with the batch.
     let custom = std::mem::take(&mut *custom.lock().unwrap());
     emit_custom(shared, cx, turn, custom.clone()).await;

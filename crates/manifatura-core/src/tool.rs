@@ -489,6 +489,10 @@ pub struct ToolCx {
     /// The lineage of the session the call runs in.
     pub(crate) lineage: Option<Lineage>,
     pub(crate) turn: Option<String>,
+    /// The session's hooks, for the points a tool raises; none when detached.
+    pub(crate) hooks: Option<crate::hooks::HookCx>,
+    /// Milliseconds spent waiting on those hooks, left out of the call's run time.
+    pub(crate) waited: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl std::fmt::Debug for ToolCx {
@@ -516,7 +520,34 @@ impl ToolCx {
             agent: Agent::new(""),
             lineage: None,
             turn: None,
+            hooks: None,
+            waited: Arc::default(),
         }
+    }
+
+    /// Raises the point `E` in the call's session: runs its hooks and gives their answer, as
+    /// [`HookCx::run`](crate::HookCx::run) does. Detached, no hook runs. The time it takes,
+    /// such as a person answering, is not counted in the call's run time.
+    pub async fn run<E: crate::hook::HookEvent>(&self, event: E) -> E::Out {
+        let Some(cx) = &self.hooks else {
+            return event.finish();
+        };
+        let started = std::time::Instant::now();
+        let out = cx.run(event).await;
+        self.waited.fetch_add(
+            started.elapsed().as_millis() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        out
+    }
+
+    /// Asks the session's hooks whether `what` may happen
+    /// ([`hook::Authorize`](crate::hook::Authorize)), before the tool does it.
+    pub async fn authorize<T: Clone + Send + 'static>(
+        &self,
+        what: T,
+    ) -> crate::hook::Authorization {
+        self.run(crate::hook::Authorize(what)).await
     }
 
     /// Replaces the env, e.g. for calling a tool directly in tests.

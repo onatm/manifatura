@@ -38,6 +38,34 @@ The event comes by value and the hook returns what the loop uses next, so a hook
 
 Hooks on the runtime (`RuntimeBuilder::on`) run before the agent's (`Agent::on`), each in the order added. `Event` hooks run inside the loop: keep them quick, and use `Session::subscribe` for slow consumers.
 
+## Points of your own
+
+The loop raises the points above. Code that does the work can raise points too: a tool about to connect to a host, a hook about to start a subagent. The commonest asks whether something may happen, `Authorize<T>`, with what is about to happen as `T`:
+
+```rust
+use manifatura::hook::{Authorization, Authorize};
+
+#[derive(Clone, Debug)]
+struct Connect { host: String }
+
+// In a tool: ask before doing it.
+if let Authorization::Deny(why) = cx.authorize(Connect { host: host.clone() }).await {
+    return Err(ToolError::msg(why));
+}
+
+// Anywhere hooks are registered: answer it.
+let agent = Agent::new("…").on(|a: Authorize<Connect>, _cx| async move {
+    match a.0.host.ends_with(".internal") {
+        true => Authorization::Deny(format!("{} is internal", a.0.host)),
+        false => Authorization::Allow,
+    }
+});
+```
+
+Each `T` is its own point: hooks for `Authorize<Connect>` don't see `Authorize<Spawn>`. Every hook must allow; the first to deny decides, and with no hook it is allowed. Time a tool spends waiting on its hooks, such as a person answering, is not counted in its `duration_ms`.
+
+Any type that implements `HookEvent` is a point. Its `next` says how hooks' answers combine (chained, observed by all, or decided by the first to stop), and `finish` gives the answer when every hook has passed. `HookCx::run(event)` and `ToolCx::run(event)` raise it; hooks for it are registered with `on` like the loop's, and subagents inherit them.
+
 ## What a hook can do
 
 The second argument, `HookCx`, reads the session and asks the loop for changes:
@@ -55,6 +83,7 @@ The second argument, `HookCx`, reads the session and asks the loop for changes:
 | `child(agent)` | Starts another agent in a child session ([Agents that start agents](child-agents.md)). |
 | `agent()`, `lineage()`, `root()` | The session's agent, and where the session comes from when another one started it. |
 | `env()`, `abort()`, `status()`, `entries()` | The env, the abort signal, the model and context use, the session's entries. |
+| `run(event)`, `authorize(what)` | Raises a point of your own, or asks whether `what` may happen ([Points of your own](#points-of-your-own)). |
 
 Changes are applied at the loop's next safe point: before a model call or at the end of the turn, never between a tool call and its result.
 

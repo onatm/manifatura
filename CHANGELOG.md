@@ -7,6 +7,14 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 ## Unreleased
 
+### manifatura-core
+
+#### Changes
+
+- `HookEvent` is no longer sealed, and its `keep`, `next` and `finish` are documented: any type that implements it is a point hooks attach to, raised by the code that does the work with `HookCx::run` or `ToolCx::run`.
+- `hook::Authorize<T>` asks whether something may happen, with what is about to happen as `T`, from a tool (`ToolCx::authorize`) or a hook (`HookCx::authorize`). Each `T` is its own point; every hook must allow (`Authorization::Allow`), the first `Authorization::Deny(reason)` decides, and with no hook it is allowed.
+- `Event::ActionResult::duration_ms` no longer counts the time a tool waited on the hooks it raised, such as a person answering.
+
 ### manifatura-tools
 
 #### Breaking
