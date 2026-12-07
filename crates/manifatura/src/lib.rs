@@ -9,7 +9,7 @@
 //! | Feature | Module |
 //! | --- | --- |
 //! | `kit` (default) | [`kit`]: hook bundles (compaction, approvals, catalog, input repair, system delta), session titles, the `task` tool for subagents, and agents written as Markdown |
-//! | `providers-openai` (default) | [`providers`]: llama.cpp and other OpenAI-compatible servers (Chat Completions) |
+//! | `providers-openai` (default) | [`providers`]: OpenAI, OpenRouter, llama.cpp and other OpenAI-compatible servers (Chat Completions) |
 //! | `providers-responses` | [`providers::responses`]: OpenAI's Responses API, with pluggable credentials |
 //! | `store-jsonl` (default) | [`store`] |
 //! | `tools` (default) | [`tools`]: file tools, managed shell commands and [`tools::Local`], the env on this machine |

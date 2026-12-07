@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt;
 use manifatura_core::*;
-use manifatura_providers::{Models, OpenAi};
+use manifatura_providers::{Api, ModelOverride, Models, OpenAi, ProviderConfig};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -339,8 +339,16 @@ async fn models_routes_by_prefix() {
 fn model_info_prefers_overrides_then_catalog() {
     let m = Models::new()
         .with("llamacpp", OpenAi::compatible("http://x"))
-        .with_info("llamacpp", ModelInfo::new("llamacpp", 32_768, 8_192))
-        .with_info("llamacpp/tiny", ModelInfo::new("tiny", 4_096, 1_024));
+        .with_override(
+            "llamacpp",
+            ModelOverride::new()
+                .context_window(32_768)
+                .max_output(8_192),
+        )
+        .with_override(
+            "llamacpp/tiny",
+            ModelOverride::new().context_window(4_096).max_output(1_024),
+        );
     assert_eq!(
         m.model_info("llamacpp/qwen").unwrap().context_window,
         32_768
@@ -397,7 +405,7 @@ async fn models_lists_every_provider_under_its_name_with_set_limits_over_it() {
     let m = Models::new()
         .with("openrouter", gateway.clone())
         .with("local", local)
-        .with_info("local", ModelInfo::new("local", 32_768, 8_192));
+        .with_override("local", ModelOverride::new().context_window(32_768));
     let all = m.models().await.unwrap();
     let ids: Vec<(&str, u32)> = all
         .iter()
@@ -639,4 +647,125 @@ mod responses {
             other => panic!("{other:?}"),
         }
     }
+}
+
+#[test]
+fn a_registry_is_shared_and_changes_while_in_use() {
+    let m = Models::new();
+    let seen = m.clone();
+    m.set("a", OpenAi::compatible("http://a"));
+    m.set("b", OpenAi::compatible("http://b"));
+    assert_eq!(seen.names(), ["a", "b"]);
+    assert!(seen.knows("b/x"));
+    assert!(m.remove("a"));
+    assert!(!m.remove("a"));
+    assert!(!seen.knows("a/x"));
+    seen.set_default(Some("b/x".into()));
+    assert_eq!(m.default_model().as_deref(), Some("b/x"));
+}
+
+#[test]
+fn a_config_registers_a_provider_with_its_overrides() {
+    let cfg: ProviderConfig = serde_json::from_value(json!({
+        "api": "openai",
+        "base_url": "http://gpu:8000/v1",
+        "compat": { "effort": "omit" },
+        "context_window": 32_768,
+        "models": { "qwen": { "name": "Qwen", "reasoning": { "efforts": ["low", "high"] } } }
+    }))
+    .unwrap();
+    let m = Models::new();
+    m.configure("gpu", &cfg).unwrap();
+    let qwen = m.model_info("gpu/qwen").unwrap();
+    assert_eq!(
+        (qwen.name.as_str(), qwen.context_window, qwen.max_output),
+        ("Qwen", 32_768, 8_192)
+    );
+    assert_eq!(qwen.reasoning.levels(), [Effort::Low, Effort::High]);
+    assert_eq!(m.model_info("gpu/other").unwrap().context_window, 32_768);
+
+    let mut bad = ProviderConfig::new(Api::OpenRouter);
+    bad.api_key_env = Some("MANIFATURA_TEST_UNSET_KEY".into());
+    let e = m.configure("or", &bad).unwrap_err();
+    assert!(e.to_string().contains("MANIFATURA_TEST_UNSET_KEY"), "{e}");
+}
+
+fn json_body(v: Value) -> Canned {
+    Canned {
+        status: 200,
+        headers: vec![("content-type", "application/json".into())],
+        chunks: vec![v.to_string()],
+    }
+}
+
+#[tokio::test]
+async fn openrouter_lists_its_models_and_keeps_reasoning_details() {
+    let listing = json!({ "data": [{
+        "id": "anthropic/claude-x", "name": "Claude X", "context_length": 1_000_000,
+        "top_provider": { "max_completion_tokens": 128_000 },
+        "reasoning": { "supported_efforts": ["low", "high"], "mandatory": true }
+    }] });
+    let chunks = vec![
+        format!(
+            "data: {}\n\n",
+            json!({ "choices": [{ "delta": { "reasoning": "Let me", "reasoning_details": [
+                { "type": "reasoning.text", "text": "Let me", "index": 0 }] } }] })
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({ "choices": [{ "delta": { "reasoning_details": [
+                { "type": "reasoning.text", "signature": "sig", "index": 0 }] } }] })
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({ "choices": [{ "delta": { "content": "Hi" }, "finish_reason": "stop" }] })
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({ "choices": [], "usage": { "prompt_tokens": 100, "completion_tokens": 5,
+                "prompt_tokens_details": { "cached_tokens": 60, "cache_write_tokens": 30 } } })
+        ),
+        "data: [DONE]\n\n".to_string(),
+    ];
+    let (mock, url) = Mock::start(vec![json_body(listing), sse(chunks)]).await;
+    let p = OpenAi::openrouter("or-key")
+        .base_url(format!("{url}/api/v1"))
+        .header("HTTP-Referer", "https://example.app");
+    let m = Models::new().with("openrouter", p);
+
+    let models = m.models().await.unwrap();
+    assert_eq!(models[0].id, "openrouter/anthropic/claude-x");
+    assert_eq!(models[0].max_output, 128_000);
+    let info = m.model_info("openrouter/anthropic/claude-x").unwrap();
+    assert_eq!(info.reasoning.levels(), [Effort::Low, Effort::High]);
+
+    let req = ModelRequest::new("openrouter/anthropic/claude-x", vec![Message::user("hi")])
+        .reasoning(Effort::High);
+    let (events, r) = collect(&m, req).await;
+    assert!(events.contains(&StreamEvent::ReasoningDelta("Let me".into())));
+    let Content::Thinking { text, native } = &r.message.content[0] else {
+        panic!("{:?}", r.message.content)
+    };
+    assert_eq!(text, "Let me");
+    assert_eq!(
+        native.as_ref().unwrap().data["reasoning_details"],
+        json!([{ "type": "reasoning.text", "text": "Let me", "signature": "sig", "index": 0 }])
+    );
+    assert_eq!(
+        (
+            r.usage.input,
+            r.usage.cache_read,
+            r.usage.cache_write,
+            r.usage.output
+        ),
+        (10, 60, 30, 5)
+    );
+
+    let requests = mock.requests();
+    assert!(requests[0].0.starts_with("GET /api/v1/models"));
+    let head = requests[1].0.to_ascii_lowercase();
+    assert!(head.contains("authorization: bearer or-key"), "{head}");
+    assert!(head.contains("http-referer: https://example.app"), "{head}");
+    assert_eq!(requests[1].1["reasoning"], json!({ "effort": "high" }));
+    assert_eq!(requests[1].1["model"], "anthropic/claude-x");
 }

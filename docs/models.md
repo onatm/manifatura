@@ -4,7 +4,9 @@ The loop talks to models through one trait, `Provider`. `manifatura::providers` 
 
 ## The registry
 
-`providers::from_env()` registers [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server` as `llamacpp`, at `LLAMACPP_URL` (default `http://localhost:8080`). The default model is `MANIFATURA_MODEL`.
+`providers::from_env()` registers [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server` as `llamacpp`, at `LLAMACPP_URL` (default `http://localhost:8080`), OpenAI as `openai` when `OPENAI_API_KEY` is set, and [OpenRouter](https://openrouter.ai) as `openrouter` when `OPENROUTER_API_KEY` is set. The default model is `MANIFATURA_MODEL`.
+
+A registry is shared: its clones see the same providers, and `Models::set` and `Models::remove` change them while sessions run, so an app can connect a provider without rebuilding its runtime.
 
 A model is named `provider/model-id`, so `llamacpp/qwen3.5-9b` goes to llama.cpp as `qwen3.5-9b`, and `vllm/qwen3.5-32b` to a server registered as `vllm`. The provider ends at the first `/`, so a gateway's ids, which hold slashes of their own, pass through whole: `openrouter/anthropic/claude-opus-5-5` goes to `openrouter` as `anthropic/claude-opus-5-5`. The model comes from, in order: the session (`Session::set_model`), the agent (`Agent::model`), the runtime (`RuntimeBuilder::model`), then the provider's default.
 
@@ -16,6 +18,7 @@ use manifatura::providers::{Models, OpenAi};
 let models = Models::new()
     .with("vllm", OpenAi::compatible("http://gpu-box:8000/v1"))
     .with("groq", OpenAi::compatible("https://api.groq.com/openai/v1").key(groq_key))
+    .with("openrouter", OpenAi::openrouter(openrouter_key).header("X-OpenRouter-Title", "My app"))
     .with_default("vllm/qwen3.5-32b");
 ```
 
@@ -24,16 +27,37 @@ use manifatura::providers::{self, ProviderConfig};
 
 let config: ProviderConfig = toml::from_str(
     r#"
-    kind = "openai"
+    api = "openai"
     base_url = "http://gpu-box:8000/v1"
     api_key_env = "VLLM_KEY"
     context_window = 32768
+
+    [models."qwen3.5-32b"]
+    reasoning = { efforts = ["low", "medium", "high"] }
     "#,
 )?;
-let models = providers::from_env()?.configure("vllm", &config)?;
+let models = providers::from_env()?;
+models.configure("vllm", &config)?;
 ```
 
-The context window is what the loop reports in events and what `kit::compaction::auto` measures against. The registry assumes 8,192 tokens for `llamacpp` and knows nothing of other servers: set it to the server's real window (llama.cpp's `-c`) with `context_window` or `Models::with_info`.
+`api` is `openai` (Chat Completions) or `openrouter`. A config sets `headers`, and `compat` for how a server differs from OpenAI's API (below). `models` says what is known of each model over what the server says, as `Models::set_override` does in code: `name`, `context_window`, `max_output`, `reasoning` (`"none"`, `"unknown"` or `{ efforts = [...] }`) and `images`.
+
+The context window is what the loop reports in events and what `kit::compaction::auto` measures against. A provider's model list gives it where the server says (below). The registry assumes 8,192 tokens for `llamacpp` until its listing is read: set a server's real window (llama.cpp's `-c`) with `context_window` or `Models::set_override`.
+
+### OpenAI-compatible servers and `Compat`
+
+Servers that speak Chat Completions differ in small ways. `compat::Compat` writes them down, so a server is configured, not coded:
+
+| Field | Values |
+|---|---|
+| `max_tokens` | `max_tokens` (default), or `max_completion_tokens`, which OpenAI's reasoning models require |
+| `effort` | `reasoning_effort` (default: `"reasoning_effort": "high"`), `object` (`"reasoning": {"effort": "high"}`), or `omit` |
+| `replay` | `none` (default), or `details`: the `reasoning_details` the server streamed go back unchanged on their assistant message, which OpenRouter needs to keep a model's reasoning across tool calls |
+| `cache` | `none` (default), `all`, or `{ for_models = ["anthropic/"] }`: `cache_control` markers on the system prompt and the latest message, for models that cache only with them |
+
+`OpenAi::new(key)` uses `Compat::openai()`, and `OpenAi::openrouter(key)` uses `Compat::openrouter()`: effort as an object, reasoning details sent back, and cache markers for `anthropic/` models.
+
+`Provider::models` on an `OpenAi` reads the server's `/models`. It takes what the listing says of each model: OpenRouter's name, context length, output limit, input modalities and reasoning levels (`none` is a level only where reasoning is not mandatory), vLLM's `max_model_len`, and llama.cpp's context size from its `/props`. A model named by its `.gguf` file is named by the file. What the server does not say is filled in: a 200,000-token window, a quarter of it (at most 32,000) for output, and reasoning levels unknown. The listing is kept, and `model_info` answers from it.
 
 ## What a model is and can do
 
