@@ -540,6 +540,13 @@ impl OpenAi {
                 acc.usage.cache_read = cached;
                 acc.usage.cache_write = written;
                 acc.usage.output = u["completion_tokens"].as_u64().unwrap_or(0);
+                // What the host charged, when it says (OpenRouter).
+                if let Some(cost) = u["cost"].as_number() {
+                    acc.usage.cost = crate::picodollars(cost);
+                }
+            }
+            if let Some(tier) = v["service_tier"].as_str() {
+                acc.usage.tier = Some(tier.to_owned());
             }
             let c = &v["choices"][0];
             let d = &c["delta"];

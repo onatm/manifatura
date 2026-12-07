@@ -20,6 +20,12 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `Event::ActionResult` has `duration_ms`: how long the call ran, after any approval.
 - `SessionStatus::context_tokens` is the number `Event::StepStarted` gives, measured up to the last reply and estimated after it. It is updated as soon as a reply is recorded, and is still measured after reopening a session or moving to another branch. Before the first request it counts the agent's tools too.
 
+### manifatura-providers
+
+#### Changes
+
+- A call's `Usage` has what the provider reports beyond tokens: OpenRouter's `cost` (in picodollars, read exactly from the number it sends), the service tier (Anthropic's fast mode as `fast`, else its `service_tier`; OpenAI's and OpenRouter's `service_tier`), and Anthropic's one-hour cache writes as `cache_write_long`.
+
 ## 0.9.0
 
 ### manifatura-core

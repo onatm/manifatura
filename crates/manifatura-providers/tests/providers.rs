@@ -730,7 +730,8 @@ async fn openrouter_lists_its_models_and_keeps_reasoning_details() {
         ),
         format!(
             "data: {}\n\n",
-            json!({ "choices": [], "usage": { "prompt_tokens": 100, "completion_tokens": 5,
+            json!({ "choices": [], "service_tier": "default", "usage": { "prompt_tokens": 100,
+                "completion_tokens": 5, "cost": 0.0012,
                 "prompt_tokens_details": { "cached_tokens": 60, "cache_write_tokens": 30 } } })
         ),
         "data: [DONE]\n\n".to_string(),
@@ -768,6 +769,9 @@ async fn openrouter_lists_its_models_and_keeps_reasoning_details() {
         ),
         (10, 60, 30, 5)
     );
+    // What OpenRouter charged, exactly, and the tier it ran at.
+    assert_eq!(r.usage.cost, Some(1_200_000_000));
+    assert_eq!(r.usage.tier.as_deref(), Some("default"));
 
     let requests = mock.requests();
     assert!(requests[0].0.starts_with("GET /api/v1/models"));
@@ -848,7 +852,9 @@ mod anthropic {
     async fn streams_text_and_reports_cache_usage() {
         let mut chunks = vec![
             start(
-                json!({"input_tokens":12,"cache_creation_input_tokens":300,"cache_read_input_tokens":4000,"output_tokens":1}),
+                json!({"input_tokens":12,"cache_creation_input_tokens":300,"cache_read_input_tokens":4000,"output_tokens":1,
+                    "cache_creation":{"ephemeral_5m_input_tokens":200,"ephemeral_1h_input_tokens":100},
+                    "speed":"fast","service_tier":"standard"}),
             ),
             block_start(0, json!({"type":"text","text":""})),
             ev(json!({"type":"ping"})),
@@ -877,7 +883,9 @@ mod anthropic {
                 output: 6,
                 cache_read: 4000,
                 cache_write: 300,
-                ..Usage::default()
+                cache_write_long: 100,
+                cost: None,
+                tier: Some("fast".into()),
             }
         );
 

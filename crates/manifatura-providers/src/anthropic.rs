@@ -471,6 +471,17 @@ fn read_usage(u: &Value, out: &mut Usage) {
     set("output_tokens", &mut out.output);
     set("cache_read_input_tokens", &mut out.cache_read);
     set("cache_creation_input_tokens", &mut out.cache_write);
+    if let Some(n) = u["cache_creation"]["ephemeral_1h_input_tokens"].as_u64() {
+        out.cache_write_long = n;
+    }
+    // Fast mode is reported as the speed; otherwise the tier the API names.
+    let tier = match u["speed"].as_str() {
+        Some("fast") => Some("fast"),
+        _ => u["service_tier"].as_str(),
+    };
+    if let Some(tier) = tier {
+        out.tier = Some(tier.to_owned());
+    }
 }
 
 fn stop_of(reason: &str, details: &Value) -> StopReason {
