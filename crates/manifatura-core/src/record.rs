@@ -166,10 +166,22 @@ pub enum Record {
         /// The model now used; `None` leaves it unchanged.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
-        /// The reasoning effort now used; `None` leaves it unchanged.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reasoning: Option<crate::types::Effort>,
+        /// The reasoning effort now used: `None` leaves it unchanged, and `Some(None)` sends none,
+        /// so the model reasons at its default. Stored as absent and `null`.
+        #[serde(
+            default,
+            deserialize_with = "some_effort",
+            skip_serializing_if = "Option::is_none"
+        )]
+        reasoning: Option<Option<crate::types::Effort>>,
     },
+}
+
+/// A `reasoning` that is there, `null` included: a choice of the model's default.
+fn some_effort<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<crate::types::Effort>>, D::Error> {
+    Option::<crate::types::Effort>::deserialize(d).map(Some)
 }
 
 impl Record {

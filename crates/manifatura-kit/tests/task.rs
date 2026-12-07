@@ -509,7 +509,7 @@ async fn a_child_runs_on_its_parents_model_or_its_own_and_stops_at_the_default_l
     let session = rt.session(&agent, SessionId::from("top"));
     // The parent session switched model and effort; its child follows.
     session.set_model("chosen").await.unwrap();
-    session.set_reasoning(Effort::High).await.unwrap();
+    session.set_reasoning(Some(Effort::High)).await.unwrap();
     session.prompt("Go").await.unwrap().wait().await.unwrap();
     let child = &provider.requests()[1..4];
     assert!(

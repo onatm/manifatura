@@ -736,7 +736,7 @@ async fn model_and_reasoning_changes_persist() {
     let s = rt.session(&Agent::new("x").model("a/one"), SessionId::from("m"));
     s.prompt("x").await.unwrap().wait().await.unwrap();
     s.set_model("b/two").await.unwrap();
-    s.set_reasoning(Effort::High).await.unwrap();
+    s.set_reasoning(Some(Effort::High)).await.unwrap();
     s.set_label("my session").await.unwrap();
     assert_eq!(s.status().model.as_deref(), Some("b/two"));
     s.prompt("y").await.unwrap().wait().await.unwrap();
@@ -1670,14 +1670,14 @@ async fn the_status_tells_what_the_session_recorded_from_what_it_inherits() {
     );
 
     s.set_model("n").await.unwrap();
-    s.set_reasoning(Effort::High).await.unwrap();
+    s.set_reasoning(Some(Effort::High)).await.unwrap();
     // Resumed elsewhere, the session's own choice is what it reports and uses.
     let other = runtime(&p, store);
     let again = other.session(&agent, s.id().clone());
     again.history().await.unwrap();
     let status = again.status();
     assert_eq!(status.session_model.as_deref(), Some("n"));
-    assert_eq!(status.session_reasoning, Some(Effort::High));
+    assert_eq!(status.session_reasoning, Some(Some(Effort::High)));
     assert_eq!(status.model.as_deref(), Some("n"));
     again.prompt("b").await.unwrap().wait().await.unwrap();
     let last = p.requests().last().unwrap().clone();
@@ -1753,8 +1753,8 @@ async fn an_effort_changed_mid_session_is_marked_where_it_changed() {
     let agent = Agent::new("x").model("m").reasoning(Effort::Low);
     let s = rt.session(&agent, SessionId::new());
     s.prompt("one").await.unwrap().wait().await.unwrap();
-    s.set_reasoning(Effort::High).await.unwrap();
-    s.set_reasoning(Effort::High).await.unwrap();
+    s.set_reasoning(Some(Effort::High)).await.unwrap();
+    s.set_reasoning(Some(Effort::High)).await.unwrap();
     s.prompt("two").await.unwrap().wait().await.unwrap();
     let last = p.requests().last().unwrap().clone();
     assert_eq!(last.reasoning, Some(Effort::High));
@@ -1775,6 +1775,61 @@ async fn an_effort_changed_mid_session_is_marked_where_it_changed() {
     again.prompt("three").await.unwrap().wait().await.unwrap();
     let reopened = p.requests().last().unwrap().clone();
     assert_eq!(reopened.messages[..4], last.messages[..4]);
+}
+
+#[tokio::test]
+async fn a_session_goes_back_to_the_models_default_effort() {
+    let p =
+        ScriptedProvider::new().fallback(|_| reply(vec![Content::text("ok")], StopReason::Stop));
+    let store = mem();
+    let agent = Agent::new("x").model("m").reasoning(Effort::Low);
+    let s = runtime(&p, store.clone()).session(&agent, SessionId::new());
+    s.prompt("one").await.unwrap().wait().await.unwrap();
+    // The model's default, over the agent's effort: none is sent.
+    s.set_reasoning(None).await.unwrap();
+    s.prompt("two").await.unwrap().wait().await.unwrap();
+    let last = p.requests().last().unwrap().clone();
+    assert_eq!(last.reasoning, None);
+    assert!(matches!(
+        last.messages[2].content[0],
+        Content::EffortChange {
+            from: Some(Effort::Low),
+            to: None
+        }
+    ));
+    assert_eq!(s.status().session_reasoning, Some(None));
+    assert_eq!(s.status().reasoning, None);
+
+    // Reopened, the choice holds.
+    let again = runtime(&p, store).session(&agent, s.id().clone());
+    again.prompt("three").await.unwrap().wait().await.unwrap();
+    assert_eq!(p.requests().last().unwrap().reasoning, None);
+    assert_eq!(again.status().session_reasoning, Some(None));
+}
+
+#[test]
+fn a_model_change_tells_unchanged_from_the_default() {
+    let read = |v: serde_json::Value| match serde_json::from_value::<Record>(v).unwrap() {
+        Record::ModelChange { reasoning, .. } => reasoning,
+        _ => panic!(),
+    };
+    assert_eq!(read(json!({"type": "model_change", "model": "m"})), None);
+    assert_eq!(
+        read(json!({"type": "model_change", "reasoning": null})),
+        Some(None)
+    );
+    assert_eq!(
+        read(json!({"type": "model_change", "reasoning": "high"})),
+        Some(Some(Effort::High))
+    );
+    let default = Record::ModelChange {
+        model: None,
+        reasoning: Some(None),
+    };
+    assert_eq!(
+        serde_json::to_value(&default).unwrap()["reasoning"],
+        json!(null)
+    );
 }
 
 #[tokio::test]

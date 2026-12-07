@@ -355,9 +355,9 @@ pub struct SessionStatus {
     /// The model the session itself last recorded ([`Session::set_model`]); `None` when it uses
     /// the agent's or the runtime's.
     pub session_model: Option<String>,
-    /// The effort the session itself last recorded ([`Session::set_reasoning`]); `None` when it
-    /// uses the agent's.
-    pub session_reasoning: Option<Effort>,
+    /// The effort the session itself last recorded ([`Session::set_reasoning`]): `None` when it
+    /// uses the agent's, `Some(None)` when it chose the model's default.
+    pub session_reasoning: Option<Option<Effort>>,
     /// The session's label, if it has one.
     pub label: Option<String>,
     /// Estimated input tokens of the current context.
@@ -563,7 +563,7 @@ impl Shared {
         let mut s = self.status.lock().unwrap();
         s.context_window = model.as_deref().and_then(|m| self.window(m));
         s.model = model;
-        s.reasoning = live.reasoning.or(self.agent.reasoning);
+        s.reasoning = live.reasoning.unwrap_or(self.agent.reasoning);
         s.session_model = live.model.clone();
         s.session_reasoning = live.reasoning;
         s.label = live.label.clone();
@@ -772,8 +772,9 @@ impl Session {
         .await
     }
 
-    /// Records the reasoning effort for the session's next model calls.
-    pub async fn set_reasoning(&self, effort: Effort) -> Result<(), Error> {
+    /// Records the reasoning effort for the session's next model calls, over the agent's. `None`
+    /// sends no effort, so the model reasons at its default.
+    pub async fn set_reasoning(&self, effort: Option<Effort>) -> Result<(), Error> {
         self.record(Record::ModelChange {
             model: None,
             reasoning: Some(effort),
