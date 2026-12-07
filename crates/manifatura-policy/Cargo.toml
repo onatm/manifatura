@@ -1,6 +1,6 @@
 [package]
 name = "manifatura-policy"
-description = "Approval policy for manifatura: allow, ask and deny rules for tools and shell command prefixes, with commands split by tree-sitter-bash."
+description = "Approval policy for manifatura: allow, ask and deny rules for actions and the resources they act on, such as shell commands split by tree-sitter-bash, paths and hosts."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,6 +16,7 @@ manifatura-core.workspace = true
 manifatura-kit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+url = "2"
 tree-sitter = "0.27.2"
 tree-sitter-bash = "0.25.1"
 

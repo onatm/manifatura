@@ -1,66 +1,74 @@
-//! Approval policy for manifatura: rules that allow, ask about or deny tool calls, by tool and,
-//! for shell commands, by command prefix. A command line is split into the simple commands it
-//! runs ([`shell::parse`], on tree-sitter-bash), and each is checked.
+//! Approval policy for manifatura: rules that allow, ask about or deny actions, a tool call or
+//! anything an app asks to authorize, by name and by the resources an action acts on: the
+//! commands a shell line runs, the path a tool edits, the host a fetch connects to.
 //!
 //! ```no_run
 //! use manifatura_kit::Approvals;
-//! use manifatura_policy::{Decision, Policy, Rules};
+//! use manifatura_policy::{Effect, Policy, Resources, Rules};
 //!
 //! let rules: Rules = serde_json::from_str(r#"{
-//!     "allow": ["exec_command(git commit)", "mcp__exa__*"],
+//!     "allow": ["exec_command(git commit)", "web_fetch(*.rust-lang.org)", "mcp__exa__*"],
 //!     "deny": ["exec_command(git push --force)"],
 //!     "agents": { "reviewer": { "deny": ["mcp__exa__*"] } }
 //! }"#).unwrap();
 //! let approvals = Approvals::new();
 //! let policy = Policy::new()
 //!     .rules("config.toml", &rules).unwrap()
-//!     .tool_default("read", Decision::Allow)
-//!     .default(Decision::Ask);
-//! let agent = manifatura_core::Agent::new("…").hooks(policy.hooks(&approvals));
+//!     .resources("web_fetch", Resources::host("url"))
+//!     .default_for("read", Effect::Allow)
+//!     .default(Effect::Ask);
+//! let agent = manifatura_core::Agent::new("…").hooks(policy.tool_calls(&approvals));
 //! ```
 //!
+//! An [`Action`] has a name (a tool's, or one the app gives it), sometimes another name rules
+//! may use ([`Action::alias`], `mcp__<server>__<tool>` for a tool from an MCP server), and an
+//! input. A rule names an action, `web_fetch`, or an action and a pattern for its resources,
+//! `web_fetch(docs.rs)`, read and matched as [`Policy::resources`] says for that action:
+//! [`Resources::shell`] for `exec_command` unless set otherwise.
+//!
 //! Rules come from any number of sources (config files, say), each [`Entry`] keeping where it
-//! came from. A rule applies to every agent, or only to the agent it names: the hook reads the
-//! agent from the session ([`HookCx::agent_name`](manifatura_core::HookCx::agent_name)). A rule
-//! names a tool by the name the model calls it or by its alias, `mcp__<server>__<tool>` for a
-//! tool from an MCP server ([`Policy::tool_alias`]).
+//! came from. A rule applies to every agent, or only to the agent it names: the hooks read the
+//! agent from the session ([`HookCx::agent_name`](manifatura_core::HookCx::agent_name)).
 //!
-//! How a call is decided, over the rules from every source that apply to the call's agent:
+//! How an action is decided, over the rules from every source that apply to its agent:
 //!
-//! 1. Rules and guards: a `deny` rule that matches the call (or, for a command, any simple
-//!    command in it) denies it; otherwise a [`Policy::guard`] that picks it asks, offering
-//!    nothing to remember; otherwise an `ask` rule asks. An `allow` rule allows a call of a tool it
-//!    names; for a command, every simple command must be allowed by a rule, and the line must
-//!    not be opaque. So a `deny` in one source beats an `allow` in another, and no rule carves
-//!    an exception out of a `deny`.
+//! 1. Rules and guards: a `deny` rule for the action, or for any of its resources, denies it;
+//!    otherwise a [`Policy::guard`] that picks it asks, offering no grant; otherwise an `ask`
+//!    rule asks. An `allow` rule for the action allows it; one for resources allows it when
+//!    every resource is allowed by a rule and all of them could be read. So a `deny` in one
+//!    source beats an `allow` in another, and no rule carves an exception out of a `deny`.
 //! 2. Otherwise the defaults, in the order given: [`Policy::when`] and
-//!    [`Policy::tool_default`]; then [`Policy::default`] (ask, unless set).
+//!    [`Policy::default_for`]; then [`Policy::default`] (ask, unless set).
 //!
-//! Asking goes through [`Approvals`]: the request offers, for a command, the rules that would
-//! allow it next time (`exec_command(git commit)`, never `rm` or `bash`), which
-//! [`Answer::AllowAndRemember`] adds to the policy and hands to [`Policy::on_remember`] for the
-//! app to save. [`Answer::AllowAlways`] allows the same call (a command) or the tool (anything
-//! else) for the rest of the session. Rules are not a security boundary: a sandbox is.
+//! Tool calls are decided by [`Policy::tool_calls`], and any other action a tool or hook asks
+//! about ([`hook::Authorize`]) by [`Policy::authorize`]. Asking goes through [`Approvals`]: the
+//! request offers grants, the rules that would allow the action next time
+//! (`exec_command(git commit)`, never `rm` or `bash`; `web_fetch(docs.rs)`), which
+//! [`Answer::AllowAndRemember`] adds to the policy and hands to [`Policy::on_grant`] for the
+//! app to save. [`Answer::AllowAlways`] allows the same action again for the rest of the
+//! session: the same input for an action with resources, the action otherwise. Rules are not a
+//! security boundary: a sandbox is.
 
 #![warn(missing_debug_implementations, missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod resources;
 pub mod shell;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 
-use manifatura_core::{HookCx, Hooks, SessionId, Tool, ToolCall, hook};
-use manifatura_kit::{
-    Answer, Approvals, Request, approval_key, call_scope, denial, name_matches, record,
-};
+use manifatura_core::{HookCx, Hooks, SessionId, Tool, hook};
+pub use manifatura_kit::Action;
+use manifatura_kit::{Answer, Approvals, Request, approval_key, denial, name_matches, record};
+pub use resources::Resources;
 use serde::{Deserialize, Serialize};
 
-/// What to do with a call.
+/// What to do with an action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Decision {
-    /// Run it.
+pub enum Effect {
+    /// Let it happen.
     Allow,
     /// Ask someone first.
     Ask,
@@ -68,86 +76,72 @@ pub enum Decision {
     Deny,
 }
 
-impl std::fmt::Display for Decision {
+impl std::fmt::Display for Effect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Decision::Allow => "allow",
-            Decision::Ask => "ask",
-            Decision::Deny => "deny",
+            Effect::Allow => "allow",
+            Effect::Ask => "ask",
+            Effect::Deny => "deny",
         })
     }
 }
 
-/// One rule: a tool name (`*` matches any run of characters, as in `mcp__github__*`) and,
-/// optionally, a command prefix for tools that run shell commands. Written
-/// `exec_command(git commit)`; a trailing `*` or `:*` in the prefix is ignored.
+/// One rule: an action's name (`*` matches any run of characters, as in `mcp__github__*`) and,
+/// optionally, a pattern for its resources, matched as the action's [`Resources`] say.
+/// Written `web_fetch` or `exec_command(git commit)`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Rule {
-    /// The tool, or a pattern of tool names.
-    pub tool: String,
-    /// For a command tool: the words a simple command starts with.
-    pub command: Option<Vec<String>>,
+    /// The action, or a pattern of action names.
+    pub action: String,
+    /// A pattern for the action's resources; `None` for the whole action.
+    pub resource: Option<String>,
 }
 
 impl Rule {
-    /// A rule for every call of the tools `tool` names.
-    pub fn tool(tool: impl Into<String>) -> Self {
+    /// A rule for the actions `action` names, whatever they act on.
+    pub fn action(action: impl Into<String>) -> Self {
         Self {
-            tool: tool.into(),
-            command: None,
+            action: action.into(),
+            resource: None,
         }
     }
 
-    /// A rule for commands of the tool `tool` that start with `prefix`.
-    pub fn command<S: Into<String>>(
-        tool: impl Into<String>,
-        prefix: impl IntoIterator<Item = S>,
-    ) -> Self {
+    /// A rule for the actions `action` names, on resources `pattern` matches.
+    pub fn resource(action: impl Into<String>, pattern: impl Into<String>) -> Self {
         Self {
-            tool: tool.into(),
-            command: Some(prefix.into_iter().map(Into::into).collect()),
+            action: action.into(),
+            resource: Some(pattern.into()),
         }
     }
 
-    /// Reads `tool` or `tool(prefix words)`.
+    /// Reads `action` or `action(pattern)`.
     pub fn parse(text: &str) -> Result<Self, String> {
         let text = text.trim();
         let Some(open) = text.find('(') else {
             if text.is_empty() || text.contains(char::is_whitespace) {
                 return Err(format!(
-                    "`{text}` is not a rule: write `tool` or `tool(command prefix)`"
+                    "`{text}` is not a rule: write `action` or `action(pattern)`"
                 ));
             }
-            return Ok(Rule::tool(text));
+            return Ok(Rule::action(text));
         };
-        let (tool, rest) = text.split_at(open);
+        let (action, rest) = text.split_at(open);
         let Some(inner) = rest[1..].strip_suffix(')') else {
-            return Err(format!("`{text}`: the command prefix must end with `)`"));
+            return Err(format!("`{text}`: the pattern must end with `)`"));
         };
-        let mut words: Vec<String> = inner.split_whitespace().map(str::to_string).collect();
-        if let Some(last) = words.last_mut() {
-            if last == "*" {
-                words.pop();
-            } else if let Some(s) = last.strip_suffix(":*") {
-                *last = s.to_string();
-            }
+        let (action, inner) = (action.trim(), inner.trim());
+        if action.is_empty() || action.contains(char::is_whitespace) || inner.is_empty() {
+            return Err(format!("`{text}` names no action or no pattern"));
         }
-        if tool.trim().is_empty() || words.is_empty() {
-            return Err(format!("`{text}` names no tool or no command"));
-        }
-        Ok(Rule::command(tool.trim(), words))
-    }
-
-    fn matches_tool(&self, name: &str, alias: Option<&str>) -> bool {
-        name_matches(&self.tool, name, alias)
+        Ok(Rule::resource(action, inner))
     }
 }
 
 impl std::fmt::Display for Rule {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.command {
-            Some(words) => write!(f, "{}({})", self.tool, words.join(" ")),
-            None => f.write_str(&self.tool),
+        match &self.resource {
+            Some(pattern) => write!(f, "{}({pattern})", self.action),
+            None => f.write_str(&self.action),
         }
     }
 }
@@ -159,13 +153,13 @@ impl std::str::FromStr for Rule {
     }
 }
 
-/// A rule as the policy holds it: what it matches, what it does, for which agent and from where.
+/// A rule as the policy holds it: what it matches, its effect, for which agent and from where.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Entry {
     /// What it matches.
     pub rule: Rule,
     /// What it decides.
-    pub decision: Decision,
+    pub effect: Effect,
     /// The agent it applies to; `None` for every agent.
     pub agent: Option<String>,
     /// Where it came from, such as a config file; `None` for rules added in code.
@@ -174,10 +168,10 @@ pub struct Entry {
 
 impl Entry {
     /// A rule for every agent, added in code.
-    pub fn new(rule: Rule, decision: Decision) -> Self {
+    pub fn new(rule: Rule, effect: Effect) -> Self {
         Self {
             rule,
-            decision,
+            effect,
             agent: None,
             source: None,
         }
@@ -200,10 +194,6 @@ impl Entry {
             None => true,
             Some(a) => agent == Some(a.as_str()),
         }
-    }
-
-    fn matches_tool(&self, name: &str, alias: Option<&str>) -> bool {
-        self.rule.matches_tool(name, alias)
     }
 }
 
@@ -234,11 +224,11 @@ pub struct AgentRules {
 }
 
 impl AgentRules {
-    fn lists(&self) -> [(&Vec<String>, Decision); 3] {
+    fn lists(&self) -> [(&Vec<String>, Effect); 3] {
         [
-            (&self.allow, Decision::Allow),
-            (&self.ask, Decision::Ask),
-            (&self.deny, Decision::Deny),
+            (&self.allow, Effect::Allow),
+            (&self.ask, Effect::Ask),
+            (&self.deny, Effect::Deny),
         ]
     }
 
@@ -285,7 +275,7 @@ impl Rules {
         self.base().is_empty() && self.agents.values().all(AgentRules::is_empty)
     }
 
-    /// Only the rules that restrict (`ask`, `deny`), for a source that may not grant.
+    /// Only the rules that restrict (`ask`, `deny`), for a source that may not allow.
     pub fn restrictions(&self) -> Rules {
         Rules {
             ask: self.ask.clone(),
@@ -309,7 +299,7 @@ impl Rules {
 
     /// The `allow` rules, with `agent: ` before one agent's: what
     /// [`restrictions`](Self::restrictions) leaves out.
-    pub fn grants(&self) -> Vec<String> {
+    pub fn allows(&self) -> Vec<String> {
         let mut out: Vec<String> = self.allow.clone();
         for (name, rules) in &self.agents {
             out.extend(rules.allow.iter().map(|text| format!("{name}: {text}")));
@@ -321,9 +311,9 @@ impl Rules {
     pub fn entries(&self, source: &str) -> Result<Vec<Entry>, String> {
         let mut out = Vec::new();
         let mut add = |agent: Option<&str>, rules: &AgentRules| -> Result<(), String> {
-            for (list, decision) in rules.lists() {
+            for (list, effect) in rules.lists() {
                 for text in list {
-                    let mut entry = Entry::new(Rule::parse(text)?, decision).source(source);
+                    let mut entry = Entry::new(Rule::parse(text)?, effect).source(source);
                     if let Some(a) = agent {
                         entry = entry.agent(a);
                     }
@@ -344,79 +334,69 @@ impl Rules {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Verdict {
-    /// The decision.
-    pub decision: Decision,
+    /// The effect.
+    pub effect: Effect,
     /// The rule that decided, if one did.
     pub rule: Option<Entry>,
-    /// For a call that asks: the rules that would allow it next time, if it is safe to offer
-    /// them.
-    pub remember: Vec<Rule>,
+    /// For an action that asks: the grants, rules that would allow it next time, when it is
+    /// safe to offer them.
+    pub grants: Vec<Rule>,
     /// The guard that asks, if one does ([`Policy::guard`]).
     pub guard: Option<String>,
 }
 
-/// Who makes a call: the session, the agent running it, and another name the tool goes by
-/// (such as `mcp__server__tool` for a tool the model calls `server__tool`).
+/// Where an action happens: the session, and the agent acting.
 #[derive(Clone, Copy, Debug)]
 pub struct Context<'a> {
     /// The session.
     pub session: &'a SessionId,
     /// The agent's name, for rules that name one.
     pub agent: Option<&'a str>,
-    /// Another name rules may use for the tool.
-    pub alias: Option<&'a str>,
 }
 
 impl<'a> Context<'a> {
-    /// A call in `session`, by no particular agent.
+    /// An action in `session`, by no particular agent.
     pub fn new(session: &'a SessionId) -> Self {
         Self {
             session,
             agent: None,
-            alias: None,
         }
     }
 
-    /// Made by the agent named `agent`.
+    /// By the agent named `agent`.
     pub fn agent(mut self, agent: &'a str) -> Self {
         self.agent = Some(agent);
         self
     }
-
-    /// Of a tool rules may also name `alias`.
-    pub fn alias(mut self, alias: &'a str) -> Self {
-        self.alias = Some(alias);
-        self
-    }
 }
 
-/// Picks calls, as [`Policy::when`] and [`Policy::limit`] do.
-type When = Arc<dyn Fn(&ToolCall, Context<'_>) -> bool + Send + Sync>;
-type Remember = Arc<dyn Fn(&Rule, Option<&str>) + Send + Sync>;
+/// Picks actions, as [`Policy::when`] and [`Policy::limit`] do.
+type When = Arc<dyn Fn(&Action, Context<'_>) -> bool + Send + Sync>;
+type OnGrant = Arc<dyn Fn(&Rule, Option<&str>) + Send + Sync>;
 type Alias = Arc<dyn Fn(&Tool) -> Option<String> + Send + Sync>;
 type Tree = Arc<dyn Fn(&HookCx) -> String + Send + Sync>;
 
-/// Rules and defaults deciding which calls run, which ask and which are refused. Cheap to
-/// clone; clones share their rules, so a rule remembered in one session holds in all.
+/// Rules and defaults deciding which actions happen, which ask and which are refused. Cheap to
+/// clone; clones share their rules, so a grant kept in one session holds in all.
 #[derive(Clone)]
 pub struct Policy(Arc<RwLock<Inner>>);
 
 struct Inner {
     entries: Vec<Entry>,
     /// Each with its name, if it was given one, for listing.
-    defaults: Vec<(Option<String>, When, Decision)>,
-    /// Calls that ask whatever the rules allow, by name.
+    defaults: Vec<(Option<String>, When, Effect)>,
+    /// Actions that ask whatever the rules allow, by name.
     guards: Vec<(String, When)>,
-    default: Decision,
-    /// Tools that run shell commands, by the input field holding the command.
-    command_fields: HashMap<String, String>,
-    /// Sources whose rules do not allow calls `when` picks.
+    default: Effect,
+    /// How to read and match resources, by action pattern; the first that matches counts.
+    resources: Vec<(String, Resources)>,
+    /// Sources whose rules do not allow actions `when` picks.
     limits: Vec<(String, When)>,
-    /// Where remembered rules may be kept, and the source each place's rules load as.
+    /// Where grants may be kept, and the source each place's rules load as.
     places: Vec<(String, String)>,
-    /// Which tool calls that ask may offer a rule for the tool to remember.
-    remember_tools: Option<When>,
-    on_remember: Option<Remember>,
+    /// Which actions that ask may offer a grant for the whole action.
+    grant_whole: Option<When>,
+    on_grant: Option<OnGrant>,
     /// Another name rules may use for a tool.
     alias: Alias,
     /// The tree of sessions a session's "always" answers hold in.
@@ -426,31 +406,39 @@ struct Inner {
 }
 
 impl Inner {
-    /// Whether `entry` applies to `call` in `cx`: its agent, its tool, and no limit on its
-    /// source that keeps it from allowing this call.
-    fn applies(&self, entry: &Entry, call: &ToolCall, cx: Context<'_>) -> bool {
+    /// Whether `entry` applies to `action` in `cx`: its agent, its action, and no limit on its
+    /// source that keeps it from allowing this action.
+    fn applies(&self, entry: &Entry, action: &Action, cx: Context<'_>) -> bool {
         entry.applies_to(cx.agent)
-            && entry.matches_tool(&call.name, cx.alias)
-            && !(entry.decision == Decision::Allow
-                && self.limited(entry.source.as_deref(), call, cx))
+            && name_matches(&entry.rule.action, &action.name, action.alias.as_deref())
+            && !(entry.effect == Effect::Allow && self.limited(entry.source.as_deref(), action, cx))
     }
 
-    /// Whether a limit keeps `source`'s rules from allowing `call`.
-    fn limited(&self, source: Option<&str>, call: &ToolCall, cx: Context<'_>) -> bool {
+    /// Whether a limit keeps `source`'s rules from allowing `action`.
+    fn limited(&self, source: Option<&str>, action: &Action, cx: Context<'_>) -> bool {
         self.limits
             .iter()
-            .any(|(limited, when)| source == Some(limited.as_str()) && when(call, cx))
+            .any(|(limited, when)| source == Some(limited.as_str()) && when(action, cx))
+    }
+
+    /// How `action`'s resources are read, if they are.
+    fn resources_for(&self, action: &Action) -> Option<&Resources> {
+        self.resources
+            .iter()
+            .find(|(pattern, _)| name_matches(pattern, &action.name, action.alias.as_deref()))
+            .map(|(_, r)| r)
     }
 }
 
 impl std::fmt::Debug for Policy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let inner = self.0.read().unwrap();
+        let resources: Vec<&str> = inner.resources.iter().map(|(a, _)| a.as_str()).collect();
         f.debug_struct("Policy")
             .field("entries", &inner.entries)
             .field("defaults", &inner.defaults.len())
             .field("default", &inner.default)
-            .field("command_fields", &inner.command_fields)
+            .field("resources", &resources)
             .finish_non_exhaustive()
     }
 }
@@ -462,22 +450,20 @@ impl Default for Policy {
 }
 
 impl Policy {
-    /// No rules; every call asks. `exec_command` (`cmd`) is known as a command tool, and a tool
-    /// from an MCP server goes by `mcp__<server>__<tool>` too ([`manifatura_kit::tool_alias`]).
+    /// No rules; every action asks. `exec_command`'s resources are the commands of its `cmd`
+    /// ([`Resources::shell`]), and a tool from an MCP server goes by `mcp__<server>__<tool>`
+    /// too ([`manifatura_kit::tool_alias`]).
     pub fn new() -> Self {
         Self(Arc::new(RwLock::new(Inner {
             entries: Vec::new(),
             defaults: Vec::new(),
             guards: Vec::new(),
-            default: Decision::Ask,
-            command_fields: [("exec_command", "cmd")]
-                .into_iter()
-                .map(|(t, f)| (t.to_string(), f.to_string()))
-                .collect(),
+            default: Effect::Ask,
+            resources: vec![("exec_command".into(), Resources::shell("cmd"))],
             limits: Vec::new(),
             places: Vec::new(),
-            remember_tools: None,
-            on_remember: None,
+            grant_whole: None,
+            on_grant: None,
             alias: Arc::new(manifatura_kit::tool_alias),
             session_tree: None,
             always: Arc::default(),
@@ -490,8 +476,8 @@ impl Policy {
     }
 
     /// Adds a rule for every agent.
-    pub fn rule(self, rule: Rule, decision: Decision) -> Self {
-        self.entry(Entry::new(rule, decision))
+    pub fn rule(self, rule: Rule, effect: Effect) -> Self {
+        self.entry(Entry::new(rule, effect))
     }
 
     /// Adds an entry.
@@ -505,61 +491,80 @@ impl Policy {
         Ok(self.edit(|i| i.entries.extend(entries)))
     }
 
-    /// Decides calls no rule decides for which `when` is true; checked in the order added,
-    /// with [`tool_default`](Self::tool_default), before the [`default`](Self::default).
+    /// Reads the resources of the actions `action` names (a name or pattern, matched as rules
+    /// are) with `resources`, for rules like `action(pattern)`. Given again for the same
+    /// `action`, it replaces the first; otherwise the first given that matches counts.
+    pub fn resources(self, action: impl Into<String>, resources: Resources) -> Self {
+        let action = action.into();
+        self.edit(
+            |i| match i.resources.iter_mut().find(|(a, _)| *a == action) {
+                Some(slot) => slot.1 = resources,
+                None => i.resources.push((action, resources)),
+            },
+        )
+    }
+
+    /// The actions, by name or pattern, whose resources the policy reads.
+    pub fn resource_actions(&self) -> Vec<String> {
+        let inner = self.0.read().unwrap();
+        inner.resources.iter().map(|(a, _)| a.clone()).collect()
+    }
+
+    /// Decides actions no rule decides for which `when` is true; checked in the order added,
+    /// with [`default_for`](Self::default_for), before the [`default`](Self::default).
     pub fn when(
         self,
-        when: impl Fn(&ToolCall, Context<'_>) -> bool + Send + Sync + 'static,
-        decision: Decision,
+        when: impl Fn(&Action, Context<'_>) -> bool + Send + Sync + 'static,
+        effect: Effect,
     ) -> Self {
-        self.edit(|i| i.defaults.push((None, Arc::new(when), decision)))
+        self.edit(|i| i.defaults.push((None, Arc::new(when), effect)))
     }
 
     /// As [`when`](Self::when), named `name` in [`defaults`](Self::defaults).
     pub fn when_named(
         self,
         name: impl Into<String>,
-        when: impl Fn(&ToolCall, Context<'_>) -> bool + Send + Sync + 'static,
-        decision: Decision,
+        when: impl Fn(&Action, Context<'_>) -> bool + Send + Sync + 'static,
+        effect: Effect,
     ) -> Self {
         let name = name.into();
-        self.edit(|i| i.defaults.push((Some(name), Arc::new(when), decision)))
+        self.edit(|i| i.defaults.push((Some(name), Arc::new(when), effect)))
     }
 
-    /// Decides calls of `tool` (a name or pattern, matched as rules are) that no rule decides;
-    /// named by `tool` in [`defaults`](Self::defaults).
-    pub fn tool_default(self, tool: impl Into<String>, decision: Decision) -> Self {
-        let tool = tool.into();
-        let name = tool.clone();
+    /// Decides the actions `action` names (a name or pattern, matched as rules are) that no
+    /// rule decides; named by `action` in [`defaults`](Self::defaults).
+    pub fn default_for(self, action: impl Into<String>, effect: Effect) -> Self {
+        let action = action.into();
+        let name = action.clone();
         self.when_named(
             name,
-            move |call, cx| name_matches(&tool, &call.name, cx.alias),
-            decision,
+            move |a, _| name_matches(&action, &a.name, a.alias.as_deref()),
+            effect,
         )
     }
 
     /// The named defaults, in the order they are checked, then the overall default as
     /// `None`.
-    pub fn defaults(&self) -> Vec<(Option<String>, Decision)> {
+    pub fn defaults(&self) -> Vec<(Option<String>, Effect)> {
         let inner = self.0.read().unwrap();
         let mut out: Vec<_> = inner
             .defaults
             .iter()
-            .filter_map(|(name, _, d)| name.clone().map(|n| (Some(n), *d)))
+            .filter_map(|(name, _, e)| name.clone().map(|n| (Some(n), *e)))
             .collect();
         out.push((None, inner.default));
         out
     }
 
-    /// Asks about every call for which `when` is true, whatever the rules allow: only a `deny`
-    /// rule decides before it, so no `allow` rule or default lets such a call run unasked, and
-    /// the question offers no rule to remember. For calls too dangerous to allow by rule, such
-    /// as deleting a tree of files; `name` is the question's reason. An "always" answer still
-    /// holds for the same call in the session, as for any question.
+    /// Asks about every action for which `when` is true, whatever the rules allow: only a
+    /// `deny` rule decides before it, so no `allow` rule or default lets such an action happen
+    /// unasked, and the question offers no grant. For actions too dangerous to allow by rule,
+    /// such as deleting a tree of files; `name` is the question's reason. An "always" answer
+    /// still holds for the same action in the session, as for any question.
     pub fn guard(
         self,
         name: impl Into<String>,
-        when: impl Fn(&ToolCall, Context<'_>) -> bool + Send + Sync + 'static,
+        when: impl Fn(&Action, Context<'_>) -> bool + Send + Sync + 'static,
     ) -> Self {
         let name = name.into();
         self.edit(|i| i.guards.push((name, Arc::new(when))))
@@ -572,19 +577,12 @@ impl Policy {
     }
 
     /// Decides what nothing else decides (default: ask).
-    pub fn default(self, decision: Decision) -> Self {
-        self.edit(|i| i.default = decision)
-    }
-
-    /// Makes `tool` a command tool whose input field `field` holds a shell command line.
-    pub fn command_tool(self, tool: impl Into<String>, field: impl Into<String>) -> Self {
-        self.edit(|i| {
-            i.command_fields.insert(tool.into(), field.into());
-        })
+    pub fn default(self, effect: Effect) -> Self {
+        self.edit(|i| i.default = effect)
     }
 
     /// Gives the other name rules may use for a tool, in place of
-    /// [`manifatura_kit::tool_alias`]. The hooks ([`hooks`](Self::hooks),
+    /// [`manifatura_kit::tool_alias`]. The hooks ([`tool_calls`](Self::tool_calls),
     /// [`hide_denied`](Self::hide_denied)) both use it.
     pub fn tool_alias(
         self,
@@ -593,62 +591,60 @@ impl Policy {
         self.edit(|i| i.alias = Arc::new(alias))
     }
 
-    /// Keeps the `allow` rules from `source` from applying to calls for which `when` is true;
-    /// its `ask` and `deny` rules still do. For a source that may allow some things but not
-    /// others, such as a project's rules and commands leaving the sandbox.
+    /// Keeps the `allow` rules from `source` from applying to actions for which `when` is
+    /// true; its `ask` and `deny` rules still do. For a source that may allow some things but
+    /// not others, such as a project's rules and commands leaving the sandbox.
     pub fn limit(
         self,
         source: impl Into<String>,
-        when: impl Fn(&ToolCall, Context<'_>) -> bool + Send + Sync + 'static,
+        when: impl Fn(&Action, Context<'_>) -> bool + Send + Sync + 'static,
     ) -> Self {
         let source = source.into();
         self.edit(|i| i.limits.push((source, Arc::new(when))))
     }
 
-    /// Offers `place` for keeping remembered rules in each question that offers rules
+    /// Offers `place` for keeping grants in each question that offers them
     /// ([`Request::places`]), in the order places are added; the first is where
-    /// [`Answer::AllowAndRemember`] keeps them. A rule kept there joins the policy as `source`
+    /// [`Answer::AllowAndRemember`] keeps them. A grant kept there joins the policy as `source`
     /// at once, and a question leaves the place out when a [`limit`](Self::limit) keeps
-    /// `source` from allowing the call, since a rule kept there could never allow it.
-    pub fn remember_in(self, place: impl Into<String>, source: impl Into<String>) -> Self {
+    /// `source` from allowing the action, since a grant kept there could never allow it.
+    pub fn grant_in(self, place: impl Into<String>, source: impl Into<String>) -> Self {
         let (place, source) = (place.into(), source.into());
         self.edit(|i| i.places.push((place, source)))
     }
 
-    /// The places a question about `call` offers: those whose rules could allow it.
-    fn offered_places(&self, call: &ToolCall, cx: Context<'_>) -> Vec<String> {
+    /// The places a question about `action` offers: those whose rules could allow it.
+    fn offered_places(&self, action: &Action, cx: Context<'_>) -> Vec<String> {
         let inner = self.0.read().unwrap();
         inner
             .places
             .iter()
-            .filter(|(_, source)| !inner.limited(Some(source), call, cx))
+            .filter(|(_, source)| !inner.limited(Some(source), action, cx))
             .map(|(place, _)| place.clone())
             .collect()
     }
 
-    /// Lets a call of a tool that is not a command tool, which asks with no rule deciding it,
-    /// offer a rule for the whole tool to remember, by its alias where it has one
-    /// (`mcp__server__tool`), when `when` is true. Commands offer rules by prefix whatever this
-    /// says.
-    pub fn remember_tools(
+    /// Lets an action without resources, which asks with no rule deciding it, offer a grant
+    /// for the whole action, by its alias where it has one (`mcp__server__tool`), when `when`
+    /// is true. Actions with resources offer grants for them whatever this says.
+    pub fn grant_whole(
         self,
-        when: impl Fn(&ToolCall, Context<'_>) -> bool + Send + Sync + 'static,
+        when: impl Fn(&Action, Context<'_>) -> bool + Send + Sync + 'static,
     ) -> Self {
-        self.edit(|i| i.remember_tools = Some(Arc::new(when)))
+        self.edit(|i| i.grant_whole = Some(Arc::new(when)))
     }
 
-    /// Called with each rule an [`Answer::AllowAndRemember`] or
+    /// Called with each grant an [`Answer::AllowAndRemember`] or
     /// [`Answer::AllowAndRememberIn`] adds, and the place chosen, if places were offered, for
     /// the app to save.
-    pub fn on_remember(self, f: impl Fn(&Rule, Option<&str>) + Send + Sync + 'static) -> Self {
-        self.edit(|i| i.on_remember = Some(Arc::new(f)))
+    pub fn on_grant(self, f: impl Fn(&Rule, Option<&str>) + Send + Sync + 'static) -> Self {
+        self.edit(|i| i.on_grant = Some(Arc::new(f)))
     }
 
     /// The tree of sessions a session belongs to, named by `f`: an "always" answer in one holds
     /// in every session of its tree while the policy lives, such as a session and its
     /// children: `.session_tree(|cx| cx.root().to_string())` ([`HookCx::root`]). Default: each
-    /// session on its own. Answers are
-    /// also kept in the session that gave them.
+    /// session on its own. Answers are also kept in the session that gave them.
     pub fn session_tree(self, f: impl Fn(&HookCx) -> String + Send + Sync + 'static) -> Self {
         self.edit(|i| i.session_tree = Some(Arc::new(f)))
     }
@@ -662,7 +658,7 @@ impl Policy {
             .retain(|e| e.source.as_deref() != Some(source));
     }
 
-    /// Replaces the rules that came from `source` with `rules`, at once: no call is decided
+    /// Replaces the rules that came from `source` with `rules`, at once: no action is decided
     /// with neither set in place. On an error in `rules`, the old ones stay.
     pub fn replace_source(&self, source: &str, rules: &Rules) -> Result<(), String> {
         let entries = rules.entries(source)?;
@@ -675,8 +671,8 @@ impl Policy {
     }
 
     /// Adds a rule for every agent to a policy in use.
-    pub fn add_rule(&self, rule: Rule, decision: Decision) {
-        self.add_entry(Entry::new(rule, decision));
+    pub fn add_rule(&self, rule: Rule, effect: Effect) {
+        self.add_entry(Entry::new(rule, effect));
     }
 
     /// Adds an entry to a policy in use.
@@ -689,126 +685,111 @@ impl Policy {
         self.0.read().unwrap().entries.clone()
     }
 
-    /// The command line of `call`, for a command tool.
-    fn command_line(&self, call: &ToolCall) -> Option<String> {
-        let inner = self.0.read().unwrap();
-        let field = inner.command_fields.get(&call.name)?;
-        call.input[field.as_str()].as_str().map(str::to_string)
-    }
-
-    /// Whether a `deny` rule for `cx`'s agent refuses every call of `call`'s tool, whatever its
-    /// input: a tool rule, not a command prefix. For hiding tools that could never run.
-    pub fn denies_tool(&self, call: &ToolCall, cx: Context<'_>) -> bool {
+    /// Whether a `deny` rule for `cx`'s agent refuses `action` whatever its input: a rule for
+    /// the whole action, not one for resources. For hiding tools that could never run.
+    pub fn denies_tool(&self, action: &Action, cx: Context<'_>) -> bool {
         let inner = self.0.read().unwrap();
         inner.entries.iter().any(|e| {
-            e.decision == Decision::Deny && e.rule.command.is_none() && inner.applies(e, call, cx)
+            e.effect == Effect::Deny && e.rule.resource.is_none() && inner.applies(e, action, cx)
         })
     }
 
-    /// Decides `call`, made in `cx`.
-    pub fn decide(&self, call: &ToolCall, cx: Context<'_>) -> Verdict {
-        let line = self.command_line(call);
+    /// Decides `action`, taken in `cx`.
+    pub fn decide(&self, action: &Action, cx: Context<'_>) -> Verdict {
         let inner = self.0.read().unwrap();
         let rules: Vec<&Entry> = inner
             .entries
             .iter()
-            .filter(|e| inner.applies(e, call, cx))
+            .filter(|e| inner.applies(e, action, cx))
             .collect();
-        let tool_rule = |d: Decision| {
-            rules
-                .iter()
-                .find(|e| e.decision == d && e.rule.command.is_none())
-                .map(|e| (*e).clone())
+        let resources = inner.resources_for(action);
+        let (found, whole) = match resources {
+            Some(r) => r.read(action),
+            None => (Vec::new(), false),
         };
-        let verdict = |decision, rule| Verdict {
-            decision,
+        let verdict = |effect, rule| Verdict {
+            effect,
             rule,
-            remember: Vec::new(),
+            grants: Vec::new(),
             guard: None,
         };
-
-        let parsed = line.as_deref().map(shell::parse);
-        // The rule of `decision` matching any of the simple commands.
-        let command_rule = |d: Decision| -> Option<Entry> {
-            let parsed = parsed.as_ref()?;
-            rules.iter().find_map(|e| {
-                let prefix = e.rule.command.as_ref()?;
-                (e.decision == d && parsed.commands.iter().any(|c| c.words.starts_with(prefix)))
-                    .then(|| (*e).clone())
-            })
+        // Whether the rule's pattern matches `resource`.
+        let matches = |e: &Entry, resource: &str| match (&e.rule.resource, resources) {
+            (Some(pattern), Some(r)) => r.matches(pattern, resource),
+            _ => false,
         };
-        if let Some(r) = tool_rule(Decision::Deny).or_else(|| command_rule(Decision::Deny)) {
-            return verdict(Decision::Deny, Some(r));
+        // The rule of `effect` for the whole action, or for any of its resources.
+        let rule_for = |effect: Effect| -> Option<Entry> {
+            let whole = rules
+                .iter()
+                .find(|e| e.effect == effect && e.rule.resource.is_none());
+            let any = || {
+                rules
+                    .iter()
+                    .find(|e| e.effect == effect && found.iter().any(|r| matches(e, r)))
+            };
+            whole.or_else(any).map(|e| (*e).clone())
+        };
+
+        if let Some(r) = rule_for(Effect::Deny) {
+            return verdict(Effect::Deny, Some(r));
         }
-        if let Some((name, _)) = inner.guards.iter().find(|(_, when)| when(call, cx)) {
+        if let Some((name, _)) = inner.guards.iter().find(|(_, when)| when(action, cx)) {
             return Verdict {
                 guard: Some(name.clone()),
-                ..verdict(Decision::Ask, None)
+                ..verdict(Effect::Ask, None)
             };
         }
-        if let Some(r) = tool_rule(Decision::Ask).or_else(|| command_rule(Decision::Ask)) {
-            return verdict(Decision::Ask, Some(r));
+        if let Some(r) = rule_for(Effect::Ask) {
+            return verdict(Effect::Ask, Some(r));
         }
-        if let Some(r) = tool_rule(Decision::Allow) {
-            return verdict(Decision::Allow, Some(r));
+        if let Some(r) = rules
+            .iter()
+            .find(|e| e.effect == Effect::Allow && e.rule.resource.is_none())
+        {
+            return verdict(Effect::Allow, Some((*r).clone()));
         }
-        let mut remember = Vec::new();
-        if let Some(parsed) = &parsed {
+        let mut grants = Vec::new();
+        if let Some(r) = resources {
             let mut unallowed = Vec::new();
             let mut deciding = None;
-            for c in &parsed.commands {
-                let by_rule = rules.iter().find(|e| {
-                    e.decision == Decision::Allow
-                        && e.rule
-                            .command
-                            .as_ref()
-                            .is_some_and(|p| c.words.starts_with(p))
-                });
-                match by_rule {
+            for resource in &found {
+                match rules
+                    .iter()
+                    .find(|e| e.effect == Effect::Allow && matches(e, resource))
+                {
                     Some(e) => deciding = Some((*e).clone()),
-                    None => unallowed.push(c),
+                    None => unallowed.push(resource.as_str()),
                 }
             }
-            if !parsed.opaque && unallowed.is_empty() && !parsed.commands.is_empty() {
-                return verdict(Decision::Allow, deciding);
+            if whole && unallowed.is_empty() && !found.is_empty() {
+                return verdict(Effect::Allow, deciding);
             }
-            if !parsed.opaque {
-                for c in unallowed {
-                    match shell::suggest(c) {
-                        Some(prefix) => {
-                            let r = Rule::command(call.name.clone(), prefix);
-                            if !remember.contains(&r) {
-                                remember.push(r);
-                            }
-                        }
-                        // Offer rules only when they would allow the whole line next time.
-                        None => {
-                            remember.clear();
-                            break;
-                        }
-                    }
-                }
+            if whole {
+                grants = offered_grants(action, r, &unallowed);
             }
         }
-        let decision = inner
+        let effect = inner
             .defaults
             .iter()
-            .find(|(_, when, _)| when(call, cx))
-            .map_or(inner.default, |(_, _, d)| *d);
-        if decision == Decision::Ask
-            && parsed.is_none()
+            .find(|(_, when, _)| when(action, cx))
+            .map_or(inner.default, |(_, _, e)| *e);
+        if effect == Effect::Ask
+            && resources.is_none()
             && inner
-                .remember_tools
+                .grant_whole
                 .as_ref()
-                .is_some_and(|when| when(call, cx))
+                .is_some_and(|when| when(action, cx))
         {
-            remember.push(Rule::tool(cx.alias.unwrap_or(&call.name)));
+            grants.push(Rule::action(
+                action.alias.as_deref().unwrap_or(&action.name),
+            ));
         }
         Verdict {
-            decision,
+            effect,
             rule: None,
-            remember: if decision == Decision::Ask {
-                remember
+            grants: if effect == Effect::Ask {
+                grants
             } else {
                 Vec::new()
             },
@@ -824,159 +805,236 @@ impl Policy {
 
     /// A `Step` hook that leaves out of each model call the tools a `deny` rule refuses as a
     /// whole for the session's agent ([`denies_tool`](Self::denies_tool)), deferred ones
-    /// included, so the model is never offered a tool that cannot run. A rule with a command
-    /// prefix hides nothing. It is worked out again at every step, so a rule added or removed
+    /// included, so the model is never offered a tool that cannot run. A rule with a resource
+    /// pattern hides nothing. It is worked out again at every step, so a rule added or removed
     /// mid-session takes effect at the next call. Register it after the hooks that add tools
     /// and before one that indexes deferred tools (such as `manifatura_kit::catalog`), so
-    /// hidden tools cannot be found either. Calls are still checked by [`hooks`](Self::hooks):
-    /// hiding is not the guarantee.
+    /// hidden tools cannot be found either. Calls are still checked by
+    /// [`tool_calls`](Self::tool_calls): hiding is not the guarantee.
     pub fn hide_denied(&self) -> Hooks {
         let policy = self.clone();
         Hooks::new().on(move |mut step: hook::Step, cx| {
             step.tools.retain(|tool| {
-                let alias = policy.alias_of(tool);
-                let call = ToolCall {
-                    id: String::new(),
-                    name: tool.name().to_owned(),
-                    input: serde_json::Value::Null,
-                };
-                let mut context = Context::new(cx.session_id()).agent(cx.agent_name());
-                if let Some(alias) = &alias {
-                    context = context.alias(alias);
+                let mut action = Action::new(tool.name(), serde_json::Value::Null);
+                if let Some(alias) = policy.alias_of(tool) {
+                    action = action.alias(alias);
                 }
-                !policy.denies_tool(&call, context)
+                let context = Context::new(cx.session_id()).agent(cx.agent_name());
+                !policy.denies_tool(&action, context)
             });
             async move { step }
         })
     }
 
     /// A `ToolCall` hook applying the policy: allowed calls run, denied ones are refused with
-    /// the rule that refused them, and the rest ask through `approvals`. Rules for one agent
-    /// apply in sessions of an agent with that name. The request's reason is the rule that
-    /// asks, or the call's `justification` field when it has one (as an `exec_command` asking
-    /// to leave the sandbox does). Answers are recorded in the session (custom `approval`
-    /// records).
-    pub fn hooks(&self, approvals: &Approvals) -> Hooks {
+    /// the rule that refused them, and the rest ask through `approvals`. Each call is decided
+    /// as an [`Action`] named by its tool, with the tool's alias. Rules for one agent apply in
+    /// sessions of an agent with that name. The request's reason is the guard or rule that
+    /// asks, or the input's `justification` field when it has one (as an `exec_command`
+    /// asking to leave the sandbox does). Answers are recorded in the session (custom
+    /// `approval` records).
+    pub fn tool_calls(&self, approvals: &Approvals) -> Hooks {
         let (policy, approvals) = (self.clone(), approvals.clone());
         Hooks::new().on(move |e: hook::ToolCall, cx| {
-            let alias = cx.tool(&e.call.name).and_then(|t| policy.alias_of(t));
+            let mut action = Action::from(&e.call);
+            if let Some(alias) = e.tool.as_ref().and_then(|t| policy.alias_of(t)) {
+                action = action.alias(alias);
+            }
             let (policy, approvals) = (policy.clone(), approvals.clone());
             async move {
-                let tree = {
-                    let inner = policy.0.read().unwrap();
-                    match &inner.session_tree {
-                        Some(f) => f(&cx),
-                        None => cx.session_id().as_str().to_owned(),
-                    }
-                };
-                let mut context = Context::new(cx.session_id()).agent(cx.agent_name());
-                if let Some(alias) = &alias {
-                    context = context.alias(alias);
-                }
-                let v = policy.decide(&e.call, context);
-                match v.decision {
-                    Decision::Allow => return hook::ToolDecision::Run(e),
-                    Decision::Deny => {
-                        return hook::ToolDecision::Deny(match &v.rule {
-                            Some(r) => format!("the policy denies this call (rule {r})"),
-                            None => "the policy denies this call".into(),
-                        });
-                    }
-                    Decision::Ask => {}
-                }
-                // "Always" covers the same command line, or the whole tool.
-                let scope = if policy.command_line(&e.call).is_some() {
-                    call_scope(&e.call)
-                } else {
-                    e.call.name.clone()
-                };
-                let key = approval_key(&scope);
-                let always = policy.0.read().unwrap().always.clone();
-                let hold_always = |tree: String, key: String| {
-                    always.lock().unwrap().insert((tree, key.clone()));
-                    cx.set_state(key, true);
-                };
-                if cx.state::<bool>(&key) == Some(true)
-                    || always
-                        .lock()
-                        .unwrap()
-                        .contains(&(tree.clone(), key.clone()))
-                {
-                    return hook::ToolDecision::Run(e);
-                }
-                let mut request = Request::new(cx.session_id().clone(), e.call.clone())
-                    .scope(scope)
-                    .agent(cx.agent_name());
-                if let Some(guard) = &v.guard {
-                    request = request.reason(guard.clone());
-                } else if let Some(j) = e.call.input["justification"].as_str() {
-                    request = request.reason(j);
-                } else if let Some(r) = &v.rule {
-                    request = request.reason(format!("rule {r} asks"));
-                }
-                // With places to choose from, offer only those whose rules could allow this
-                // call, and nothing to remember when none could.
-                let mut remember = v.remember;
-                let has_places = !policy.0.read().unwrap().places.is_empty();
-                let places = policy.offered_places(&e.call, context);
-                if has_places && places.is_empty() {
-                    remember.clear();
-                }
-                if !remember.is_empty() {
-                    let texts: Vec<String> = remember.iter().map(Rule::to_string).collect();
-                    request = request.grants(texts).places(places.clone());
-                }
-                let answer = approvals.ask(request, cx.abort()).await;
-                record(&cx, &manifatura_kit::Action::from(&e.call), &answer);
-                match answer {
-                    Answer::Deny(reason) => hook::ToolDecision::Deny(denial(reason.as_deref())),
-                    Answer::AllowAndRemember | Answer::AllowAndRememberIn(_)
-                        if !remember.is_empty() =>
-                    {
-                        let place = match &answer {
-                            Answer::AllowAndRememberIn(place) => Some(place.clone()),
-                            _ => places.first().cloned(),
-                        };
-                        // A place the question did not offer keeps nothing: the answer holds
-                        // for the session, as "always" does.
-                        if has_places && !place.as_ref().is_some_and(|p| places.contains(p)) {
-                            hold_always(tree, key);
-                            return hook::ToolDecision::Run(e);
-                        }
-                        // The rule joins as its place's source, so that source's limits hold
-                        // for it now too.
-                        let (save, source) = {
-                            let inner = policy.0.read().unwrap();
-                            let source = place.as_ref().and_then(|p| {
-                                inner
-                                    .places
-                                    .iter()
-                                    .find(|(name, _)| name == p)
-                                    .map(|(_, s)| s.clone())
-                            });
-                            (inner.on_remember.clone(), source)
-                        };
-                        for r in remember {
-                            let mut entry = Entry::new(r.clone(), Decision::Allow);
-                            if let Some(source) = &source {
-                                entry = entry.source(source.clone());
-                            }
-                            policy.add_entry(entry);
-                            if let Some(save) = &save {
-                                save(&r, place.as_deref());
-                            }
-                        }
-                        hook::ToolDecision::Run(e)
-                    }
-                    Answer::AllowAlways
-                    | Answer::AllowAndRemember
-                    | Answer::AllowAndRememberIn(_) => {
-                        hold_always(tree, key);
-                        hook::ToolDecision::Run(e)
-                    }
-                    _ => hook::ToolDecision::Run(e),
+                match policy.settle(&approvals, action, &cx).await {
+                    Ok(()) => hook::ToolDecision::Run(e),
+                    Err(why) => hook::ToolDecision::Deny(why),
                 }
             }
         })
     }
+
+    /// An [`Authorize<T>`](hook::Authorize) hook applying the policy to what a tool or hook
+    /// asks about, as [`tool_calls`](Self::tool_calls) does to calls: `action` says what a `T`
+    /// is as an [`Action`], such as `connect` with its host for rules like `connect(docs.rs)`.
+    ///
+    /// ```no_run
+    /// # use manifatura_core::Agent;
+    /// # use manifatura_kit::Approvals;
+    /// use manifatura_policy::{Action, Policy, Resources};
+    ///
+    /// #[derive(Clone)]
+    /// struct Connect { url: String }
+    ///
+    /// let approvals = Approvals::new();
+    /// let policy = Policy::new().resources("connect", Resources::host("url"));
+    /// let agent = Agent::new("…").hooks(policy.authorize(&approvals, |c: &Connect| {
+    ///     Action::new("connect", serde_json::json!({ "url": c.url }))
+    ///         .summary(format!("connect to {}", c.url))
+    /// }));
+    /// ```
+    pub fn authorize<T, F>(&self, approvals: &Approvals, action: F) -> Hooks
+    where
+        T: Clone + Send + Sync + 'static,
+        F: Fn(&T) -> Action + Send + Sync + 'static,
+    {
+        let (policy, approvals) = (self.clone(), approvals.clone());
+        Hooks::new().on(move |a: hook::Authorize<T>, cx| {
+            let action = action(&a.0);
+            let (policy, approvals) = (policy.clone(), approvals.clone());
+            async move {
+                match policy.settle(&approvals, action, &cx).await {
+                    Ok(()) => hook::Authorization::Allow,
+                    Err(why) => hook::Authorization::Deny(why),
+                }
+            }
+        })
+    }
+
+    /// Decides `action`, asking through `approvals` when it asks and keeping what the answer
+    /// grants: `Ok` when it may happen, the reason it may not otherwise.
+    async fn settle(
+        &self,
+        approvals: &Approvals,
+        action: Action,
+        cx: &HookCx,
+    ) -> Result<(), String> {
+        let policy = self;
+        let tree = {
+            let inner = policy.0.read().unwrap();
+            match &inner.session_tree {
+                Some(f) => f(cx),
+                None => cx.session_id().as_str().to_owned(),
+            }
+        };
+        let context = Context::new(cx.session_id()).agent(cx.agent_name());
+        let v = policy.decide(&action, context);
+        let what = match (&action.summary, action.is_call()) {
+            (_, true) => "this call".to_owned(),
+            (Some(summary), false) => summary.clone(),
+            (None, false) => format!("`{}`", action.name),
+        };
+        match v.effect {
+            Effect::Allow => return Ok(()),
+            Effect::Deny => {
+                return Err(match &v.rule {
+                    Some(r) => format!("the policy denies {what} (rule {r})"),
+                    None => format!("the policy denies {what}"),
+                });
+            }
+            Effect::Ask => {}
+        }
+        // "Always" covers the same input for an action with resources, or the whole action.
+        let has_resources = policy.0.read().unwrap().resources_for(&action).is_some();
+        let scope = match has_resources {
+            true => format!("{} {}", action.name, action.input),
+            false => action.name.clone(),
+        };
+        let key = approval_key(&scope);
+        let always = policy.0.read().unwrap().always.clone();
+        let hold_always = |tree: String, key: String| {
+            always.lock().unwrap().insert((tree, key.clone()));
+            cx.set_state(key, true);
+        };
+        if cx.state::<bool>(&key) == Some(true)
+            || always
+                .lock()
+                .unwrap()
+                .contains(&(tree.clone(), key.clone()))
+        {
+            return Ok(());
+        }
+        let mut request = Request::new(cx.session_id().clone(), action.clone())
+            .scope(scope)
+            .agent(cx.agent_name());
+        if let Some(guard) = &v.guard {
+            request = request.reason(guard.clone());
+        } else if let Some(j) = action.input["justification"].as_str() {
+            request = request.reason(j);
+        } else if let Some(r) = &v.rule {
+            request = request.reason(format!("rule {r} asks"));
+        }
+        // With places to choose from, offer only those whose rules could allow this action,
+        // and no grant when none could.
+        let mut grants = v.grants;
+        let has_places = !policy.0.read().unwrap().places.is_empty();
+        let places = policy.offered_places(&action, context);
+        if has_places && places.is_empty() {
+            grants.clear();
+        }
+        if !grants.is_empty() {
+            let texts: Vec<String> = grants.iter().map(Rule::to_string).collect();
+            request = request.grants(texts).places(places.clone());
+        }
+        let answer = approvals.ask(request, cx.abort()).await;
+        record(cx, &action, &answer);
+        match answer {
+            Answer::Deny(reason) => Err(denial(reason.as_deref())),
+            Answer::AllowAndRemember | Answer::AllowAndRememberIn(_) if !grants.is_empty() => {
+                let place = match &answer {
+                    Answer::AllowAndRememberIn(place) => Some(place.clone()),
+                    _ => places.first().cloned(),
+                };
+                // A place the question did not offer keeps nothing: the answer holds for the
+                // session, as "always" does.
+                if has_places && !place.as_ref().is_some_and(|p| places.contains(p)) {
+                    hold_always(tree, key);
+                    return Ok(());
+                }
+                // The grant joins as its place's source, so that source's limits hold for it
+                // now too.
+                let (save, source) = {
+                    let inner = policy.0.read().unwrap();
+                    let source = place.as_ref().and_then(|p| {
+                        inner
+                            .places
+                            .iter()
+                            .find(|(name, _)| name == p)
+                            .map(|(_, s)| s.clone())
+                    });
+                    (inner.on_grant.clone(), source)
+                };
+                for g in grants {
+                    let mut entry = Entry::new(g.clone(), Effect::Allow);
+                    if let Some(source) = &source {
+                        entry = entry.source(source.clone());
+                    }
+                    policy.add_entry(entry);
+                    if let Some(save) = &save {
+                        save(&g, place.as_deref());
+                    }
+                }
+                Ok(())
+            }
+            Answer::AllowAlways | Answer::AllowAndRemember | Answer::AllowAndRememberIn(_) => {
+                hold_always(tree, key);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The grants that would allow `action` next time, given the resources no rule allows yet:
+/// those the code asking proposes ([`Action::grants`]) when they cover every one, otherwise
+/// one per resource from [`Resources::grant`], and none when any resource has no grant.
+fn offered_grants(action: &Action, resources: &Resources, unallowed: &[&str]) -> Vec<Rule> {
+    if unallowed.is_empty() {
+        return Vec::new();
+    }
+    let proposed = &action.grants;
+    let covered = |r: &&str| proposed.iter().any(|g| resources.matches(g, r));
+    if !proposed.is_empty() && unallowed.iter().all(covered) {
+        return proposed
+            .iter()
+            .map(|g| Rule::resource(action.name.clone(), g.clone()))
+            .collect();
+    }
+    let mut grants: Vec<Rule> = Vec::new();
+    for resource in unallowed {
+        let Some(pattern) = resources.grant_for(resource) else {
+            return Vec::new();
+        };
+        let rule = Rule::resource(action.name.clone(), pattern);
+        if !grants.contains(&rule) {
+            grants.push(rule);
+        }
+    }
+    grants
 }

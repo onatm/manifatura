@@ -3,41 +3,66 @@ use std::sync::{Arc, Mutex};
 use manifatura_core::testing::ScriptedProvider;
 use manifatura_core::{Agent, Content, Role, Runtime, SessionId, Tool, ToolCall};
 use manifatura_kit::{Answer, ApprovalEvent, Approvals};
-use manifatura_policy::{Context, Decision, Entry, Policy, Rule, Rules};
+use manifatura_policy::{Action, Context, Effect, Entry, Policy, Rule, Rules};
 use serde_json::{Value, json};
 
-fn call(name: &str, input: Value) -> ToolCall {
-    ToolCall {
+fn call(name: &str, input: Value) -> Action {
+    Action::from(ToolCall {
         id: "c".into(),
         name: name.into(),
         input,
-    }
+    })
 }
 
-fn cmd(line: &str) -> ToolCall {
+fn cmd(line: &str) -> Action {
     call("exec_command", json!({ "cmd": line }))
 }
 
-fn decide(p: &Policy, c: &ToolCall) -> Decision {
-    p.decide(c, Context::new(&SessionId::from("s"))).decision
+fn decide(p: &Policy, c: &Action) -> Effect {
+    p.decide(c, Context::new(&SessionId::from("s"))).effect
 }
 
 #[test]
 fn rules_read_and_print() {
-    let r = Rule::parse("exec_command(git commit:*)").unwrap();
-    assert_eq!(r, Rule::command("exec_command", ["git", "commit"]));
+    let r = Rule::parse("exec_command(git commit)").unwrap();
+    assert_eq!(r, Rule::resource("exec_command", "git commit"));
     assert_eq!(r.to_string(), "exec_command(git commit)");
+    // A pattern is kept as written; what it means is the action's resources' to say.
     assert_eq!(
-        Rule::parse("exec_command(npm run *)").unwrap().to_string(),
-        "exec_command(npm run)"
+        Rule::parse("web_fetch( *.github.com )")
+            .unwrap()
+            .to_string(),
+        "web_fetch(*.github.com)"
     );
     assert_eq!(
         Rule::parse(" mcp__github__* ").unwrap(),
-        Rule::tool("mcp__github__*")
+        Rule::action("mcp__github__*")
     );
     assert!(Rule::parse("exec_command(").is_err());
     assert!(Rule::parse("two words").is_err());
     assert!(Rule::parse("exec_command()").is_err());
+    assert!(Rule::parse("two words(x)").is_err());
+}
+
+#[test]
+fn a_shell_prefix_ignores_a_trailing_star() {
+    let p = Policy::new()
+        .rule(
+            Rule::parse("exec_command(git commit:*)").unwrap(),
+            Effect::Allow,
+        )
+        .rule(
+            Rule::parse("exec_command(npm run *)").unwrap(),
+            Effect::Allow,
+        )
+        .rule(Rule::parse("exec_command(*)").unwrap(), Effect::Deny);
+    assert_eq!(decide(&p, &cmd("git commit -m x")), Effect::Allow);
+    assert_eq!(decide(&p, &cmd("npm run build")), Effect::Allow);
+    assert_eq!(
+        decide(&p, &cmd("ls")),
+        Effect::Ask,
+        "an empty prefix matches nothing"
+    );
 }
 
 #[test]
@@ -49,48 +74,48 @@ fn deny_beats_ask_beats_allow_and_every_command_must_be_allowed() {
     }))
     .unwrap();
     let p = Policy::new().rules("test", &rules).unwrap();
-    assert_eq!(decide(&p, &cmd("git commit -m x")), Decision::Allow);
-    assert_eq!(decide(&p, &cmd("git push origin main")), Decision::Ask);
+    assert_eq!(decide(&p, &cmd("git commit -m x")), Effect::Allow);
+    assert_eq!(decide(&p, &cmd("git push origin main")), Effect::Ask);
     assert_eq!(
         decide(&p, &cmd("git push --force origin main")),
-        Decision::Deny
+        Effect::Deny
     );
     assert_eq!(
         decide(&p, &cmd("ls && git push --force")),
-        Decision::Deny,
+        Effect::Deny,
         "any part denies"
     );
     assert_eq!(
         decide(&p, &cmd("git add . && npm install")),
-        Decision::Ask,
+        Effect::Ask,
         "npm install is not allowed"
     );
     assert_eq!(
         decide(&p, &cmd("git add . && ls | wc -l")),
-        Decision::Ask,
+        Effect::Ask,
         "no rule allows ls or wc"
     );
     assert_eq!(
         decide(&p, &cmd("git status $(rm -rf ~)")),
-        Decision::Ask,
+        Effect::Ask,
         "opaque lines never pass"
     );
     assert_eq!(
         decide(&p, &cmd("echo $(git push --force)")),
-        Decision::Deny,
+        Effect::Deny,
         "deny sees inside"
     );
     assert_eq!(
         decide(&p, &call("mcp__exa__search", json!({}))),
-        Decision::Allow
+        Effect::Allow
     );
     assert_eq!(
         decide(&p, &call("mcp__exa__crawl", json!({}))),
-        Decision::Deny
+        Effect::Deny
     );
     assert_eq!(
         decide(&p, &call("read", json!({"path": "a"}))),
-        Decision::Ask,
+        Effect::Ask,
         "the default"
     );
 }
@@ -99,42 +124,42 @@ fn deny_beats_ask_beats_allow_and_every_command_must_be_allowed() {
 fn defaults_decide_what_rules_do_not() {
     let p = Policy::new()
         .rule(
-            Rule::command("exec_command", ["cargo", "publish"]),
-            Decision::Deny,
+            Rule::resource("exec_command", "cargo publish"),
+            Effect::Deny,
         )
         .when(
             |c, _| c.input["sandbox_permissions"] == "require_escalated",
-            Decision::Ask,
+            Effect::Ask,
         )
-        .tool_default("exec_command", Decision::Allow)
-        .tool_default("read", Decision::Allow)
-        .default(Decision::Deny);
+        .default_for("exec_command", Effect::Allow)
+        .default_for("read", Effect::Allow)
+        .default(Effect::Deny);
     assert_eq!(
         decide(&p, &cmd("npm install")),
-        Decision::Allow,
+        Effect::Allow,
         "sandboxed: allowed"
     );
     let escalated = call(
         "exec_command",
         json!({"cmd": "npm install", "sandbox_permissions": "require_escalated"}),
     );
-    assert_eq!(decide(&p, &escalated), Decision::Ask);
+    assert_eq!(decide(&p, &escalated), Effect::Ask);
     let escalated_ro = call(
         "exec_command",
         json!({"cmd": "ls ~", "sandbox_permissions": "require_escalated"}),
     );
     assert_eq!(
         decide(&p, &escalated_ro),
-        Decision::Ask,
+        Effect::Ask,
         "no command passes without a rule"
     );
     assert_eq!(
         decide(&p, &cmd("cargo publish")),
-        Decision::Deny,
+        Effect::Deny,
         "rules come first"
     );
-    assert_eq!(decide(&p, &call("read", json!({}))), Decision::Allow);
-    assert_eq!(decide(&p, &call("other", json!({}))), Decision::Deny);
+    assert_eq!(decide(&p, &call("read", json!({}))), Effect::Allow);
+    assert_eq!(decide(&p, &call("other", json!({}))), Effect::Deny);
 }
 
 #[test]
@@ -144,8 +169,8 @@ fn asking_offers_rules_that_would_allow_the_whole_line() {
         &cmd("git add -A && git commit -m 'x' && npm run build"),
         Context::new(&SessionId::from("s")),
     );
-    assert_eq!(v.decision, Decision::Ask);
-    let offered: Vec<String> = v.remember.iter().map(Rule::to_string).collect();
+    assert_eq!(v.effect, Effect::Ask);
+    let offered: Vec<String> = v.grants.iter().map(Rule::to_string).collect();
     assert_eq!(
         offered,
         [
@@ -157,7 +182,7 @@ fn asking_offers_rules_that_would_allow_the_whole_line() {
     for line in ["git add . && rm -rf build", "bash -c 'x'", "echo $(id)"] {
         assert!(
             p.decide(&cmd(line), Context::new(&SessionId::from("s")))
-                .remember
+                .grants
                 .is_empty(),
             "{line}"
         );
@@ -190,7 +215,7 @@ async fn run_as(
     let agent = Agent::new("t")
         .name(name)
         .tool(&tool)
-        .hooks(policy.hooks(approvals));
+        .hooks(policy.tool_calls(approvals));
     let session = rt.session(&agent, SessionId::from("s"));
     session.prompt("go").await.unwrap().wait().await.unwrap();
     session
@@ -235,7 +260,7 @@ fn answer_with(
 async fn remembered_rules_allow_later_calls_and_reach_the_app() {
     let saved = Arc::new(Mutex::new(Vec::new()));
     let s = saved.clone();
-    let policy = Policy::new().on_remember(move |r, _| s.lock().unwrap().push(r.to_string()));
+    let policy = Policy::new().on_grant(move |r, _| s.lock().unwrap().push(r.to_string()));
     let approvals = Approvals::new();
     let asked = answer_with(
         &approvals,
@@ -272,7 +297,7 @@ async fn remembered_rules_allow_later_calls_and_reach_the_app() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn always_covers_the_same_command_for_the_session_and_deny_rules_refuse() {
-    let policy = Policy::new().rule(Rule::command("exec_command", ["rm"]), Decision::Deny);
+    let policy = Policy::new().rule(Rule::resource("exec_command", "rm"), Effect::Deny);
     let approvals = Approvals::new();
     let asked = answer_with(&approvals, vec![Answer::AllowAlways]);
     let results = run(&policy, &approvals, &["make", "make", "rm -rf /"]).await;
@@ -305,17 +330,13 @@ fn a_deny_in_any_source_beats_an_allow_in_another_and_entries_keep_their_source(
         &call("mcp__atlassian__getJiraIssue", json!({})),
         Context::new(&SessionId::from("s")),
     );
-    assert_eq!(
-        v.decision,
-        Decision::Deny,
-        "an allow cannot carve out a deny"
-    );
+    assert_eq!(v.effect, Effect::Deny, "an allow cannot carve out a deny");
     let rule = v.rule.unwrap();
     assert_eq!(rule.source.as_deref(), Some(".rho/config.toml"));
     assert_eq!(rule.to_string(), "`mcp__atlassian__*` in .rho/config.toml");
     assert_eq!(
         decide(&p, &cmd("git push origin main")),
-        Decision::Ask,
+        Effect::Ask,
         "an ask beats a more specific allow"
     );
     let sources: Vec<_> = p.list().into_iter().map(|e| e.source).collect();
@@ -345,11 +366,11 @@ fn config_rules_read_and_split_into_restrictions_and_grants() {
     assert!(!rules.is_empty());
     assert!(Rules::default().is_empty());
     assert_eq!(
-        rules.grants(),
+        rules.allows(),
         ["mcp__exa__*", "researcher: mcp__datadog__*"]
     );
     let kept = rules.restrictions();
-    assert!(kept.grants().is_empty());
+    assert!(kept.allows().is_empty());
     assert_eq!(kept.ask, ["exec_command(git push)"]);
     assert_eq!(kept.deny, ["exec_command(rm)"]);
     assert_eq!(kept.agents["researcher"].deny, ["mcp__github__*"]);
@@ -365,8 +386,8 @@ fn config_rules_read_and_split_into_restrictions_and_grants() {
         serde_json::from_value::<Rules>(json!({ "agents": { "a": { "agents": {} } } })).is_err(),
         "agents do not nest"
     );
-    let entry = Entry::new(Rule::tool("x"), Decision::Allow).agent("a");
-    assert_eq!(entry.decision, Decision::Allow);
+    let entry = Entry::new(Rule::action("x"), Effect::Allow).agent("a");
+    assert_eq!(entry.effect, Effect::Allow);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -400,24 +421,24 @@ fn a_limited_source_keeps_restricting_but_does_not_grant_what_the_limit_names() 
     }))
     .unwrap();
     let escalated =
-        |c: &ToolCall, _: Context<'_>| c.input["sandbox_permissions"] == "require_escalated";
+        |c: &Action, _: Context<'_>| c.input["sandbox_permissions"] == "require_escalated";
     let p = Policy::new()
         .rules(".rho/config.toml", &project)
         .unwrap()
         .limit(".rho/config.toml", escalated)
-        .when(escalated, Decision::Ask)
-        .tool_default("exec_command", Decision::Allow)
-        .default(Decision::Ask);
+        .when(escalated, Effect::Ask)
+        .default_for("exec_command", Effect::Allow)
+        .default(Effect::Ask);
     let out = call(
         "exec_command",
         json!({"cmd": "npm install", "sandbox_permissions": "require_escalated"}),
     );
     assert_eq!(
         decide(&p, &out),
-        Decision::Ask,
+        Effect::Ask,
         "its allow does not let it leave the sandbox"
     );
-    assert_eq!(decide(&p, &cmd("npm install")), Decision::Allow);
+    assert_eq!(decide(&p, &cmd("npm install")), Effect::Allow);
     assert_eq!(
         decide(
             &p,
@@ -426,20 +447,17 @@ fn a_limited_source_keeps_restricting_but_does_not_grant_what_the_limit_names() 
                 json!({"cmd": "npm publish", "sandbox_permissions": "require_escalated"})
             )
         ),
-        Decision::Deny,
+        Effect::Deny,
         "its deny still holds"
     );
     assert_eq!(
         decide(&p, &call("mcp__exa__crawl", json!({}))),
-        Decision::Allow
+        Effect::Allow
     );
 
     p.remove_source(".rho/config.toml");
     assert!(p.list().is_empty());
-    assert_eq!(
-        decide(&p, &call("mcp__exa__crawl", json!({}))),
-        Decision::Ask
-    );
+    assert_eq!(decide(&p, &call("mcp__exa__crawl", json!({}))), Effect::Ask);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -447,9 +465,9 @@ async fn questions_offer_the_places_to_remember_in_and_the_app_hears_which() {
     let saved = Arc::new(Mutex::new(Vec::new()));
     let s = saved.clone();
     let policy = Policy::new()
-        .remember_in("this workspace", ".rho/config.local.toml")
-        .remember_in("everywhere", "config.toml")
-        .on_remember(move |r, place| {
+        .grant_in("this workspace", ".rho/config.local.toml")
+        .grant_in("everywhere", "config.toml")
+        .on_grant(move |r, place| {
             s.lock()
                 .unwrap()
                 .push(format!("{r} @ {}", place.unwrap_or("-")))
@@ -482,26 +500,26 @@ fn a_tool_that_asks_offers_itself_to_remember_by_its_alias_unless_a_rule_asks() 
     let p = Policy::new()
         .rules("config.toml", &rules)
         .unwrap()
-        .remember_tools(|_, cx| cx.alias.is_some_and(|a| a.starts_with("mcp__")));
+        .grant_whole(|a, _| a.alias.as_deref().is_some_and(|a| a.starts_with("mcp__")));
     let s = SessionId::from("s");
     let v = p.decide(
-        &call("exa__search", json!({})),
-        Context::new(&s).alias("mcp__exa__search"),
+        &call("exa__search", json!({})).alias("mcp__exa__search"),
+        Context::new(&s),
     );
-    assert_eq!(v.decision, Decision::Ask);
-    assert_eq!(v.remember, [Rule::tool("mcp__exa__search")]);
+    assert_eq!(v.effect, Effect::Ask);
+    assert_eq!(v.grants, [Rule::action("mcp__exa__search")]);
     assert!(
         p.decide(&call("write_stdin", json!({})), Context::new(&s))
-            .remember
+            .grants
             .is_empty(),
-        "only the tools `remember_tools` picks"
+        "only the tools `grant_whole` picks"
     );
     assert!(
         p.decide(
-            &call("bank__pay", json!({})),
-            Context::new(&s).alias("mcp__bank__pay")
+            &call("bank__pay", json!({})).alias("mcp__bank__pay"),
+            Context::new(&s)
         )
-        .remember
+        .grants
         .is_empty(),
         "a rule that asks keeps asking"
     );
@@ -510,16 +528,16 @@ fn a_tool_that_asks_offers_itself_to_remember_by_its_alias_unless_a_rule_asks() 
 #[test]
 fn named_defaults_are_listed_in_order_with_the_overall_default_last() {
     let p = Policy::new()
-        .when(|_, _| false, Decision::Deny)
-        .when_named("leaving the sandbox", |_, _| false, Decision::Ask)
-        .tool_default("read", Decision::Allow)
-        .default(Decision::Ask);
+        .when(|_, _| false, Effect::Deny)
+        .when_named("leaving the sandbox", |_, _| false, Effect::Ask)
+        .default_for("read", Effect::Allow)
+        .default(Effect::Ask);
     assert_eq!(
         p.defaults(),
         [
-            (Some("leaving the sandbox".to_string()), Decision::Ask),
-            (Some("read".to_string()), Decision::Allow),
-            (None, Decision::Ask),
+            (Some("leaving the sandbox".to_string()), Effect::Ask),
+            (Some("read".to_string()), Effect::Allow),
+            (None, Effect::Ask),
         ]
     );
 }
@@ -543,7 +561,7 @@ async fn run_tool_in(
     let a = Agent::new("t")
         .name(agent)
         .tool(&tool)
-        .hooks(policy.hooks(approvals));
+        .hooks(policy.tool_calls(approvals));
     let session = rt.session(&a, SessionId::from(session));
     session.prompt("go").await.unwrap().wait().await.unwrap();
     session
@@ -605,15 +623,16 @@ fn a_tool_rule_that_denies_refuses_the_whole_tool_but_a_command_prefix_does_not(
     .unwrap();
     let p = Policy::new().rules("config.toml", &rules).unwrap();
     let s = SessionId::from("s");
-    let cx = |alias| Context::new(&s).alias(alias);
-    assert!(p.denies_tool(&call("exa__search", json!({})), cx("mcp__exa__search")));
+    let cx = Context::new(&s);
+    let exa = call("exa__search", json!({})).alias("mcp__exa__search");
+    assert!(p.denies_tool(&exa, cx));
     assert!(
         !p.denies_tool(&cmd("ls"), Context::new(&s)),
         "only some commands"
     );
-    let slack = call("slack__read", json!({}));
-    assert!(p.denies_tool(&slack, cx("mcp__slack__read").agent("researcher")));
-    assert!(!p.denies_tool(&slack, cx("mcp__slack__read").agent("rho")));
+    let slack = call("slack__read", json!({})).alias("mcp__slack__read");
+    assert!(p.denies_tool(&slack, cx.agent("researcher")));
+    assert!(!p.denies_tool(&slack, cx.agent("rho")));
 }
 
 /// A tool that answers `ok`, from the MCP server `server` when one is given.
@@ -682,7 +701,7 @@ async fn hiding_follows_rules_added_and_removed_mid_session() {
         .hooks(policy.hide_denied());
     let p = policy.clone();
     let seen = offered(agent, 3, move |turn| match turn {
-        1 => p.add_entry(Entry::new(Rule::tool("look"), Decision::Deny).source("later")),
+        1 => p.add_entry(Entry::new(Rule::action("look"), Effect::Deny).source("later")),
         2 => p.remove_source("later"),
         _ => {}
     })
@@ -738,16 +757,16 @@ fn results_of(req: &manifatura_core::ModelRequest) -> (String, bool) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_place_whose_rules_could_not_allow_the_call_is_not_offered() {
     let escalated =
-        |c: &ToolCall, _: Context<'_>| c.input["sandbox_permissions"] == "require_escalated";
+        |c: &Action, _: Context<'_>| c.input["sandbox_permissions"] == "require_escalated";
     let saved = Arc::new(Mutex::new(Vec::new()));
     let s = saved.clone();
     let policy = Policy::new()
         .rules(".rho/config.local.toml", &Rules::default())
         .unwrap()
         .limit(".rho/config.local.toml", escalated)
-        .remember_in("in this workspace", ".rho/config.local.toml")
-        .remember_in("everywhere", "config.toml")
-        .on_remember(move |r, place| {
+        .grant_in("in this workspace", ".rho/config.local.toml")
+        .grant_in("everywhere", "config.toml")
+        .on_grant(move |r, place| {
             s.lock()
                 .unwrap()
                 .push(format!("{r} @ {}", place.unwrap_or("-")))
@@ -769,7 +788,9 @@ async fn a_place_whose_rules_could_not_allow_the_call_is_not_offered() {
         .call("exec_command", json!({"cmd": "npm run build"}))
         .text("done");
     let rt = Runtime::builder().provider(p).model("m").build();
-    let agent = Agent::new("t").tool(&tool).hooks(policy.hooks(&approvals));
+    let agent = Agent::new("t")
+        .tool(&tool)
+        .hooks(policy.tool_calls(&approvals));
     let session = rt.session(&agent, SessionId::from("s"));
     session.prompt("go").await.unwrap().wait().await.unwrap();
     let asked = asked.lock().unwrap();
@@ -806,11 +827,11 @@ fn replacing_a_source_swaps_its_rules_and_keeps_them_on_an_error() {
     let p = Policy::new()
         .rules("project", &first)
         .unwrap()
-        .rule(Rule::tool("other"), Decision::Allow);
+        .rule(Rule::action("other"), Effect::Allow);
     p.replace_source("project", &second).unwrap();
-    assert_eq!(decide(&p, &call("look", json!({}))), Decision::Allow);
+    assert_eq!(decide(&p, &call("look", json!({}))), Effect::Allow);
     assert!(p.replace_source("project", &bad).is_err());
-    assert_eq!(decide(&p, &call("look", json!({}))), Decision::Allow);
+    assert_eq!(decide(&p, &call("look", json!({}))), Effect::Allow);
     assert_eq!(p.list().len(), 2, "rules from elsewhere stay");
 }
 
@@ -824,12 +845,12 @@ async fn one_alias_serves_both_hooks() {
     let agent = Agent::new("t")
         .tools([remote("look", None), remote("grep", None)])
         .hooks(policy.hide_denied())
-        .hooks(policy.hooks(&Approvals::new()));
+        .hooks(policy.tool_calls(&Approvals::new()));
     assert_eq!(offered(agent, 1, |_| {}).await[0], ["grep"]);
 }
 
 /// Whether `call` is a command line starting with `prefix`.
-fn starts(call: &ToolCall, prefix: &str) -> bool {
+fn starts(call: &Action, prefix: &str) -> bool {
     call.input["cmd"]
         .as_str()
         .is_some_and(|l| l.starts_with(prefix))
@@ -847,22 +868,18 @@ fn a_guard_asks_before_allow_rules_and_defaults_but_after_deny() {
         .unwrap()
         .guard("deletes files", |c, _| starts(c, "rm"))
         .guard("pushes", |c, _| starts(c, "git push"))
-        .tool_default("exec_command", Decision::Allow);
+        .default_for("exec_command", Effect::Allow);
     let v = p.decide(&cmd("rm -rf build"), Context::new(&SessionId::from("s")));
-    assert_eq!(
-        v.decision,
-        Decision::Ask,
-        "an allow rule does not pass a guard"
-    );
+    assert_eq!(v.effect, Effect::Ask, "an allow rule does not pass a guard");
     assert_eq!(v.guard.as_deref(), Some("deletes files"));
-    assert!(v.remember.is_empty());
+    assert!(v.grants.is_empty());
     assert_eq!(
         decide(&p, &cmd("git push --mirror")),
-        Decision::Deny,
+        Effect::Deny,
         "deny decides first"
     );
-    assert_eq!(decide(&p, &cmd("git push origin")), Decision::Ask);
-    assert_eq!(decide(&p, &cmd("ls")), Decision::Allow, "unguarded");
+    assert_eq!(decide(&p, &cmd("git push origin")), Effect::Ask);
+    assert_eq!(decide(&p, &cmd("ls")), Effect::Allow, "unguarded");
     assert_eq!(p.guards(), ["deletes files", "pushes"]);
 }
 
@@ -871,9 +888,9 @@ async fn a_guard_asks_whatever_the_rules_allow_and_offers_nothing_to_remember() 
     let saved = Arc::new(Mutex::new(Vec::new()));
     let s = saved.clone();
     let policy = Policy::new()
-        .rule(Rule::command("exec_command", ["rm"]), Decision::Allow)
+        .rule(Rule::resource("exec_command", "rm"), Effect::Allow)
         .guard("deletes files", |c, _| starts(c, "rm -r"))
-        .on_remember(move |r, _| s.lock().unwrap().push(r.to_string()));
+        .on_grant(move |r, _| s.lock().unwrap().push(r.to_string()));
     let approvals = Approvals::new();
     let asked = answer_with(
         &approvals,
@@ -892,4 +909,227 @@ async fn a_guard_asks_whatever_the_rules_allow_and_offers_nothing_to_remember() 
     assert!(asked.iter().all(|r| r.grants.is_empty()));
     assert_eq!(asked[0].reason.as_deref(), Some("deletes files"));
     assert!(saved.lock().unwrap().is_empty(), "nothing is remembered");
+}
+
+fn fetch(url: &str) -> Action {
+    call("web_fetch", json!({ "url": url }))
+}
+
+fn hosts() -> Policy {
+    Policy::new().resources("web_fetch", manifatura_policy::Resources::host("url"))
+}
+
+#[test]
+fn host_rules_match_a_host_or_its_subdomains() {
+    let p = hosts()
+        .rule(Rule::resource("web_fetch", "docs.rs"), Effect::Allow)
+        .rule(Rule::resource("web_fetch", "*.github.com"), Effect::Allow)
+        .rule(Rule::resource("web_fetch", "evil.example"), Effect::Deny);
+    assert_eq!(decide(&p, &fetch("https://docs.rs/serde")), Effect::Allow);
+    assert_eq!(decide(&p, &fetch("https://DOCS.rs./x")), Effect::Allow);
+    assert_eq!(
+        decide(&p, &fetch("https://api.github.com/repos")),
+        Effect::Allow
+    );
+    assert_eq!(
+        decide(&p, &fetch("https://github.com/")),
+        Effect::Ask,
+        "`*.github.com` is its subdomains only"
+    );
+    assert_eq!(decide(&p, &fetch("https://notgithub.com/")), Effect::Ask);
+    assert_eq!(
+        decide(&p, &fetch("https://user@docs.rs.evil.example:8443/")),
+        Effect::Ask,
+        "the host is read, not the text"
+    );
+    assert_eq!(decide(&p, &fetch("http://evil.example/")), Effect::Deny);
+    assert_eq!(
+        decide(&p, &fetch("not a url")),
+        Effect::Ask,
+        "an unreadable action is never allowed by its resources"
+    );
+}
+
+#[test]
+fn asking_about_a_host_offers_the_host_as_a_grant() {
+    let p = hosts();
+    let v = p.decide(
+        &fetch("https://docs.rs/serde"),
+        Context::new(&SessionId::from("s")),
+    );
+    assert_eq!(v.effect, Effect::Ask);
+    assert_eq!(v.grants, [Rule::resource("web_fetch", "docs.rs")]);
+    let v = p.decide(&fetch("nope"), Context::new(&SessionId::from("s")));
+    assert!(
+        v.grants.is_empty(),
+        "nothing to grant when nothing was read"
+    );
+}
+
+#[test]
+fn glob_rules_match_paths_within_and_across_segments() {
+    let p = Policy::new()
+        .resources("edit", manifatura_policy::Resources::glob("path"))
+        .rule(Rule::resource("edit", "src/**/*.rs"), Effect::Allow)
+        .rule(Rule::resource("edit", "*.lock"), Effect::Deny);
+    let edit = |path: &str| call("edit", json!({ "path": path }));
+    assert_eq!(decide(&p, &edit("src/lib.rs")), Effect::Allow);
+    assert_eq!(decide(&p, &edit("src/a/b.rs")), Effect::Allow);
+    assert_eq!(decide(&p, &edit("tests/a.rs")), Effect::Ask);
+    assert_eq!(decide(&p, &edit("Cargo.lock")), Effect::Deny);
+    assert_eq!(
+        decide(&p, &edit("sub/Cargo.lock")),
+        Effect::Ask,
+        "`*` stays in one segment"
+    );
+    let v = p.decide(&edit("tests/a.rs"), Context::new(&SessionId::from("s")));
+    assert_eq!(v.grants, [Rule::resource("edit", "tests/a.rs")]);
+}
+
+#[test]
+fn an_apps_own_resources_read_several_and_each_must_be_allowed() {
+    // A tool that copies between hosts acts on both.
+    let both = manifatura_policy::Resources::new(
+        |a| {
+            Some(vec![
+                a.input["from"].as_str()?.to_owned(),
+                a.input["to"].as_str()?.to_owned(),
+            ])
+        },
+        |pattern, host| pattern == host,
+    );
+    let p = Policy::new()
+        .resources("copy", both)
+        .rule(Rule::resource("copy", "a.example"), Effect::Allow)
+        .rule(Rule::resource("copy", "b.example"), Effect::Allow)
+        .rule(Rule::resource("copy", "x.example"), Effect::Ask);
+    let copy = |from: &str, to: &str| call("copy", json!({ "from": from, "to": to }));
+    assert_eq!(decide(&p, &copy("a.example", "b.example")), Effect::Allow);
+    assert_eq!(decide(&p, &copy("a.example", "c.example")), Effect::Ask);
+    assert_eq!(decide(&p, &copy("a.example", "x.example")), Effect::Ask);
+    assert_eq!(
+        decide(&p, &call("copy", json!({ "from": "a.example" }))),
+        Effect::Ask,
+        "unreadable"
+    );
+    let v = p.decide(
+        &copy("a.example", "c.example"),
+        Context::new(&SessionId::from("s")),
+    );
+    assert!(v.grants.is_empty(), "no grant without `Resources::grant`");
+}
+
+#[test]
+fn a_grant_the_asking_code_proposes_is_offered_when_it_covers_the_action() {
+    let p = hosts();
+    let s = SessionId::from("s");
+    let proposed = fetch("https://api.github.com/x").grant(["*.github.com"]);
+    assert_eq!(
+        p.decide(&proposed, Context::new(&s)).grants,
+        [Rule::resource("web_fetch", "*.github.com")]
+    );
+    // One that would not allow it next time is not offered: the policy's own is.
+    let off = fetch("https://docs.rs/x").grant(["*.github.com"]);
+    assert_eq!(
+        p.decide(&off, Context::new(&s)).grants,
+        [Rule::resource("web_fetch", "docs.rs")]
+    );
+}
+
+#[test]
+fn rules_about_resources_never_match_an_action_without_resources() {
+    let p = Policy::new().rule(Rule::resource("connect", "docs.rs"), Effect::Allow);
+    let connect = Action::new("connect", json!({ "url": "https://docs.rs" }));
+    assert_eq!(decide(&p, &connect), Effect::Ask);
+    assert_eq!(p.resource_actions(), ["exec_command"]);
+    let p = p.resources("connect", manifatura_policy::Resources::host("url"));
+    assert_eq!(decide(&p, &connect), Effect::Allow);
+    assert_eq!(p.resource_actions(), ["exec_command", "connect"]);
+}
+
+#[derive(Clone, Debug)]
+struct Connect {
+    url: String,
+}
+
+/// A tool that asks the session's hooks before connecting to `url`.
+fn connector() -> Tool {
+    Tool::new("connect", "Connects.").run_json(
+        json!({"type":"object","properties":{"url":{"type":"string"}}}),
+        |input, cx| async move {
+            let url = input["url"].as_str().unwrap_or_default().to_owned();
+            match cx.authorize(Connect { url: url.clone() }).await {
+                manifatura_core::hook::Authorization::Allow => Ok(format!("connected to {url}")),
+                manifatura_core::hook::Authorization::Deny(why) => {
+                    Err(manifatura_core::ToolError::msg(why))
+                }
+            }
+        },
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_is_authorized_by_rules_on_what_it_does_and_a_grant_holds_after() {
+    let approvals = Approvals::new();
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let s = saved.clone();
+    let policy = Policy::new()
+        .resources("connect", manifatura_policy::Resources::host("url"))
+        .rule(Rule::resource("connect", "*.internal"), Effect::Deny)
+        .default_for("connect", Effect::Ask)
+        .on_grant(move |r, _| s.lock().unwrap().push(r.to_string()));
+    let to_action = |c: &Connect| {
+        Action::new("connect", json!({ "url": c.url })).summary(format!("connect to {}", c.url))
+    };
+    let agent = Agent::new("t")
+        .tool(connector())
+        .hooks(policy.authorize(&approvals, to_action));
+    let p = ScriptedProvider::new()
+        .call("connect", json!({"url": "https://db.internal/"}))
+        .call("connect", json!({"url": "https://docs.rs/a"}))
+        .call("connect", json!({"url": "https://docs.rs/b"}))
+        .text("ok");
+    let rt = Runtime::builder().provider(Arc::new(p)).build();
+    let session = rt.session(&agent, SessionId::new());
+    let asked = answer_with(&approvals, vec![Answer::AllowAndRemember]);
+    session.prompt("go").await.unwrap().wait().await.unwrap();
+    let asked = asked.lock().unwrap().clone();
+    // Only docs.rs asked, offering the host; the grant then allowed the second call to it.
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(
+        asked[0].action.summary.as_deref(),
+        Some("connect to https://docs.rs/a")
+    );
+    assert_eq!(asked[0].grants, ["connect(docs.rs)"]);
+    assert_eq!(*saved.lock().unwrap(), ["connect(docs.rs)"]);
+    let results = results_in(&session).await;
+    assert_eq!(
+        results,
+        [
+            (
+                "the policy denies connect to https://db.internal/ (rule `connect(*.internal)`)"
+                    .to_owned(),
+                true
+            ),
+            ("connected to https://docs.rs/a".to_owned(), false),
+            ("connected to https://docs.rs/b".to_owned(), false),
+        ]
+    );
+}
+
+/// The tool results in `session`'s history, in order.
+async fn results_in(session: &manifatura_core::Session) -> Vec<(String, bool)> {
+    session
+        .history()
+        .await
+        .unwrap()
+        .iter()
+        .flat_map(|m| m.content.clone())
+        .filter_map(|c| match c {
+            Content::ToolResult {
+                output, is_error, ..
+            } => Some((output, is_error)),
+            _ => None,
+        })
+        .collect()
 }
