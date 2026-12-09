@@ -846,3 +846,68 @@ async fn a_child_aborted_by_its_parent_leaves_its_session_readable_with_its_call
     let parent = session.history().await.unwrap();
     assert!(results(&parent).contains("aborted"), "{}", results(&parent));
 }
+
+/// What a store held at this moment: what a process that died here leaves behind.
+async fn snapshot(store: &dyn Store) -> Arc<MemoryStore> {
+    let copy = Arc::new(MemoryStore::new());
+    for meta in store.list().await.unwrap() {
+        let entries = store.load(&meta.id).await.unwrap();
+        copy.append(&meta.id, &entries).await.unwrap();
+    }
+    copy
+}
+
+#[tokio::test]
+async fn a_parent_and_child_cut_off_mid_turn_both_reopen_and_answer_their_calls() {
+    let provider = ScriptedProvider::new()
+        .call(TASK_TOOL, json!({"agent": "explore", "prompt": "Wait"}))
+        .call("wait", json!({}));
+    let wait = Tool::new("wait", "Waits until aborted.").run_json(
+        json!({"type": "object"}),
+        |_input: Value, cx: ToolCx| async move {
+            cx.abort().aborted().await;
+            Ok::<_, ToolError>("stopped".to_string())
+        },
+    );
+    let agent = Agent::new("x").tools([wait, Task::new([explore()]).tool()]);
+    let rt = Runtime::builder().provider(provider).build();
+    let session = rt.session(&agent, SessionId::from("top"));
+    let mut turn = session.prompt("Go").await.unwrap();
+    // The process dies while the child waits: what the store holds then is all there is.
+    let mut left = None;
+    while let Some(event) = turn.next_event().await {
+        if matches!(&event, Event::ActionLog { text, .. } if text.starts_with("wait")) {
+            left = Some(snapshot(&**rt.store()).await);
+            turn.abort();
+        }
+    }
+    let left = left.unwrap();
+
+    let provider = ScriptedProvider::new()
+        .text("the parent goes on")
+        .text("the child goes on");
+    let rt = Runtime::builder()
+        .provider(provider.clone())
+        .store(left.clone())
+        .build();
+    let child_id = child_ids(&rt).await.remove(0);
+    // Both load, each ending in the call it was making.
+    let parent = rt.session(&agent, SessionId::from("top"));
+    let child = rt.session(&agent, child_id.clone());
+    for s in [&parent, &child] {
+        let last = s.history().await.unwrap().last().unwrap().clone();
+        assert_eq!(last.role, Role::Assistant);
+        assert_eq!(last.tool_calls().len(), 1);
+    }
+    // Each one's next turn answers its call as interrupted before its prompt.
+    parent.prompt("Go on").await.unwrap().wait().await.unwrap();
+    child.prompt("Go on").await.unwrap().wait().await.unwrap();
+    for req in provider.requests() {
+        let n = req.messages.len();
+        assert_eq!(req.messages[n - 1].text(), "Go on");
+        assert!(matches!(
+            &req.messages[n - 2].content[0],
+            Content::ToolResult { is_error: true, .. }
+        ));
+    }
+}

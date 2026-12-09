@@ -607,6 +607,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_claim_left_by_a_process_that_died_does_not_block_reopening() {
+        let dir = tmp("stale-claim");
+        let id = SessionId::from("s");
+        let e = entries();
+        // A process that died: its store is gone without letting go, which closes its lock
+        // file, and the OS drops the lock with it. The file stays, naming the process.
+        let died = JsonlStore::new(&dir).unwrap();
+        died.claim(&id).await.unwrap();
+        died.append(&id, &e[..1]).await.unwrap();
+        drop(died);
+        assert!(dir.join("s.lock").exists());
+
+        let next = JsonlStore::new(&dir).unwrap();
+        next.claim(&id).await.unwrap();
+        next.append(&id, &e[1..]).await.unwrap();
+        assert_eq!(next.load(&id).await.unwrap(), e);
+
+        // A lock file naming a process that isn't running, with no lock on it, blocks nothing
+        // either.
+        let other = SessionId::from("t");
+        std::fs::write(dir.join("t.lock"), "4194303").unwrap();
+        next.claim(&other).await.unwrap();
+        next.release(&other).await;
+        next.release(&id).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn letting_go_removes_the_lock_file() {
         let dir = tmp("lock-file");
         let id = SessionId::from("l");
