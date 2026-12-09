@@ -12,10 +12,16 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 #### Breaking
 
 - `ProviderError` is `#[non_exhaustive]`, built with `ProviderError::new(kind, message)`, and carries `retry_after`, the wait the provider asked for before another try.
+- `Session::follow_up` and `HookCx::follow_up` are removed. A message for after the current work is a `prompt`, which queues the next turn; a hook that keeps the turn going returns `Next::Continue`.
+- `hook::Next::FollowUp` is renamed `Next::Continue`.
+- `Session::steer` returns `Option<Steered>`, naming the steer's id and the turn that took it, in place of `bool`.
+- `Agent::max_steps` counts model calls since the last prompt or `Session::steer`, not per turn: a turn a person keeps steering no longer runs out of steps. `HookCx::steer` and `Next::Continue` don't start the count again, so a hook that keeps a turn going still ends at the limit.
+- `Input` hooks run on every user message, steers and continuations included, not only on prompts. A dropped steer is left out and the turn goes on; a dropped continuation ends the turn unless a steer is waiting.
 
 #### Added
 
 - `Response::failed(error)`: a failed call with its `ProviderError` as it is.
+- `Session::steer_turn(turn, text)`: steers only the turn it names, so a client that steers what it saw running can't reach a later turn.
 
 ### manifatura-providers
 

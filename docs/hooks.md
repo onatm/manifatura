@@ -31,7 +31,7 @@ The event comes by value and the hook returns what the loop uses next, so a hook
 | `StepEnd` | usage, estimated context tokens, the window | `()` | all run |
 | `ToolCall` | the call and the tool it names | `ToolDecision`: `Run(call)`, `Deny(reason)` or `Result(result)` | chained; `Deny` and `Result` stop |
 | `ToolResult` | the call and its result | `ToolResult`, then recorded | chained |
-| `TurnEnd` | the final reply and the turn's usage | `Next::Done` or `Next::FollowUp(text)` | the first `FollowUp` wins |
+| `TurnEnd` | the final reply and the turn's usage | `Next::Done` or `Next::Continue(text)` | the first `Continue` wins |
 | `BeforeCompact` | the compaction plan | `Proceed(plan)`, `Summary(text)` or `Cancel` | chained; `Summary` and `Cancel` stop |
 | `Compacted` | the summary and the token counts | `()` | all run |
 | `Event` | each live event, except `action.log` | `()` | all run, inline |
@@ -93,7 +93,7 @@ The second argument, `HookCx`, reads the session and asks the loop for changes:
 | `tools()`, `tool(name)` | The tools of the current step. |
 | `state(key)`, `set_state(key, value)`, `clear_state(key)` | The session's state. |
 | `note(text)` | A note the model sees with its next call. |
-| `steer(text)`, `follow_up(text)` | A user message for the next call, or for when the model would finish. |
+| `steer(text)` | A user message at the turn's next safe point. To keep a turn going from `TurnEnd`, return `Next::Continue`. |
 | `compact(compactor, focus)` | Compacts before the next model call. |
 | `custom(kind, data)` | Records data of the app's own, never sent to the model. |
 | `fail(reason)` | Fails the turn. |
@@ -209,7 +209,7 @@ let agent = Agent::new("…").on(|e: hook::StepEnd, _cx| async move {
 
 ### Review each turn with another agent
 
-A hook can start another agent. Here a reviewer reads each reply in a child session, and what it finds goes back to the writer as a follow-up:
+A hook can start another agent. Here a reviewer reads each reply in a child session, and what it finds goes back to the writer, and the turn continues:
 
 ```rust
 let reviewer = Agent::new("Review the answer. Reply with the fixes to make, or 'none'.").name("reviewer");
@@ -223,7 +223,7 @@ let agent = Agent::new("…").on(move |e: hook::TurnEnd, cx| {
             return hook::Next::Done;
         };
         match turn.wait().await {
-            Ok(review) if review.text.trim() != "none" => hook::Next::FollowUp(review.text),
+            Ok(review) if review.text.trim() != "none" => hook::Next::Continue(review.text),
             _ => hook::Next::Done,
         }
     }
@@ -239,7 +239,7 @@ let agent = Agent::new("…").on(|e: hook::TurnEnd, cx| async move {
     let tries: u32 = cx.state("tries").unwrap_or(0);
     if tries < 3 && !tests_pass().await {
         cx.set_state("tries", tries + 1);
-        return hook::Next::FollowUp("The tests still fail. Fix them.".into());
+        return hook::Next::Continue("The tests still fail. Fix them.".into());
     }
     hook::Next::Done
 });

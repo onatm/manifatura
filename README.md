@@ -123,7 +123,7 @@ prompt(text)
     ToolCall       → Run | Deny | Result, for each call
     the calls run, in parallel unless a tool is sequential
     ToolResult     → each result, then recorded
-  TurnEnd          → Done | FollowUp
+  TurnEnd          → Done | Continue
 ```
 
 Hooks registered on the runtime run before the agent's own, each in the order added. A bundle of behaviour is a function that returns `Hooks`, and `kit` is a set of them. The [hooks guide](docs/hooks.md) has the full table and recipes.

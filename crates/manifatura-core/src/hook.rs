@@ -30,7 +30,7 @@
 //! | [`StepEnd`] | `()` | all run |
 //! | [`ToolCall`] | [`ToolDecision`] | chained; `Deny` and `Result` stop |
 //! | [`ToolResult`] | `ToolResult`, persisted with the batch | chained |
-//! | [`TurnEnd`] | [`Next`] | the first `FollowUp` wins |
+//! | [`TurnEnd`] | [`Next`] | the first `Continue` wins |
 //! | [`BeforeCompact`] | [`CompactDecision`] | chained; `Summary` and `Cancel` stop |
 //! | [`Compacted`] | `()` | all run |
 //! | [`Event`] | `()` | all run, inline: keep them quick, or use `Session::subscribe` |
@@ -142,11 +142,15 @@ pub struct SessionStart {
     pub resumed: bool,
 }
 
-/// A prompt, before it becomes a user message. Return `None` to drop it (the turn then
-/// completes without a model call), or change `text`.
+/// A user message before it is recorded and sent: a prompt, a steer, or a `TurnEnd` hook's
+/// [`Next::Continue`]. Change `text`, or return `None` to drop it. A dropped prompt ends the
+/// turn without a model call; a dropped steer is left out and the turn goes on; a dropped
+/// continuation ends the turn, unless a steer is waiting.
+///
+/// What the hooks record (state, custom records, notes) lands just before the message.
 #[derive(Clone, Debug)]
 pub struct Input {
-    /// The prompt's text.
+    /// The message's text.
     pub text: String,
 }
 
@@ -330,8 +334,11 @@ pub struct TurnEnd {
 pub enum Next {
     /// End the turn.
     Done,
-    /// Append this as a user message and keep the turn going.
-    FollowUp(String),
+    /// Keep the turn going, with this as a user message: "you're not done". It passes through
+    /// the [`Input`] hooks, and doesn't start the count toward
+    /// [`Agent::max_steps`](crate::Agent::max_steps) again, so a hook that always continues
+    /// still ends at that limit.
+    Continue(String),
 }
 
 impl HookEvent for TurnEnd {

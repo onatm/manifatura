@@ -19,7 +19,7 @@ let agent = Agent::new("…").on(move |e: hook::TurnEnd, cx| {
         }
         match cx.child(&reviewer).prompt(e.message.text()).await {
             Ok(turn) => match turn.wait().await {
-                Ok(r) if r.text.trim() != "none" => hook::Next::FollowUp(r.text),
+                Ok(r) if r.text.trim() != "none" => hook::Next::Continue(r.text),
                 _ => hook::Next::Done,
             },
             Err(_) => hook::Next::Done,

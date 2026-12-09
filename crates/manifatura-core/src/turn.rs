@@ -14,8 +14,8 @@ use crate::event::{Event, Outcome};
 use crate::hook::{self, CompactDecision, Next, Recover, ToolDecision};
 use crate::hooks::HookCx;
 use crate::provider::Abort;
-use crate::record::{Entry, Record, StoreError};
-use crate::runtime::{Error, Reply, Runtime, Shared};
+use crate::record::{Entry, Record, StoreError, new_id};
+use crate::runtime::{Error, Queued, Reply, Runtime, Shared, Source};
 use crate::tool::{Tool, ToolCx, ToolResult, Writes};
 use crate::types::{
     Content, Message, ModelCall, ModelRequest, Response, Role, StopReason, StreamEvent, Timing,
@@ -115,25 +115,21 @@ async fn body(
     let abort = &job.abort;
     let agent = &shared.agent;
 
-    let cx = shared.cx(live, Some(turn), None, abort);
-    let input = shared
-        .hooks
-        .run(
-            hook::Input {
-                text: job.input.clone(),
-            },
-            &cx,
-        )
-        .await;
-    flush(shared, live, Some(turn), abort).await?;
-    let Some(input) = input else {
-        return Ok(None);
+    let prompt = Queued {
+        id: job.id.clone(),
+        text: job.input.clone(),
+        source: Source::Prompt,
     };
-    push_user(shared, live, vec![input.text]).await?;
+    if !place(shared, live, turn, abort, vec![prompt]).await?.any {
+        return Ok(None);
+    }
     let cx = shared.cx(live, Some(turn), None, abort);
     shared.hooks.run(hook::TurnStart, &cx).await;
 
+    // `step` numbers the turn's model calls for hooks; `since_input` counts them toward
+    // `max_steps`, since the last message that resets it (`Source::resets_steps`).
     let mut step = 0;
+    let mut since_input = 0;
     let mut failures = 0;
     loop {
         flush(shared, live, Some(turn), abort).await?;
@@ -145,13 +141,14 @@ async fn body(
                 "no model configured: use Agent::model or RuntimeBuilder::model",
             ));
         };
-        if step >= agent.max_steps {
+        if since_input >= agent.max_steps {
             return Err(Stop::failed(format!(
                 "stopped after {} model calls without finishing",
                 agent.max_steps
             )));
         }
         step += 1;
+        since_input += 1;
 
         let cx = shared.cx(live, Some(turn), Some(step), abort);
         let s = shared
@@ -233,6 +230,7 @@ async fn body(
                 if r == Recover::Retry && failures <= MAX_RETRIES {
                     // The retried step does not count; compaction a hook asked for runs first.
                     step -= 1;
+                    since_input -= 1;
                     continue;
                 }
                 return Err(Stop::Failed(Error::Model(e.clone())));
@@ -326,7 +324,12 @@ async fn body(
         };
         if !finished {
             let steered = std::mem::take(&mut shared.queue.lock().unwrap().steer);
-            push_user(shared, live, steered).await?;
+            if place(shared, live, turn, abort, steered)
+                .await?
+                .resets_steps
+            {
+                since_input = 0;
+            }
             continue;
         }
 
@@ -344,25 +347,74 @@ async fn body(
             )
             .await;
         let mut more = match next {
-            Next::FollowUp(t) => vec![t],
+            Next::Continue(text) => vec![Queued {
+                id: new_id(),
+                text,
+                source: Source::Continuation,
+            }],
             Next::Done => Vec::new(),
         };
-        {
-            let mut queue = shared.queue.lock().unwrap();
-            more.append(&mut queue.steer);
-            more.append(&mut queue.follow);
-            // Stop accepting messages in the same breath as finding none: one that arrives
-            // after this is refused, so its sender can start a new turn instead.
+        loop {
+            {
+                let mut queue = shared.queue.lock().unwrap();
+                more.append(&mut queue.steer);
+                // Stop accepting steers in the same breath as finding none: one that arrives
+                // after this is refused, so its sender can start a new turn instead.
+                if more.is_empty() {
+                    queue.running = None;
+                }
+            }
             if more.is_empty() {
-                queue.running = false;
+                flush(shared, live, Some(turn), abort).await?;
+                return Ok(Some(message));
+            }
+            let placed = place(shared, live, turn, abort, std::mem::take(&mut more)).await?;
+            if placed.resets_steps {
+                since_input = 0;
+            }
+            // Every one dropped by an `Input` hook: end, unless a steer arrived meanwhile.
+            if placed.any {
+                break;
             }
         }
-        if more.is_empty() {
-            flush(shared, live, Some(turn), abort).await?;
-            return Ok(Some(message));
-        }
-        push_user(shared, live, more).await?;
     }
+}
+
+/// What [`place`] recorded.
+struct Placed {
+    /// At least one message.
+    any: bool,
+    /// At least one message whose source starts the count toward `max_steps` again.
+    resets_steps: bool,
+}
+
+/// Runs the `Input` hooks on each message in order, and records each one they keep, after
+/// what its hooks wrote.
+async fn place(
+    shared: &Arc<Shared>,
+    live: &mut Live,
+    turn: &str,
+    abort: &Abort,
+    inputs: Vec<Queued>,
+) -> Result<Placed, Stop> {
+    let mut placed = Placed {
+        any: false,
+        resets_steps: false,
+    };
+    for input in inputs {
+        let cx = shared.cx(live, Some(turn), None, abort);
+        let kept = shared
+            .hooks
+            .run(hook::Input { text: input.text }, &cx)
+            .await;
+        flush(shared, live, Some(turn), abort).await?;
+        if let Some(kept) = kept {
+            push_user(shared, live, vec![kept.text]).await?;
+            placed.any = true;
+            placed.resets_steps |= input.source.resets_steps();
+        }
+    }
+    Ok(placed)
 }
 
 /// Streams one model call, forwarding deltas. `None` means the turn was aborted before the
