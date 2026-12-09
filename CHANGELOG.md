@@ -7,6 +7,12 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 ## Unreleased
 
+### manifatura-kit
+
+#### Added
+
+- `kit::retry()` and `kit::Retry`: a `ModelError` hook that retries rate limits, the provider failing on its side and network failures, with backoff (three retries from 2 s by default). It covers a stream that breaks after the reply has started, which the providers don't retry, and an abort during the wait ends the turn.
+
 ### manifatura-tools
 
 #### Breaking

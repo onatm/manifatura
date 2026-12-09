@@ -18,7 +18,7 @@ manifatura-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true
-tokio = { workspace = true, features = ["macros", "sync"] }
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
 
 [dev-dependencies]
 manifatura-core = { workspace = true, features = ["testing"] }

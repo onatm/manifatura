@@ -154,6 +154,12 @@ let agent = Agent::new("…").on(|e: hook::ModelError, _cx| async move {
 });
 ```
 
+`kit::retry()` is this hook, ready made: it retries `RateLimited`, `Server` and `Network` failures three times, waiting 2, 4, then 8 seconds, and an abort during the wait ends the turn. It also covers a stream that breaks after the reply has started, which the providers don't retry. `kit::Retry` sets the attempts and the backoff:
+
+```rust
+let agent = Agent::new("…").hooks(kit::Retry::default().attempts(5).hooks());
+```
+
 ## Writing a provider
 
 A provider streams a reply to a `ModelRequest`: the model name, the system prompt, the messages, the tools offered, an output limit, a reasoning effort, and whether the model may call the tools (`tool_choice`: `ToolChoice::Auto` by default, `ToolChoice::Off` for text only with the tools still declared). A provider that cannot keep a model from calling tools may ignore it. To make a request yourself, use `ModelRequest::new(model, messages)` and the setters for what the call uses: `system`, `tools`, `max_tokens`, `reasoning`, `tool_choice`. The stream yields text and reasoning as it comes, and ends with exactly one `StreamEvent::Done` carrying the whole reply. Failures are reported in `Done`, as `StopReason::Error`, never as a broken stream.
