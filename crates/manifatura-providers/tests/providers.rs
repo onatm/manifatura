@@ -800,6 +800,7 @@ async fn openrouter_lists_its_models_and_keeps_reasoning_details() {
 #[cfg(feature = "anthropic")]
 mod anthropic {
     use super::*;
+    use manifatura_providers::CacheTtl;
     use manifatura_providers::anthropic::{API_VERSION, Anthropic};
 
     /// An SSE event as the Messages API writes it.
@@ -1051,8 +1052,13 @@ mod anthropic {
     }
 
     #[tokio::test]
-    async fn marks_cache_breakpoints_unless_turned_off() {
-        let (mock, url) = Mock::start(vec![sse(text_reply("a")), sse(text_reply("b"))]).await;
+    async fn marks_cache_breakpoints_only_when_asked_with_the_ttl_given() {
+        let (mock, url) = Mock::start(vec![
+            sse(text_reply("a")),
+            sse(text_reply("b")),
+            sse(text_reply("c")),
+        ])
+        .await;
         let mut req = request();
         req.tools.push(ToolSpec::new(
             "refund",
@@ -1060,8 +1066,9 @@ mod anthropic {
             json!({"type": "object"}),
         ));
         let p = Anthropic::new("k").base_url(format!("{url}/v1"));
+        collect(&p.clone().cache(true), req.clone()).await;
         collect(&p, req.clone()).await;
-        collect(&p.clone().cache(false), req).await;
+        collect(&p.cache(true).cache_ttl(CacheTtl::OneHour), req).await;
 
         let eph = json!({"type": "ephemeral"});
         let body = &mock.requests()[0].1;
@@ -1078,8 +1085,15 @@ mod anthropic {
             "the last tool, the system prompt and the latest message"
         );
 
+        // Not asked for: no markers.
         let body = &mock.requests()[1].1;
         assert!(!body.to_string().contains("cache_control"));
+
+        let body = &mock.requests()[2].1;
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            json!({"type": "ephemeral", "ttl": "1h"})
+        );
     }
 
     #[tokio::test]

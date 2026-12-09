@@ -54,6 +54,7 @@ Servers that speak Chat Completions differ in small ways. `compat::Compat` write
 | `effort` | `reasoning_effort` (default: `"reasoning_effort": "high"`), `object` (`"reasoning": {"effort": "high"}`), or `omit` |
 | `replay` | `none` (default), or `details`: the `reasoning_details` the server streamed go back unchanged on their assistant message, which OpenRouter needs to keep a model's reasoning across tool calls |
 | `cache` | `none` (default), `all`, or `{ for_models = ["anthropic/"] }`: `cache_control` markers on the system prompt and the latest message, for models that cache only with them |
+| `cache_ttl` | `"5m"` or `"1h"`: how long marked prompts stay cached; unset, the server's default |
 
 `OpenAi::new(key)` uses `Compat::openai()`, and `OpenAi::openrouter(key)` uses `Compat::openrouter()`: effort as an object, reasoning details sent back, and cache markers for `anthropic/` models.
 
@@ -101,6 +102,8 @@ use manifatura::providers::responses::Responses;
 let provider = Responses::new("https://api.openai.com/v1").key(openai_key);
 ```
 
+The request asks for what the app set, and nothing else. `Responses::reasoning_summary(ReasoningSummary::Auto)` (or `Concise`, `Detailed`) asks the model to summarise its reasoning, streamed as `ReasoningDelta`; unset, it writes none. Whether the model may call several tools at once is the API's default.
+
 The `auth` feature (the `manifatura-auth` crate) adds sign-ins that supply those credentials. `auth::openai::SignIn` is OpenAI's Sign in with ChatGPT, so an agent's requests run on the user's ChatGPT plan rather than an API key. The app registers itself on the first sign-in, the browser returns to a callback on `127.0.0.1`, and the tokens are kept in one owner-only file per app:
 
 ```rust
@@ -131,7 +134,7 @@ let models = Models::new()
     .with_default("anthropic/claude-opus-5-5");
 ```
 
-Prompt caching is on. Each request marks three cache breakpoints: the last tool, the system prompt and the last block of the latest message. The next request reads everything up to its previous last message from the cache, so a long session pays full price only for what is new. `Usage::cache_read` and `Usage::cache_write` say how many input tokens the cache served and stored. `Anthropic::cache(false)` turns the breakpoints off.
+Prompt caching is off until the app turns it on, and without it Anthropic's API caches nothing: an app that sends the same prompt again, as every multi-turn session does, wants `Anthropic::cache(true)` (`cache = true` in a config). Each request then marks three cache breakpoints: the last tool, the system prompt and the last block of the latest message. The next request reads everything up to its previous last message from the cache, so a long session pays full price only for what is new. `Anthropic::cache_ttl(CacheTtl::OneHour)` keeps them an hour rather than the API's five minutes, at a higher price to write. `Usage::cache_read` and `Usage::cache_write` say how many input tokens the cache served and stored.
 
 The request's `reasoning` sets the thinking. With none, the request asks for nothing and the model thinks at its default. An effort turns on adaptive thinking at that effort, with a summary of the reasoning streamed as `ReasoningDelta`. `anthropic::model_info` says which efforts each current model takes: Claude Opus 5.5 and the Fable and Mythos models cannot turn thinking off, so the registry refuses `Effort::Off` for them before sending; Claude Sonnet 5.5 takes it as thinking `between_tools`. Thinking blocks keep their signature, or a redacted block its data, and go back unchanged on later requests to the same model.
 

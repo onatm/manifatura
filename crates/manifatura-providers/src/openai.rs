@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::acc::{Acc, Block};
+use crate::cache::CacheTtl;
 use crate::compat::{Compat, EffortParam, MaxTokensField, ReasoningReplay};
 use crate::http::{self, SendError};
 use crate::sse::{self, ReadEnd};
@@ -267,7 +268,7 @@ pub(crate) fn body(req: &ModelRequest, compat: &Compat) -> Value {
         push_message(&mut msgs, m, compat.replay);
     }
     if compat.cache.applies(&req.model) {
-        mark_cache(&mut msgs);
+        mark_cache(&mut msgs, CacheTtl::marker(compat.cache_ttl));
     }
     let mut b = json!({
         "model": req.model,
@@ -307,7 +308,7 @@ pub(crate) fn body(req: &ModelRequest, compat: &Compat) -> Value {
 
 /// Marks the system prompt and the latest message with a text part for the cache: the prompt
 /// stays the same, and the marker on the latest message moves forward each turn.
-fn mark_cache(msgs: &mut [Value]) {
+fn mark_cache(msgs: &mut [Value], marker: Value) {
     let mark = |m: &mut Value| {
         let parts = match m["content"].take() {
             Value::String(text) if !text.is_empty() => json!([{ "type": "text", "text": text }]),
@@ -320,7 +321,7 @@ fn mark_cache(msgs: &mut [Value]) {
         m["content"] = parts;
         match m["content"].as_array_mut().and_then(|p| p.last_mut()) {
             Some(last) => {
-                last["cache_control"] = json!({ "type": "ephemeral" });
+                last["cache_control"] = marker.clone();
                 true
             }
             None => false,
@@ -719,6 +720,11 @@ mod tests {
             json!({ "type": "text", "text": "again", "cache_control": { "type": "ephemeral" } })
         );
         assert!(msgs[1]["content"].is_string());
+        let ttl = body(&req, &Compat::openrouter().cache_ttl(CacheTtl::OneHour));
+        assert_eq!(
+            ttl["messages"][0]["content"][0]["cache_control"],
+            json!({ "type": "ephemeral", "ttl": "1h" })
+        );
         // Other models cache by themselves.
         let mut other = req.clone();
         other.model = "openai/gpt-x".into();

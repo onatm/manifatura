@@ -55,6 +55,7 @@ pub struct Responses {
     credentials: Option<Arc<dyn Credentials>>,
     namespace: Option<(String, String)>,
     max_output_tokens: bool,
+    reasoning_summary: Option<ReasoningSummary>,
     headers: Vec<(String, String)>,
     http: http::Http,
 }
@@ -70,6 +71,29 @@ impl std::fmt::Debug for Responses {
     }
 }
 
+/// How much of its reasoning the model summarises (`reasoning.summary`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReasoningSummary {
+    /// As much as the model sees fit.
+    Auto,
+    /// A short summary.
+    Concise,
+    /// A longer one.
+    Detailed,
+}
+
+impl ReasoningSummary {
+    /// The API's spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Concise => "concise",
+            Self::Detailed => "detailed",
+        }
+    }
+}
+
 impl Responses {
     /// The API at `base_url`, e.g. `https://api.openai.com/v1`, without authentication.
     pub fn new(base_url: impl Into<String>) -> Self {
@@ -78,6 +102,7 @@ impl Responses {
             credentials: None,
             namespace: None,
             max_output_tokens: true,
+            reasoning_summary: None,
             headers: Vec::new(),
             http: http::Http::default(),
         }
@@ -104,6 +129,13 @@ impl Responses {
     /// Whether to send `max_output_tokens` (default `true`); some routes reject it.
     pub fn max_output_tokens(mut self, send: bool) -> Self {
         self.max_output_tokens = send;
+        self
+    }
+
+    /// Asks the model for summaries of its reasoning, which arrive as reasoning deltas. Unset,
+    /// none is asked for, and the model sends only what it sends without one.
+    pub fn reasoning_summary(mut self, summary: ReasoningSummary) -> Self {
+        self.reasoning_summary = Some(summary);
         self
     }
 
@@ -216,10 +248,13 @@ impl Responses {
             tools.extend(custom);
             b["tools"] = Value::Array(tools);
             b["tool_choice"] = json!(req.tool_choice.as_str());
-            b["parallel_tool_calls"] = json!(true);
         }
+        // Only what was asked for: no effort is the model's default, no summary is none.
         if let Some(e) = req.reasoning {
-            b["reasoning"] = json!({ "effort": e.as_str(), "summary": "auto" });
+            b["reasoning"]["effort"] = json!(e.as_str());
+        }
+        if let Some(s) = self.reasoning_summary {
+            b["reasoning"]["summary"] = json!(s.as_str());
         }
         if self.max_output_tokens
             && let Some(n) = req.max_tokens
@@ -634,6 +669,26 @@ mod tests {
         assert_eq!(input[4]["type"], "function_call_output");
         assert!(b.get("reasoning").is_none());
         assert_eq!(b["tool_choice"], "auto");
+        // The API's own default stands.
+        assert!(b.get("parallel_tool_calls").is_none());
+    }
+
+    #[test]
+    fn a_reasoning_summary_is_sent_only_when_asked_for() {
+        let r = req().reasoning(manifatura_core::Effort::High);
+        let b = Responses::new("http://x").body(&r);
+        assert_eq!(b["reasoning"], json!({ "effort": "high" }));
+        let b = Responses::new("http://x")
+            .reasoning_summary(ReasoningSummary::Auto)
+            .body(&r);
+        assert_eq!(
+            b["reasoning"],
+            json!({ "effort": "high", "summary": "auto" })
+        );
+        let b = Responses::new("http://x")
+            .reasoning_summary(ReasoningSummary::Concise)
+            .body(&req());
+        assert_eq!(b["reasoning"], json!({ "summary": "concise" }));
     }
 
     #[test]

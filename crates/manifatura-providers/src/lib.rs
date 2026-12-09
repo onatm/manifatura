@@ -16,6 +16,7 @@
 mod acc;
 #[cfg(feature = "anthropic")]
 pub mod anthropic;
+pub mod cache;
 #[cfg(feature = "openai")]
 pub mod compat;
 mod http;
@@ -39,12 +40,13 @@ use serde::Deserialize;
 
 #[cfg(feature = "anthropic")]
 pub use anthropic::Anthropic;
+pub use cache::CacheTtl;
 #[cfg(feature = "openai")]
 pub use compat::Compat;
 #[cfg(feature = "openai")]
 pub use openai::OpenAi;
 #[cfg(feature = "responses")]
-pub use responses::Responses;
+pub use responses::{ReasoningSummary, Responses};
 
 /// A provider could not be set up: its key's variable is unset, its API is not compiled in, or
 /// `MANIFATURA_MODEL` names no registered provider.
@@ -388,6 +390,12 @@ pub struct ProviderConfig {
     pub connect_timeout_ms: Option<u64>,
     /// How long to wait for each read of a response, in milliseconds; no limit when `None`.
     pub read_timeout_ms: Option<u64>,
+    /// Anthropic: whether to mark prompts for its cache. Off by default; an OpenAI-compatible
+    /// server sets its markers in `compat`.
+    #[serde(default)]
+    pub cache: bool,
+    /// How long marked prompts stay cached (`"5m"`, `"1h"`); the API's default when `None`.
+    pub cache_ttl: Option<CacheTtl>,
     /// How the server differs from OpenAI's API; the API's own when `None`.
     #[cfg(feature = "openai")]
     pub compat: Option<Compat>,
@@ -411,6 +419,8 @@ impl ProviderConfig {
             headers: BTreeMap::new(),
             connect_timeout_ms: None,
             read_timeout_ms: None,
+            cache: false,
+            cache_ttl: None,
             #[cfg(feature = "openai")]
             compat: None,
             context_window: None,
@@ -446,8 +456,12 @@ impl Models {
                     Api::OpenRouter => (openai::OPENROUTER_BASE_URL, Compat::openrouter()),
                     _ => (openai::DEFAULT_BASE_URL, Compat::default()),
                 };
-                let mut p = OpenAi::compatible(cfg.base_url.as_deref().unwrap_or(url))
-                    .compat(cfg.compat.clone().unwrap_or(compat));
+                let mut compat = cfg.compat.clone().unwrap_or(compat);
+                if let Some(ttl) = cfg.cache_ttl {
+                    compat = compat.cache_ttl(ttl);
+                }
+                let mut p =
+                    OpenAi::compatible(cfg.base_url.as_deref().unwrap_or(url)).compat(compat);
                 if let Some(k) = key {
                     p = p.key(k);
                 }
@@ -470,7 +484,10 @@ impl Models {
                         "provider `{name}`: Anthropic's API needs api_key or api_key_env"
                     ))
                 })?;
-                let mut p = Anthropic::new(key);
+                let mut p = Anthropic::new(key).cache(cfg.cache);
+                if let Some(ttl) = cfg.cache_ttl {
+                    p = p.cache_ttl(ttl);
+                }
                 if let Some(url) = &cfg.base_url {
                     p = p.base_url(url);
                 }

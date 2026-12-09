@@ -43,6 +43,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::acc::{Acc, Block};
+use crate::cache::CacheTtl;
 use crate::http::{self, SendError};
 use crate::sse::{self, ReadEnd};
 
@@ -61,6 +62,7 @@ pub struct Anthropic {
     key: String,
     base: String,
     cache: bool,
+    cache_ttl: Option<CacheTtl>,
     headers: Vec<(String, String)>,
     http: http::Http,
     /// What the last listing said, by model id.
@@ -84,7 +86,8 @@ impl Anthropic {
         Self {
             key: api_key.into(),
             base: DEFAULT_BASE_URL.into(),
-            cache: true,
+            cache: false,
+            cache_ttl: None,
             headers: Vec::new(),
             http: http::Http::default(),
             listed: Arc::default(),
@@ -97,9 +100,18 @@ impl Anthropic {
         self
     }
 
-    /// Whether to mark cache breakpoints (default `true`).
+    /// Marks cache breakpoints, so the API caches the prompt: on the last tool, the system
+    /// prompt and the latest message, within the API's limit of four. Off by default, and
+    /// without markers Anthropic's API caches nothing: an app that sends the same prompt again
+    /// usually wants this on.
     pub fn cache(mut self, on: bool) -> Self {
         self.cache = on;
+        self
+    }
+
+    /// How long marked prompts stay cached; unset, the API's default (five minutes).
+    pub fn cache_ttl(mut self, ttl: CacheTtl) -> Self {
+        self.cache_ttl = Some(ttl);
         self
     }
 
@@ -336,7 +348,7 @@ impl Anthropic {
             }
         }
         if self.cache {
-            mark_cache(&mut b);
+            mark_cache(&mut b, CacheTtl::marker(self.cache_ttl));
         }
         b
     }
@@ -354,8 +366,7 @@ fn effort(e: Effort) -> &'static str {
 }
 
 /// Marks the last tool, the system prompt and the last cacheable block of the latest message.
-fn mark_cache(b: &mut Value) {
-    let mark = json!({ "type": "ephemeral" });
+fn mark_cache(b: &mut Value, mark: Value) {
     if let Some(t) = b["tools"].as_array_mut().and_then(|t| t.last_mut()) {
         t["cache_control"] = mark.clone();
     }
@@ -840,7 +851,9 @@ mod tests {
 
     #[test]
     fn an_effort_change_goes_as_a_message_where_the_model_takes_one() {
-        let b = Anthropic::new("k").body(&changed("claude-opus-5-5", Some(Effort::High)));
+        let b = Anthropic::new("k")
+            .cache(true)
+            .body(&changed("claude-opus-5-5", Some(Effort::High)));
         assert_eq!(
             b["output_config"]["effort"], "high",
             "the effort it started at"
