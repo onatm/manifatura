@@ -229,8 +229,11 @@ struct Plan {
     /// Sessions whose appends and loads fail.
     broken: Vec<crate::SessionId>,
     /// Tests on a session's id: one that holds breaks the session.
-    broken_where: Vec<Arc<dyn Fn(&crate::SessionId) -> bool + Send + Sync>>,
+    broken_where: Vec<IdTest>,
 }
+
+/// A test on a session's id.
+type IdTest = Arc<dyn Fn(&crate::SessionId) -> bool + Send + Sync>;
 
 impl std::fmt::Debug for FailingStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
