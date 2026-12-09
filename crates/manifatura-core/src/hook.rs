@@ -233,8 +233,8 @@ pub enum Recover {
     Fail,
     /// Run the step again, after any compaction a hook asked for
     /// ([`HookCx::compact`](crate::HookCx::compact)). The retry is a model call toward
-    /// [`Agent::max_steps`](crate::Agent::max_steps); at that limit the turn fails with the
-    /// error instead.
+    /// [`Agent::max_steps`](crate::Agent::max_steps); at that limit, when one is set, the turn
+    /// fails with the error instead.
     Retry,
 }
 
@@ -339,7 +339,7 @@ pub enum Next {
     /// Keep the turn going, with this as a user message: "you're not done". It passes through
     /// the [`Input`] hooks, and doesn't start the count toward
     /// [`Agent::max_steps`](crate::Agent::max_steps) again, so a hook that always continues
-    /// still ends at that limit.
+    /// still ends at that limit, when one is set.
     Continue(String),
 }
 

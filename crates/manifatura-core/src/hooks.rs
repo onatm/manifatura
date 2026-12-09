@@ -352,8 +352,8 @@ impl HookCx {
 
     /// Adds a user message to the running turn at its next safe point, as
     /// [`Session::steer`](crate::Session::steer) does. Unlike a person's steer, it doesn't start
-    /// the count toward [`Agent::max_steps`](crate::Agent::max_steps) again, so a hook can't keep
-    /// a turn going forever. To keep a turn going from a `TurnEnd` hook, return
+    /// the count toward [`Agent::max_steps`](crate::Agent::max_steps) again, so with a limit
+    /// set, a hook can't keep a turn going forever. To keep a turn going from a `TurnEnd` hook, return
     /// [`Next::Continue`](crate::hook::Next::Continue).
     pub fn steer(&self, text: impl Into<String>) {
         self.shared.queue.lock().unwrap().steer.push(Queued {

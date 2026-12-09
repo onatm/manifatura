@@ -2515,6 +2515,25 @@ async fn a_tool_that_ignores_the_abort_doesnt_hold_the_turn() {
 }
 
 #[tokio::test]
+async fn without_a_grace_period_an_aborted_turn_waits_for_its_tools() {
+    let p = ScriptedProvider::new().call("slow", json!({}));
+    let rt = runtime(&p, mem());
+    let agent = Agent::new("x").tool(testing::tools::ignores_abort(
+        "slow",
+        Duration::from_millis(100),
+    ));
+    let s = rt.session(&agent, SessionId::new());
+    let mut turn = s.prompt("go").await.unwrap();
+    while let Some(e) = turn.next_event().await {
+        if matches!(e, Event::ActionStarted { .. }) {
+            turn.abort();
+        }
+    }
+    assert!(matches!(turn.wait().await, Err(Error::Aborted)));
+    assert_eq!(results(&s).await, [(false, "finished anyway".to_string())]);
+}
+
+#[tokio::test]
 async fn an_abort_during_a_parallel_batch_keeps_what_finished_and_marks_the_rest() {
     let quick =
         Tool::new("quick", "quick").run_json(json!({"type":"object"}), |_, _| async { Ok("done") });

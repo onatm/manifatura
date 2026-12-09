@@ -15,7 +15,7 @@ let agent = Agent::new("You are a support agent for an online shop.")
     .model("llamacpp/qwen3.5-9b")
     .reasoning(Effort::Low)
     .max_tokens(4_096)            // per reply
-    .max_steps(30)                // model calls per turn
+    .max_steps(30)                // model calls since the last prompt; unset, no limit
     .tools([&lookup, &refund]);
 ```
 
@@ -33,7 +33,7 @@ let agent = Agent::new("You are a support agent for an online shop.")
 | `Compacted` | A compaction was written. |
 | `TurnCompleted` | The turn ended: completed, failed (with the reason) or aborted. |
 
-`turn.next_event()` yields only that turn's events. `session.subscribe()` gives every event of the session, for a UI that outlives single turns. `turn.abort()` stops a turn at the next safe point: a streaming reply is cut off, running tools see their abort signal, and what finished is kept. A tool still running two seconds later (`Agent::abort_grace`) is recorded as interrupted, and the turn ends without it.
+`turn.next_event()` yields only that turn's events. `session.subscribe()` gives every event of the session, for a UI that outlives single turns. `turn.abort()` stops a turn at the next safe point: a streaming reply is cut off, running tools see their abort signal, and what finished is kept. The turn waits for running tools to return; with `Agent::abort_grace(wait)` set, a tool still running after `wait` is recorded as interrupted, and the turn ends without it.
 
 `turn.wait()` returns a `Reply` (the final text, message and usage) or an `Error`:
 

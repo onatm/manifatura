@@ -20,8 +20,8 @@ pub struct Agent {
     pub(crate) model: Option<String>,
     pub(crate) max_tokens: Option<u32>,
     pub(crate) reasoning: Option<Effort>,
-    pub(crate) max_steps: usize,
-    pub(crate) abort_grace: std::time::Duration,
+    pub(crate) max_steps: Option<usize>,
+    pub(crate) abort_grace: Option<std::time::Duration>,
     pub(crate) hooks: Hooks,
     pub(crate) env: Option<Arc<dyn Env>>,
     pub(crate) context_window: Option<u32>,
@@ -37,8 +37,8 @@ impl Agent {
             model: None,
             max_tokens: None,
             reasoning: None,
-            max_steps: 50,
-            abort_grace: std::time::Duration::from_secs(2),
+            max_steps: None,
+            abort_grace: None,
             hooks: Hooks::new(),
             env: None,
             context_window: None,
@@ -121,18 +121,20 @@ impl Agent {
     }
 
     /// Model calls allowed since the last prompt or [`Session::steer`](crate::Session::steer)
-    /// before the turn fails (default 50). Hooks keeping a turn going, and retries, count
-    /// toward it.
+    /// before the turn fails. Hooks keeping a turn going, and retries, count toward it. Unset,
+    /// there is no limit: a hook that always continues or retries runs until something stops
+    /// it.
     pub fn max_steps(mut self, n: usize) -> Self {
-        self.max_steps = n.max(1);
+        self.max_steps = Some(n.max(1));
         self
     }
 
-    /// How long an aborted turn waits for its running tool calls to stop (default 2 s). A
-    /// call still running then is recorded as interrupted and its future dropped; whatever it
-    /// started outside that future, such as a process, may still be running.
+    /// How long an aborted turn waits for its running tool calls to stop. A call still running
+    /// then is recorded as interrupted and its future dropped; whatever it started outside that
+    /// future, such as a process, may still be running. Unset, the turn waits for every call
+    /// to return.
     pub fn abort_grace(mut self, wait: std::time::Duration) -> Self {
-        self.abort_grace = wait;
+        self.abort_grace = Some(wait);
         self
     }
 

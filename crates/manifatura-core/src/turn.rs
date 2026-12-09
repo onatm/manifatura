@@ -142,10 +142,11 @@ async fn body(
                 "no model configured: use Agent::model or RuntimeBuilder::model",
             ));
         };
-        if since_input >= agent.max_steps {
+        if let Some(max) = agent.max_steps
+            && since_input >= max
+        {
             return Err(Stop::failed(format!(
-                "stopped after {} model calls without finishing",
-                agent.max_steps
+                "stopped after {max} model calls without finishing"
             )));
         }
         step += 1;
@@ -244,9 +245,9 @@ async fn body(
                         &cx,
                     )
                     .await;
-                // A retry is a model call like any other, so `max_steps` bounds a hook that
-                // always retries; at the limit the turn fails with the model's own error.
-                if r == Recover::Retry && since_input < agent.max_steps {
+                // A retry is a model call like any other, so `max_steps`, when set, bounds a
+                // hook that always retries; at the limit the turn fails with the model's error.
+                if r == Recover::Retry && agent.max_steps.is_none_or(|max| since_input < max) {
                     // Hooks see the retried step's number again; compaction a hook asked for
                     // runs first.
                     step -= 1;
@@ -700,10 +701,16 @@ async fn run_one(
         r = AssertUnwindSafe(tool.call(call.input.clone(), tcx)).catch_unwind() => {
             r.unwrap_or_else(|_| ToolResult::error("the tool panicked"))
         }
-        // A tool that doesn't stop when the turn is aborted doesn't hold the turn.
+        // With a grace period set, a tool that doesn't stop when the turn is aborted doesn't
+        // hold the turn.
         _ = async {
-            abort.aborted().await;
-            tokio::time::sleep(grace).await;
+            match grace {
+                Some(grace) => {
+                    abort.aborted().await;
+                    tokio::time::sleep(grace).await;
+                }
+                None => std::future::pending().await,
+            }
         } => ToolResult::error(INTERRUPTED),
     };
     // How long it ran: not the time its hooks took to answer, such as a person approving.

@@ -15,6 +15,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `Session::follow_up` and `HookCx::follow_up` are removed. A message for after the current work is a `prompt`, which queues the next turn; a hook that keeps the turn going returns `Next::Continue`.
 - `hook::Next::FollowUp` is renamed `Next::Continue`.
 - `Session::steer` returns `Option<Steered>`, naming the steer's id and the turn that took it, in place of `bool`.
+- `Agent::max_steps` is unset by default, with no limit, instead of 50. An agent that wants one sets it.
 - `Agent::max_steps` counts model calls since the last prompt or `Session::steer`, not per turn: a turn a person keeps steering no longer runs out of steps. `HookCx::steer` and `Next::Continue` don't start the count again, so a hook that keeps a turn going still ends at the limit.
 - A model call a `ModelError` hook retries counts toward `max_steps`, which now bounds a hook that always retries; the fixed cap of 8 retries is gone. At the limit, the turn fails with the model's error.
 - A reply cut off at the output token limit in the middle of a tool call is a failed model call, `ErrorKind::OutputLimit`, which reaches `ModelError` hooks; with none, the turn fails. Before, its calls were answered with a fixed message asking the model to retry with a smaller call. Nothing of the reply is recorded, so a retry, perhaps with a higher `max_tokens`, sends the same request.
@@ -29,7 +30,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `testing::ScriptedProvider` can fail on purpose: `breaks_after(text, error)` streams text and then breaks, `ends_after(text)` ends without a final response, and `hangs()` never answers until the call is aborted.
 - `testing::FailingStore` wraps a store and fails when told to: the next append of a batch, after keeping part of it (`fail_next_append`), or every append and load of one session (`break_session`).
 - `testing::tools`: `panics`, `ignores_abort` and `waits_for_abort`, tools that misbehave on purpose.
-- `Agent::abort_grace(wait)`: how long an aborted turn waits for its running tool calls (default 2 s). A call still running then is recorded as interrupted and dropped, so a tool that ignores its abort no longer holds the turn.
+- `Agent::abort_grace(wait)`: how long an aborted turn waits for its running tool calls. A call still running then is recorded as interrupted and dropped, so a tool that ignores its abort doesn't hold the turn. Unset, the turn waits for every call, as before.
 
 #### Fixed
 
