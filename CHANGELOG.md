@@ -70,6 +70,7 @@ New: the test helpers, moved out of `manifatura-core`.
 
 #### Breaking
 
+- An error tool result goes to Chat Completions and the Responses API as it is, without the `Error: ` the providers put in front of it. Those APIs have no error mark, so an app that wants the model to read a failure as one words it in its `ToolResult` hook.
 - The providers send each request once and retry nothing; retrying is the app's, in a `ModelError` hook such as `kit::retry()`. A `retry-after` the API sent is reported as `ProviderError::retry_after`, and a 408 is a `Network` failure.
 
 ### manifatura-kit
