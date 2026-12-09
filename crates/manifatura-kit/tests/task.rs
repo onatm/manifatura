@@ -739,3 +739,110 @@ fn patterns_name_tools_by_their_name_or_as_mcp_tools() {
     assert_eq!(kept, ["look", "exa__search"]);
     assert_eq!(keep_tools(agent, None).tool_list().len(), 3);
 }
+
+// A child that fails: the parent's `task` call reports it, and the parent goes on.
+
+/// Runs a parent whose first step starts `explore`, whose child's steps `child` scripts, and
+/// whose next step answers "carried on". Gives the parent's task result and its reply.
+async fn parent_after_child(
+    child: impl FnOnce(ScriptedProvider) -> ScriptedProvider,
+    store: Arc<dyn Store>,
+) -> (bool, String, String) {
+    let provider =
+        ScriptedProvider::new().call(TASK_TOOL, json!({"agent": "explore", "prompt": "Look"}));
+    let provider = child(provider).text("carried on");
+    let agent = Agent::new("x").tools([Task::new([explore()]).tool()]);
+    let rt = Runtime::builder().provider(provider).store(store).build();
+    let session = rt.session(&agent, SessionId::from("top"));
+    let reply = session
+        .prompt("Go")
+        .await
+        .unwrap()
+        .wait()
+        .await
+        .expect("the parent goes on");
+    let history = session.history().await.unwrap();
+    let (is_error, output) = history
+        .iter()
+        .flat_map(|m| &m.content)
+        .find_map(|c| match c {
+            Content::ToolResult {
+                is_error, output, ..
+            } => Some((*is_error, output.clone())),
+            _ => None,
+        })
+        .unwrap();
+    (is_error, output, reply.text)
+}
+
+#[tokio::test]
+async fn a_child_whose_model_fails_gives_the_parent_an_error_with_the_reason() {
+    let (is_error, output, reply) = parent_after_child(
+        |p| p.with(|_| Response::error(ErrorKind::Server, "the model is down")),
+        Arc::new(MemoryStore::new()),
+    )
+    .await;
+    assert!(is_error && output.contains("the model is down"), "{output}");
+    assert_eq!(reply, "carried on");
+}
+
+#[tokio::test]
+async fn a_child_that_panics_gives_the_parent_an_error() {
+    let (is_error, output, reply) = parent_after_child(
+        |p| p.with(|_| panic!("child broke")),
+        Arc::new(MemoryStore::new()),
+    )
+    .await;
+    assert!(is_error && output.contains("child broke"), "{output}");
+    assert_eq!(reply, "carried on");
+}
+
+#[tokio::test]
+async fn a_child_whose_store_fails_gives_the_parent_an_error_and_leaves_its_session_alone() {
+    let store = Arc::new(testing::FailingStore::new(MemoryStore::new()));
+    store.break_where(|id| id.as_str().contains(".explore-"));
+    // The child fails as it starts, before asking the model anything.
+    let (is_error, output, reply) = parent_after_child(|p| p, store.clone()).await;
+    assert!(is_error && output.contains("explore"), "{output}");
+    assert_eq!(reply, "carried on");
+    // The parent's session is whole: its reply is stored after the failed task.
+    let kept = store.load(&SessionId::from("top")).await.unwrap();
+    assert!(kept.iter().any(
+        |e| matches!(&e.record, Record::Message { message } if message.text() == "carried on")
+    ));
+}
+
+#[tokio::test]
+async fn a_child_aborted_by_its_parent_leaves_its_session_readable_with_its_calls_answered() {
+    let provider = ScriptedProvider::new()
+        .call(TASK_TOOL, json!({"agent": "explore", "prompt": "Wait"}))
+        .call("wait", json!({}));
+    let wait = Tool::new("wait", "Waits until aborted.").run_json(
+        json!({"type": "object"}),
+        |_input: Value, cx: ToolCx| async move {
+            cx.abort().aborted().await;
+            Ok::<_, ToolError>("stopped".to_string())
+        },
+    );
+    let agent = Agent::new("x").tools([wait, Task::new([explore()]).tool()]);
+    let rt = Runtime::builder().provider(provider).build();
+    let session = rt.session(&agent, SessionId::from("top"));
+    let mut turn = session.prompt("Go").await.unwrap();
+    while let Some(event) = turn.next_event().await {
+        if matches!(&event, Event::ActionLog { text, .. } if text.starts_with("wait")) {
+            turn.abort();
+        }
+    }
+    assert!(matches!(turn.wait().await, Err(Error::Aborted)));
+
+    let children = child_ids(&rt).await;
+    assert_eq!(children.len(), 1);
+    let entries = rt.store().load(&children[0]).await.unwrap();
+    let history = Entry::history(&entries);
+    // The call the child was making has its result: it saw the abort and stopped.
+    assert_eq!(history.last().unwrap().role, Role::Tool);
+    assert_eq!(results(&history), "stopped");
+    // And the parent's call to the child is answered too.
+    let parent = session.history().await.unwrap();
+    assert!(results(&parent).contains("aborted"), "{}", results(&parent));
+}

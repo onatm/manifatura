@@ -33,7 +33,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - What a failed model call used is recorded as a `ModelCall`, as an aborted call's already was, so it counts toward the session's spend.
 - `Session::steer_turn(turn, text)`: steers only the turn it names, so a client that steers what it saw running can't reach a later turn.
 - `testing::ScriptedProvider` can fail on purpose: `breaks_after(text, error)` streams text and then breaks, `ends_after(text)` ends without a final response, and `hangs()` never answers until the call is aborted.
-- `testing::FailingStore` wraps a store and fails when told to: the next append of a batch, after keeping part of it (`fail_next_append`), or every append and load of one session (`break_session`).
+- `testing::FailingStore` wraps a store and fails when told to: the next append of a batch, after keeping part of it (`fail_next_append`), or every append and load of one session (`break_session`) or of the sessions whose ids pass a test (`break_where`), such as a child's.
 - `testing::tools`: `panics`, `ignores_abort` and `waits_for_abort`, tools that misbehave on purpose.
 - `Agent::abort_grace(wait)`: how long an aborted turn waits for its running tool calls. A call still running then is dropped and ends with `ToolFailure::Interrupted`, so a tool that ignores its abort doesn't hold the turn. Unset, the turn waits for every call, as before.
 - `ToolFailure` and `ToolOutcome`.
