@@ -133,6 +133,13 @@ impl Process for PtyProcess {
     }
 }
 
+/// A dropped process stops, with everything it started, as [`Process::kill`] stops it.
+impl Drop for PtyProcess {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
 struct PtyInput(Arc<Mutex<Box<dyn Write + Send>>>);
 
 #[async_trait]

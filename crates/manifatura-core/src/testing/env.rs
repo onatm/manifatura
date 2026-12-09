@@ -354,4 +354,14 @@ mod tests {
         let err = env.exec(exec(&["ls"])).await.err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
     }
+
+    #[tokio::test]
+    async fn keeps_the_env_contract_for_files() {
+        super::super::EnvChecks::new(|| async { super::super::Fresh::new(MemoryEnv::new("/w")) })
+            .without_commands()
+            .without_spawn()
+            .run()
+            .await
+            .assert_passed();
+    }
 }

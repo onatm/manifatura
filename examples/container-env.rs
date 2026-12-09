@@ -303,6 +303,13 @@ impl Process for ContainerProcess {
     }
 }
 
+/// A dropped command stops, with everything it started, as `kill` stops it.
+impl Drop for ContainerProcess {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
 #[async_trait]
 impl Env for Container {
     fn cwd(&self) -> &Path {
@@ -553,6 +560,21 @@ mod tests {
             stderr: c.temp_dir().join("err"),
             ..Default::default()
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn keeps_the_env_contract() {
+        if !docker() {
+            return;
+        }
+        manifatura::testing::EnvChecks::new(|| async {
+            manifatura::testing::Fresh::new(Container::start(IMAGE).await.unwrap())
+        })
+        .without_tty()
+        .without_spawn()
+        .run()
+        .await
+        .assert_passed();
     }
 
     #[tokio::test(flavor = "multi_thread")]
