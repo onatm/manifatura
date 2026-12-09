@@ -689,8 +689,8 @@ enum Job {
     },
 }
 
-/// A handle to one session. Cloning is cheap; the session's worker stops when the last handle
-/// is dropped and the queue is empty.
+/// A handle to one session. Cloning is cheap. When the last handle is dropped, the session
+/// finishes its running and queued jobs, then stops and releases its claim on the store.
 #[derive(Clone)]
 pub struct Session {
     tx: mpsc::UnboundedSender<Job>,

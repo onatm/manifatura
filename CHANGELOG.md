@@ -43,6 +43,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - A turn a hook failed with `HookCx::fail` and then aborted, to stop a running call, ended as aborted and lost the reason. It now fails with the reason.
 - A hook that panicked outside a turn (`SessionStart`, or while compacting) stopped the session's worker, and every call after failed with `Error::Closed`, saying nothing of why. The session now closes with `Error::Failed` naming the hook and its message, for every call after.
 - A hook that panicked in a turn failed it with "internal error: the turn panicked". The reason now names the hook and its message.
+- A `testing::ScriptedProvider` step that panicked poisoned the script, so every later call panicked too, from any session. Only its own call fails now, and its request is recorded.
 
 ### manifatura-providers
 

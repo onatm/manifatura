@@ -34,7 +34,7 @@ pub struct ScriptedProvider {
 
 impl std::fmt::Debug for ScriptedProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.lock();
         f.debug_struct("ScriptedProvider")
             .field("scripted", &inner.script.len())
             .field("requests", &inner.requests.len())
@@ -51,6 +51,13 @@ struct Inner {
 }
 
 impl ScriptedProvider {
+    /// The script, even after a step panicked: one panicking step fails its own call only.
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// A provider with nothing scripted yet.
     pub fn new() -> Self {
         Self::default()
@@ -68,7 +75,7 @@ impl ScriptedProvider {
 
     /// Calls several tools in one message.
     pub fn calls(self, calls: &[(&str, Value)]) -> Self {
-        let n = self.inner.lock().unwrap().script.len();
+        let n = self.lock().script.len();
         let content = calls
             .iter()
             .enumerate()
@@ -111,26 +118,26 @@ impl ScriptedProvider {
     }
 
     fn answer(self, f: impl FnMut(&ModelRequest) -> Answer + Send + 'static) -> Self {
-        self.inner.lock().unwrap().script.push_back(Box::new(f));
+        self.lock().script.push_back(Box::new(f));
         self
     }
 
     /// Answers every request once the script is used up.
     pub fn fallback(self, mut f: impl FnMut(&ModelRequest) -> Response + Send + 'static) -> Self {
-        self.inner.lock().unwrap().fallback = Some(Box::new(move |r| Answer::Respond(f(r))));
+        self.lock().fallback = Some(Box::new(move |r| Answer::Respond(f(r))));
         self
     }
 
     /// Serves a model described by `info`: [`Provider::model_info`] and [`Provider::models`]
     /// answer with it.
     pub fn model(self, info: ModelInfo) -> Self {
-        self.inner.lock().unwrap().models.push(info);
+        self.lock().models.push(info);
         self
     }
 
     /// Every request the provider was sent, in order.
     pub fn requests(&self) -> Vec<ModelRequest> {
-        self.inner.lock().unwrap().requests.clone()
+        self.lock().requests.clone()
     }
 }
 
@@ -146,13 +153,14 @@ pub fn reply(content: Vec<Content>, stop: StopReason) -> Response {
 
 impl Provider for ScriptedProvider {
     fn stream(&self, req: ModelRequest, abort: Abort) -> BoxStream<'static, StreamEvent> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.lock();
+        // Recorded first, so a test sees the request even when its step panics.
+        inner.requests.push(req.clone());
         let answer = match (inner.script.pop_front(), &mut inner.fallback) {
             (Some(mut f), _) => f(&req),
             (None, Some(f)) => f(&req),
             (None, None) => Answer::Respond(Response::error(ErrorKind::Other, "script exhausted")),
         };
-        inner.requests.push(req);
         let resp = match answer {
             Answer::Respond(resp) => resp,
             Answer::Ends(deltas) => {
@@ -185,14 +193,14 @@ impl Provider for ScriptedProvider {
     }
 
     fn model_info(&self, model: &str) -> Option<ModelInfo> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.lock();
         inner.models.iter().find(|m| m.id == model).cloned()
     }
 
     fn models(
         &self,
     ) -> futures_util::future::BoxFuture<'_, Result<Vec<ModelInfo>, crate::ProviderError>> {
-        let models = self.inner.lock().unwrap().models.clone();
+        let models = self.lock().models.clone();
         Box::pin(async move { Ok(models) })
     }
 }
