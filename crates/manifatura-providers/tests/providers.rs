@@ -688,6 +688,8 @@ fn a_config_registers_a_provider_with_its_overrides() {
         "base_url": "http://gpu:8000/v1",
         "compat": { "effort": "omit" },
         "context_window": 32_768,
+        "connect_timeout_ms": 15_000,
+        "read_timeout_ms": 180_000,
         "models": { "qwen": { "name": "Qwen", "reasoning": { "efforts": ["low", "high"] } } }
     }))
     .unwrap();
@@ -1151,6 +1153,30 @@ mod anthropic {
             }
             s => panic!("{s:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_read_timeout_the_app_set_ends_a_stalled_stream() {
+        let chunks = vec![
+            start(json!({"input_tokens":1,"output_tokens":1})),
+            block_start(0, json!({"type":"text","text":""})),
+            delta(0, json!({"type":"text_delta","text":"Partial"})),
+            HOLD.into(),
+        ];
+        let (_mock, url) = Mock::start(vec![sse(chunks)]).await;
+        let p = Anthropic::new("k")
+            .base_url(format!("{url}/v1"))
+            .read_timeout(std::time::Duration::from_millis(200));
+        let (_, r) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), collect(&p, request()))
+                .await
+                .expect("the read timeout ends the call");
+        assert!(
+            matches!(&r.stop, StopReason::Error(e) if e.kind == ErrorKind::Network),
+            "{:?}",
+            r.stop
+        );
+        assert_eq!(r.message.text(), "Partial");
     }
 
     #[tokio::test]

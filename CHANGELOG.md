@@ -72,6 +72,7 @@ New: the test helpers, moved out of `manifatura-core`.
 
 #### Breaking
 
+- The providers set no HTTP timeouts of their own: 15 s to connect and 180 s between reads are gone. `connect_timeout` and `read_timeout` on `OpenAi`, `Responses` and `Anthropic` (`connect_timeout_ms` and `read_timeout_ms` in `ProviderConfig`) set them; unset, a stalled call waits until it is aborted.
 - The providers invent no model limits. A listed model whose server doesn't give its window or output limit has `None`, not a 200,000-token window and a quarter of it for output; `openai::DEFAULT_CONTEXT_WINDOW` and `DEFAULT_MAX_OUTPUT` are removed. An override or a `ProviderConfig` with a window and no output limit no longer gets a quarter of the window as its output.
 - `providers::catalog`, which assumed 8,192 tokens for any `llamacpp` model, is removed. A model the provider doesn't know and no override names is unknown (`model_info` gives `None`).
 - An Anthropic request with no `max_tokens` asks for the model's `max_output`, and fails before it is sent with `ErrorKind::InvalidRequest` when that is unknown too. `anthropic::DEFAULT_MAX_TOKENS` (32,000) is removed.

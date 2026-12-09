@@ -1,4 +1,4 @@
-//! Shared HTTP plumbing: one client, sending a request once, error classification,
+//! Shared HTTP plumbing: the client, sending a request once, error classification,
 //! and the channel-backed event stream every provider returns.
 
 use std::future::Future;
@@ -10,19 +10,57 @@ use futures_util::stream::BoxStream;
 use manifatura_core::{Abort, ErrorKind, ProviderError, Response, StreamEvent};
 use tokio::sync::mpsc;
 
-pub(crate) fn client() -> reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(15))
-                // Per read, so long generations are fine; a stalled stream fails.
-                .read_timeout(Duration::from_secs(180))
-                .build()
-                .expect("HTTP client")
-        })
-        .clone()
+/// A provider's HTTP client and the timeouts the app set on it. With none set, providers share
+/// one client without timeouts: a stalled call waits until it is aborted.
+#[derive(Clone, Default)]
+pub(crate) struct Http {
+    connect: Option<Duration>,
+    read: Option<Duration>,
+    own: Option<reqwest::Client>,
+}
+
+impl std::fmt::Debug for Http {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Http")
+            .field("connect_timeout", &self.connect)
+            .field("read_timeout", &self.read)
+            .finish()
+    }
+}
+
+impl Http {
+    pub(crate) fn connect_timeout(&mut self, d: Duration) {
+        self.connect = Some(d);
+        self.own = Some(build(self.connect, self.read));
+    }
+
+    pub(crate) fn read_timeout(&mut self, d: Duration) {
+        self.read = Some(d);
+        self.own = Some(build(self.connect, self.read));
+    }
+
+    pub(crate) fn client(&self) -> reqwest::Client {
+        match &self.own {
+            Some(c) => c.clone(),
+            None => {
+                static SHARED: OnceLock<reqwest::Client> = OnceLock::new();
+                SHARED.get_or_init(|| build(None, None)).clone()
+            }
+        }
+    }
+}
+
+fn build(connect: Option<Duration>, read: Option<Duration>) -> reqwest::Client {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut b = reqwest::Client::builder();
+    if let Some(d) = connect {
+        b = b.connect_timeout(d);
+    }
+    // Per read, so a long generation is fine and a stalled stream fails.
+    if let Some(d) = read {
+        b = b.read_timeout(d);
+    }
+    b.build().expect("HTTP client")
 }
 
 pub(crate) enum SendError {

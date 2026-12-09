@@ -363,6 +363,8 @@ pub enum Api {
 /// base_url = "http://gpu-box:8000/v1"
 /// compat = { effort = "omit" }
 /// context_window = 32768
+/// connect_timeout_ms = 15000
+/// read_timeout_ms = 180000
 ///
 /// [gpu.models."qwen3.5-32b"]
 /// reasoning = { efforts = ["low", "medium", "high"] }
@@ -382,6 +384,10 @@ pub struct ProviderConfig {
     /// Headers sent with every request.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    /// How long to wait for a connection, in milliseconds; no limit when `None`.
+    pub connect_timeout_ms: Option<u64>,
+    /// How long to wait for each read of a response, in milliseconds; no limit when `None`.
+    pub read_timeout_ms: Option<u64>,
     /// How the server differs from OpenAI's API; the API's own when `None`.
     #[cfg(feature = "openai")]
     pub compat: Option<Compat>,
@@ -403,6 +409,8 @@ impl ProviderConfig {
             api_key: None,
             api_key_env: None,
             headers: BTreeMap::new(),
+            connect_timeout_ms: None,
+            read_timeout_ms: None,
             #[cfg(feature = "openai")]
             compat: None,
             context_window: None,
@@ -446,6 +454,12 @@ impl Models {
                 for (h, v) in &cfg.headers {
                     p = p.header(h, v);
                 }
+                if let Some(ms) = cfg.connect_timeout_ms {
+                    p = p.connect_timeout(std::time::Duration::from_millis(ms));
+                }
+                if let Some(ms) = cfg.read_timeout_ms {
+                    p = p.read_timeout(std::time::Duration::from_millis(ms));
+                }
                 self.set(name, p);
                 Ok(())
             }
@@ -462,6 +476,12 @@ impl Models {
                 }
                 for (h, v) in &cfg.headers {
                     p = p.header(h, v);
+                }
+                if let Some(ms) = cfg.connect_timeout_ms {
+                    p = p.connect_timeout(std::time::Duration::from_millis(ms));
+                }
+                if let Some(ms) = cfg.read_timeout_ms {
+                    p = p.read_timeout(std::time::Duration::from_millis(ms));
                 }
                 self.set(name, p);
                 Ok(())

@@ -37,6 +37,7 @@ pub struct OpenAi {
     base: String,
     compat: Compat,
     headers: Vec<(String, String)>,
+    http: http::Http,
     /// What the last listing said, by model id.
     listed: Arc<RwLock<HashMap<String, ModelInfo>>>,
 }
@@ -75,6 +76,7 @@ impl OpenAi {
             base: base_url.into().trim_end_matches('/').to_string(),
             compat: Compat::default(),
             headers: Vec::new(),
+            http: http::Http::default(),
             listed: Arc::default(),
         }
     }
@@ -97,6 +99,20 @@ impl OpenAi {
         self
     }
 
+    /// How long to wait for a connection to the server. Unset, there is no limit.
+    pub fn connect_timeout(mut self, wait: std::time::Duration) -> Self {
+        self.http.connect_timeout(wait);
+        self
+    }
+
+    /// How long to wait for each read of a response, so a stream that stalls fails while a
+    /// long one that keeps arriving doesn't. Unset, there is no limit: a stalled call waits
+    /// until it is aborted.
+    pub fn read_timeout(mut self, wait: std::time::Duration) -> Self {
+        self.http.read_timeout(wait);
+        self
+    }
+
     /// Adds a header to every request.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
@@ -116,7 +132,7 @@ impl OpenAi {
 
     /// The server's `/models`, and llama.cpp's context size when it lists none.
     async fn list(&self) -> Result<Vec<ModelInfo>, ProviderError> {
-        let client = http::client();
+        let client = self.http.client();
         let get = |url: String| {
             let client = client.clone();
             async move {
@@ -454,7 +470,7 @@ impl OpenAi {
     async fn run(self, req: ModelRequest, abort: Abort, tx: mpsc::Sender<StreamEvent>) {
         let body = body(&req, &self.compat).to_string();
         let url = format!("{}/chat/completions", self.base);
-        let client = http::client();
+        let client = self.http.client();
         let resp = http::send(
             || {
                 self.request(

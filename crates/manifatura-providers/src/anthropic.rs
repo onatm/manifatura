@@ -62,6 +62,7 @@ pub struct Anthropic {
     base: String,
     cache: bool,
     headers: Vec<(String, String)>,
+    http: http::Http,
     /// What the last listing said, by model id.
     listed: Arc<RwLock<HashMap<String, ModelInfo>>>,
 }
@@ -85,6 +86,7 @@ impl Anthropic {
             base: DEFAULT_BASE_URL.into(),
             cache: true,
             headers: Vec::new(),
+            http: http::Http::default(),
             listed: Arc::default(),
         }
     }
@@ -98,6 +100,20 @@ impl Anthropic {
     /// Whether to mark cache breakpoints (default `true`).
     pub fn cache(mut self, on: bool) -> Self {
         self.cache = on;
+        self
+    }
+
+    /// How long to wait for a connection to the server. Unset, there is no limit.
+    pub fn connect_timeout(mut self, wait: std::time::Duration) -> Self {
+        self.http.connect_timeout(wait);
+        self
+    }
+
+    /// How long to wait for each read of a response, so a stream that stalls fails while a
+    /// long one that keeps arriving doesn't. Unset, there is no limit: a stalled call waits
+    /// until it is aborted.
+    pub fn read_timeout(mut self, wait: std::time::Duration) -> Self {
+        self.http.read_timeout(wait);
         self
     }
 
@@ -133,7 +149,9 @@ impl Provider for Anthropic {
 impl Anthropic {
     async fn list(&self) -> Result<Vec<ModelInfo>, ProviderError> {
         let url = format!("{}/models?limit=1000", self.base);
-        let mut r = http::client()
+        let mut r = self
+            .http
+            .client()
             .get(&url)
             .header("x-api-key", &self.key)
             .header("anthropic-version", API_VERSION);
@@ -541,7 +559,7 @@ impl Anthropic {
         let body = self.body(&req).to_string();
         let beta = effort_messages(&req).is_some();
         let url = format!("{}/messages", self.base);
-        let client = http::client();
+        let client = self.http.client();
         let resp = http::send(
             || {
                 let mut r = client

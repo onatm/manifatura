@@ -56,6 +56,7 @@ pub struct Responses {
     namespace: Option<(String, String)>,
     max_output_tokens: bool,
     headers: Vec<(String, String)>,
+    http: http::Http,
 }
 
 /// Leaves the credentials out.
@@ -78,6 +79,7 @@ impl Responses {
             namespace: None,
             max_output_tokens: true,
             headers: Vec::new(),
+            http: http::Http::default(),
         }
     }
 
@@ -102,6 +104,20 @@ impl Responses {
     /// Whether to send `max_output_tokens` (default `true`); some routes reject it.
     pub fn max_output_tokens(mut self, send: bool) -> Self {
         self.max_output_tokens = send;
+        self
+    }
+
+    /// How long to wait for a connection to the server. Unset, there is no limit.
+    pub fn connect_timeout(mut self, wait: std::time::Duration) -> Self {
+        self.http.connect_timeout(wait);
+        self
+    }
+
+    /// How long to wait for each read of a response, so a stream that stalls fails while a
+    /// long one that keeps arriving doesn't. Unset, there is no limit: a stalled call waits
+    /// until it is aborted.
+    pub fn read_timeout(mut self, wait: std::time::Duration) -> Self {
+        self.http.read_timeout(wait);
         self
     }
 
@@ -354,7 +370,7 @@ impl Responses {
                 },
                 None => None,
             };
-            let client = http::client();
+            let client = self.http.client();
             let sent = http::send(
                 || {
                     let mut r = client
