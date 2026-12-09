@@ -29,6 +29,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 #### Added
 
+- `testing::StoreChecks`: checks a `Store` against everything its docs promise, on new storage for each check, opened as often as the check asks to stand for other processes and restarts. `deletes` and `shared` say what the store offers. The `Store` docs now say a store takes every path-safe id and may refuse others.
 - `testing::EnvChecks`: checks an `Env` against everything its docs promise, each check on a fresh env (`Fresh`), and reports each failure by name (`Report`). `without_commands`, `without_tty`, `without_spawn` and `without_symlinks` say what the env doesn't offer.
 - `testing::MemoryEnv`: an env whose files are in memory, for tests of tools, hooks and apps. It runs no commands, and `fail(EnvOp, path, kind)` makes one operation on one path fail.
 - `Response::failed(error)`: a failed call with its `ProviderError` as it is.

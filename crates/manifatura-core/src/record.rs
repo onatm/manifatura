@@ -20,6 +20,9 @@ use crate::types::Message;
 pub const RECORD_VERSION: u32 = 1;
 
 /// A session's id: any string, or a new time-ordered one from [`SessionId::new`].
+///
+/// A [`Store`] may refuse an id that is not [path-safe](Self::is_path_safe), as one that keeps
+/// sessions in files does. The ids manifatura makes ([`new`](Self::new), a child's) are.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SessionId(String);
@@ -35,7 +38,8 @@ impl SessionId {
         &self.0
     }
 
-    /// Ids used as file names must be non-empty and use only `[A-Za-z0-9._-]`.
+    /// Whether the id is safe as a file name: not empty, not starting with `.`, and only
+    /// `[A-Za-z0-9._-]`.
     pub fn is_path_safe(&self) -> bool {
         !self.0.is_empty()
             && !self.0.starts_with('.')
@@ -347,6 +351,10 @@ impl From<serde_json::Error> for StoreError {
 }
 
 /// Where sessions are kept, as append-only lists of entries.
+///
+/// It takes every [path-safe](SessionId::is_path_safe) id, and may refuse others with an
+/// error. `testing::StoreChecks` (the `testing` feature) checks that an implementation keeps
+/// what these docs promise.
 #[async_trait]
 pub trait Store: Send + Sync {
     /// Appends in order. Implementations choose their own flushing; nothing in the framework
