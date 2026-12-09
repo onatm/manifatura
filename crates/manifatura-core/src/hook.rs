@@ -293,7 +293,8 @@ pub struct ToolCall {
 pub enum ToolDecision {
     /// Run it (possibly changed: another tool, other input; the call id is kept).
     Run(ToolCall),
-    /// Do not run it; the reason goes back to the model as a tool error.
+    /// Do not run it. The `ToolResult` hooks get `Err(ToolFailure::Denied { reason })`, and
+    /// decide what the model reads.
     Deny(String),
     /// Do not run it; use this result instead.
     Result(crate::tool::ToolResult),
@@ -312,13 +313,32 @@ impl HookEvent for ToolCall {
     }
 }
 
-/// A tool call's result, before it is recorded. Also runs for denied and unknown calls.
+/// A tool call's result, before it is recorded: the tool's own, or why there is none (a
+/// denied, unknown or interrupted call, invalid input, a panic). Here the agent decides what the
+/// model reads for a failure, by answering it with `Ok`. A failure still here after every hook
+/// reaches the model as an error result with no text.
+///
+/// ```
+/// use manifatura_core::{Agent, ToolFailure, ToolResult, hook};
+///
+/// let agent = Agent::new("…").on(|mut e: hook::ToolResult, _cx| async move {
+///     if let Err(failure) = &e.result {
+///         let text = match failure {
+///             ToolFailure::Denied { reason } => format!("The user said no: {reason}"),
+///             ToolFailure::Interrupted => "Interrupted; check its effects.".into(),
+///             other => other.to_string(),
+///         };
+///         e.result = Ok(ToolResult::error(text));
+///     }
+///     e
+/// });
+/// ```
 #[derive(Clone, Debug)]
 pub struct ToolResult {
     /// The call the result answers.
     pub call: crate::types::ToolCall,
-    /// The result the model will see.
-    pub result: crate::tool::ToolResult,
+    /// The tool's result, or why there is none.
+    pub result: crate::tool::ToolOutcome,
 }
 
 /// The model finished the turn (it stopped without tool calls, or a tool ended the turn).

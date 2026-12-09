@@ -52,7 +52,8 @@ pub use record::{
 };
 pub use runtime::{Error, Reply, Runtime, RuntimeBuilder, Session, SessionStatus, Steered, Turn};
 pub use tool::{
-    IntoToolResult, Json, Tool, ToolBuilder, ToolCx, ToolError, ToolHandler, ToolResult, schema_for,
+    IntoToolResult, Json, Tool, ToolBuilder, ToolCx, ToolError, ToolFailure, ToolHandler,
+    ToolOutcome, ToolResult, schema_for,
 };
 pub use types::{
     Content, Effort, ErrorKind, Grammar, GrammarSyntax, Message, ModelCall, ModelRequest, Native,

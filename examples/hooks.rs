@@ -1,6 +1,7 @@
 //! Behaviour as hooks: the loop decides nothing, the app composes what it wants.
 //!
 //! - an approval gate: `delete_note` asks on the terminal before it runs;
+//! - the words the model reads when a call fails, the agent's own;
 //! - an input hook: `/notes` is answered locally, without a model call;
 //! - a context meter after every step;
 //! - an overflow handler that explains instead of compacting (compaction is never automatic).
@@ -11,7 +12,10 @@
 
 use std::io::{BufRead, Write};
 
-use manifatura::{Agent, ErrorKind, Event, Hooks, Runtime, SessionId, Tool, hook, providers};
+use manifatura::{
+    Agent, ErrorKind, Event, Hooks, Runtime, SessionId, Tool, ToolFailure, ToolResult, hook,
+    providers,
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -62,6 +66,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let agent = Agent::new("You keep the user's notes with your tools.")
         .tools([&add, &delete])
         .hooks(approve(&["delete_note"]))
+        // The loop reports why a call has no result; the agent says it to the model.
+        .on(|mut e: hook::ToolResult, _cx| async move {
+            if let Err(failure) = &e.result {
+                let text = match failure {
+                    ToolFailure::Denied { reason } => reason.clone(),
+                    ToolFailure::Unknown { known } => {
+                        format!("No such tool. The tools are: {}", known.join(", "))
+                    }
+                    other => other.to_string(),
+                };
+                e.result = Ok(ToolResult::error(text));
+            }
+            e
+        })
         .on(|e: hook::Input, cx| async move {
             if e.text.trim() != "/notes" {
                 return Some(e);

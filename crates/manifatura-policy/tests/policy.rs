@@ -1,7 +1,9 @@
 use std::sync::{Arc, Mutex};
 
 use manifatura_core::testing::ScriptedProvider;
-use manifatura_core::{Agent, Content, Role, Runtime, SessionId, Tool, ToolCall};
+use manifatura_core::{
+    Agent, Content, Role, Runtime, SessionId, Tool, ToolCall, ToolFailure, ToolResult, hook,
+};
 use manifatura_kit::{Answer, ApprovalEvent, Approvals};
 use manifatura_policy::{Action, Context, Effect, Entry, Policy, Rule, Rules};
 use serde_json::{Value, json};
@@ -215,7 +217,14 @@ async fn run_as(
     let agent = Agent::new("t")
         .name(name)
         .tool(&tool)
-        .hooks(policy.tool_calls(approvals));
+        .hooks(policy.tool_calls(approvals))
+        // The agent's own words for a denial: the policy's reason, as given.
+        .on(|mut e: hook::ToolResult, _cx| async move {
+            if let Err(ToolFailure::Denied { reason }) = &e.result {
+                e.result = Ok(ToolResult::error(reason.clone()));
+            }
+            e
+        });
     let session = rt.session(&agent, SessionId::from("s"));
     session.prompt("go").await.unwrap().wait().await.unwrap();
     session

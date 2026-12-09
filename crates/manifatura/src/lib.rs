@@ -75,7 +75,7 @@ pub use serde_json;
 pub mod prelude {
     pub use manifatura_core::{
         Agent, Env, Event, Hooks, Message, Runtime, Session, SessionId, Tool, ToolCx, ToolError,
-        ToolResult, hook,
+        ToolFailure, ToolResult, hook,
     };
 
     #[cfg(feature = "kit")]

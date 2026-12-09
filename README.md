@@ -165,7 +165,7 @@ The guides are on [manifatura.dev](https://manifatura.dev), and in [`docs/`](doc
 
 ## Status
 
-manifatura is young: 0.x releases may change the API. It has no durability: a session survives a restart, but a turn that was running when the process died does not, and tool calls it left without results are marked as interrupted. The core, kit and store reach files, processes and the clock only through `Env`, `Store` and `Provider`, so they can be hosted in WebAssembly later.
+manifatura is young: 0.x releases may change the API. It has no durability: a session survives a restart, but a turn that was running when the process died does not, and the next turn records the tool calls it left without results as `ToolFailure::Interrupted`. The core, kit and store reach files, processes and the clock only through `Env`, `Store` and `Provider`, so they can be hosted in WebAssembly later.
 
 ## Acknowledgements
 

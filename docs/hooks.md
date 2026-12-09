@@ -30,7 +30,7 @@ The event comes by value and the hook returns what the loop uses next, so a hook
 | `Response` | the reply, its usage and stop reason | `Response`, then recorded | chained |
 | `StepEnd` | usage, context tokens, the window | `()` | all run |
 | `ToolCall` | the call and the tool it names | `ToolDecision`: `Run(call)`, `Deny(reason)` or `Result(result)` | chained; `Deny` and `Result` stop |
-| `ToolResult` | the call and its result | `ToolResult`, then recorded | chained |
+| `ToolResult` | the call and its outcome: `Ok(result)`, or `Err(ToolFailure)` when it has no result of its tool's own | `ToolResult`, then recorded | chained |
 | `TurnEnd` | the final reply and the turn's usage | `Next::Done` or `Next::Continue(text)` | the first `Continue` wins |
 | `BeforeCompact` | the compaction plan | `Proceed(plan)`, `Summary(text)` or `Cancel` | chained; `Summary` and `Cancel` stop |
 | `Compacted` | the summary and the token counts | `()` | all run |
@@ -103,6 +103,35 @@ The second argument, `HookCx`, reads the session and asks the loop for changes:
 | `authorize(what)`, `run(event)` | Asks the hooks whether `what` may happen, or runs the hooks for a hook event of your own ([Asking hooks from a tool](#asking-hooks-from-a-tool)). |
 
 Changes are applied at the loop's next safe point: before a model call or at the end of the turn, never between a tool call and its result.
+
+### When a call fails
+
+The loop writes nothing for the model. A call that ends without its tool's own result reaches the `ToolResult` hooks as `Err(ToolFailure)`, and the agent's hook says what the model reads:
+
+| `ToolFailure` | When |
+| --- | --- |
+| `Unknown { known }` | No tool by that name; `known` lists the ones there are. |
+| `InvalidInput { error }` | Not a JSON object, not text for a text tool, or not the tool's input type; `error` is the parser's message. |
+| `Denied { reason }` | A `ToolCall` hook returned `Deny(reason)`; the reason is the hook's own. |
+| `Panicked { message }` | The tool panicked. |
+| `Output { error }` | The tool's output couldn't be serialised. |
+| `Interrupted` | The call never finished: it outlived `Agent::abort_grace`, or the process stopped before its result was recorded. The next turn records the result before its prompt. |
+
+```rust
+let agent = Agent::new("…").on(|mut e: hook::ToolResult, _cx| async move {
+    if let Err(failure) = &e.result {
+        let text = match failure {
+            ToolFailure::Denied { reason } => format!("The user said no: {reason}"),
+            ToolFailure::Interrupted => "Interrupted; check what it did before retrying.".into(),
+            other => other.to_string(),
+        };
+        e.result = Ok(ToolResult::error(text));
+    }
+    e
+});
+```
+
+A failure that no hook answers reaches the model as an error result with no text. A tool's own error (`Err` from its closure) is its words, and arrives as `Ok` with `is_error` set. `ToolFailure`'s `Display` is for logs; the model reads it only if the hook passes it on.
 
 A hook that panics in a turn fails it, with a reason that names the hook (`a Step hook panicked: …`), and the session goes on. One that panics outside a turn (`SessionStart`, or while compacting) closes the session: every call after fails with the same reason.
 

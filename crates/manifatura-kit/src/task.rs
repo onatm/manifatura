@@ -48,7 +48,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use manifatura_core::{
     Abort, Agent, Effort, Entry, Error, Event, Hooks, Message, Record, Role, Session, SessionId,
-    SessionStatus, Tool, ToolChoice, ToolCx, ToolHandler, ToolResult, ToolSpec, hook, new_id,
+    SessionStatus, Tool, ToolChoice, ToolCx, ToolHandler, ToolOutcome, ToolResult, ToolSpec, hook,
+    new_id,
 };
 use serde_json::{Value, json};
 
@@ -399,7 +400,13 @@ struct TaskCall(Arc<Task>);
 
 #[async_trait]
 impl ToolHandler for TaskCall {
-    async fn call(&self, input: Value, cx: ToolCx) -> ToolResult {
+    async fn call(&self, input: Value, cx: ToolCx) -> ToolOutcome {
+        Ok(self.run(input, cx).await)
+    }
+}
+
+impl TaskCall {
+    async fn run(&self, input: Value, cx: ToolCx) -> ToolResult {
         let Some(prompt) = input["prompt"].as_str().filter(|p| !p.trim().is_empty()) else {
             return ToolResult::error("missing `prompt`: the complete task");
         };

@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use manifatura_core::{Hooks, Tool, ToolCall, ToolCx, ToolHandler, ToolResult, ToolSpec, hook};
+use manifatura_core::{
+    Hooks, Tool, ToolCall, ToolCx, ToolHandler, ToolOutcome, ToolResult, ToolSpec, hook,
+};
 use serde_json::{Value, json};
 
 /// The name of the tool the model searches the catalog with.
@@ -147,10 +149,10 @@ struct Unwrapped;
 
 #[async_trait]
 impl ToolHandler for Unwrapped {
-    async fn call(&self, _input: Value, _cx: ToolCx) -> ToolResult {
-        ToolResult::error(format!(
+    async fn call(&self, _input: Value, _cx: ToolCx) -> ToolOutcome {
+        Ok(ToolResult::error(format!(
             "{CALL_TOOL} is handled by the catalog's ToolCall hook, which did not run"
-        ))
+        )))
     }
 }
 
@@ -161,7 +163,13 @@ struct Search {
 
 #[async_trait]
 impl ToolHandler for Search {
-    async fn call(&self, input: Value, _cx: ToolCx) -> ToolResult {
+    async fn call(&self, input: Value, _cx: ToolCx) -> ToolOutcome {
+        Ok(self.search(input))
+    }
+}
+
+impl Search {
+    fn search(&self, input: Value) -> ToolResult {
         let query = input["query"].as_str().unwrap_or_default();
         let hits = self.index.search(query, RESULTS);
         if hits.is_empty() {

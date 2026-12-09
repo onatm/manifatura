@@ -259,9 +259,12 @@ async fn the_tool_offers_only_known_names_and_the_prompt_lists_them() {
         json!(["plan", "tour"])
     );
     let cx = ToolCx::detached("1");
-    let ok = tool.call(json!({"name": "tour"}), cx.clone()).await;
+    let ok = tool
+        .call(json!({"name": "tour"}), cx.clone())
+        .await
+        .unwrap();
     assert!(!ok.is_error && ok.output.contains("Built in."), "{ok:?}");
-    let missing = tool.call(json!({"name": "x"}), cx).await;
+    let missing = tool.call(json!({"name": "x"}), cx).await.unwrap();
     assert!(
         missing.is_error && missing.output.contains("plan, tour"),
         "{missing:?}"
@@ -311,7 +314,10 @@ async fn visibility_decides_what_the_model_and_the_user_see() {
         tool.spec().input_schema["properties"]["name"]["enum"],
         json!(["a", "b"])
     );
-    let refused = tool.call(json!({"name": "c"}), ToolCx::detached("1")).await;
+    let refused = tool
+        .call(json!({"name": "c"}), ToolCx::detached("1"))
+        .await
+        .unwrap();
     assert!(
         refused.is_error && refused.output.contains("the skills are: a, b"),
         "{refused:?}"

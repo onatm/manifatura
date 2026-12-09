@@ -28,7 +28,7 @@ impl Ws {
     async fn call(&self, name: &str, input: Value) -> ToolResult {
         let tool = self.tools.iter().find(|t| t.name() == name).unwrap();
         let cx = ToolCx::detached("c").with_env(self.env.clone());
-        tool.call(input, cx).await
+        tool.call(input, cx).await.unwrap()
     }
 
     async fn exec(&self, input: Value) -> String {

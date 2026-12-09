@@ -9,14 +9,14 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 use crate::compact::{CompactCx, CompactPlan, CompactReport, Compactor};
-use crate::context::{INTERRUPTED, Live};
+use crate::context::Live;
 use crate::event::{Event, Outcome};
 use crate::hook::{self, CompactDecision, Next, Recover, ToolDecision};
 use crate::hooks::HookCx;
 use crate::provider::Abort;
 use crate::record::{Entry, Record, StoreError, new_id};
 use crate::runtime::{Error, Queued, Reply, Runtime, Shared, Source};
-use crate::tool::{Tool, ToolCx, ToolResult, Writes};
+use crate::tool::{Tool, ToolCx, ToolFailure, ToolOutcome, ToolResult, Writes};
 use crate::types::{
     Content, ErrorKind, Message, ModelCall, ModelRequest, ProviderError, Response, Role,
     StopReason, StreamEvent, Timing, ToolCall, ToolSpec, Usage,
@@ -112,6 +112,10 @@ async fn body(
     let turn = job.id.as_str();
     let abort = &job.abort;
     let agent = &shared.agent;
+
+    // Calls an earlier turn or process left without a result get one first, so the context
+    // stays a valid conversation.
+    answer_unfinished(shared, live, turn, abort).await?;
 
     let prompt = Queued {
         id: job.id.clone(),
@@ -542,7 +546,7 @@ struct Batch {
 }
 
 enum Plan {
-    Done(ToolCall, ToolResult),
+    Done(ToolCall, ToolOutcome),
     Run(ToolCall, Tool),
 }
 
@@ -569,9 +573,9 @@ async fn run_tools(
                 resolve(c, tools)
             }
             ToolDecision::Deny(reason) => {
-                Plan::Done(call.clone(), ToolResult::error(format!("denied: {reason}")))
+                Plan::Done(call.clone(), Err(ToolFailure::Denied { reason }))
             }
-            ToolDecision::Result(r) => Plan::Done(call.clone(), r),
+            ToolDecision::Result(r) => Plan::Done(call.clone(), Ok(r)),
         };
         plans.push(plan);
     }
@@ -609,7 +613,7 @@ async fn run_tools(
         terminate: false,
     };
     for (call, d) in calls.iter().zip(done) {
-        let (r, w) = d.unwrap_or_else(|| (ToolResult::error("not run"), CallWrites::default()));
+        let (r, w) = d.expect("every planned call has a result");
         batch.terminate |= r.terminate;
         batch.writes.extend(w.state);
         batch.custom.extend(w.custom);
@@ -625,21 +629,11 @@ async fn run_tools(
 /// The tool a call names (deferred tools included), and a JSON object input.
 fn resolve(call: ToolCall, tools: &[Tool]) -> Plan {
     let Some(tool) = tools.iter().find(|t| t.name() == call.name) else {
-        let known: Vec<&str> = tools.iter().map(|t| t.name()).collect();
-        let msg = format!(
-            "unknown tool `{}`; the tools are: {}",
-            call.name,
-            known.join(", ")
-        );
-        return Plan::Done(call, ToolResult::error(msg));
+        let known = tools.iter().map(|t| t.name().to_string()).collect();
+        return Plan::Done(call, Err(ToolFailure::Unknown { known }));
     };
     if !call.input.is_object() {
-        let msg = format!(
-            "the arguments were not a JSON object; `{}` takes {}",
-            call.name,
-            tool.spec().input_schema
-        );
-        return Plan::Done(call, ToolResult::error(msg));
+        return Plan::Done(call, Err(ToolFailure::InvalidInput { error: None }));
     }
     Plan::Run(call, tool.clone())
 }
@@ -698,7 +692,11 @@ async fn run_one(
     let grace = shared.agent.abort_grace;
     let r = tokio::select! {
         r = AssertUnwindSafe(tool.call(call.input.clone(), tcx)).catch_unwind() => {
-            r.unwrap_or_else(|_| ToolResult::error("the tool panicked"))
+            r.unwrap_or_else(|payload| {
+                Err(ToolFailure::Panicked {
+                    message: crate::hooks::panic_message(payload.as_ref()),
+                })
+            })
         }
         // With a grace period set, a tool that doesn't stop when the turn is aborted doesn't
         // hold the turn.
@@ -710,7 +708,7 @@ async fn run_one(
                 }
                 None => std::future::pending().await,
             }
-        } => ToolResult::error(INTERRUPTED),
+        } => Err(ToolFailure::Interrupted),
     };
     // How long it ran: not the time its hooks took to answer, such as a person approving.
     let ran_ms = (started.elapsed().as_millis() as u64)
@@ -726,20 +724,26 @@ async fn run_one(
     (i, r, w)
 }
 
-/// Runs the `ToolResult` hooks for one call and reports the result.
+/// Runs the `ToolResult` hooks for one call and reports what the model will read. A failure
+/// no hook answered is an error result with no text.
 async fn finish(
     shared: &Shared,
     cx: &HookCx,
     turn: &str,
     call: &ToolCall,
-    result: ToolResult,
+    result: ToolOutcome,
     ran_ms: u64,
 ) -> ToolResult {
     let e = hook::ToolResult {
         call: call.clone(),
         result,
     };
-    let r = shared.hooks.run(e, cx).await.result;
+    let r = shared
+        .hooks
+        .run(e, cx)
+        .await
+        .result
+        .unwrap_or_else(|_| ToolResult::error(""));
     shared
         .emit(
             cx,
@@ -754,6 +758,38 @@ async fn finish(
         )
         .await;
     r
+}
+
+/// Gives every call the context ends with and no result an [`ToolFailure::Interrupted`]
+/// outcome, through the `ToolResult` hooks, and records the results as one batch.
+async fn answer_unfinished(
+    shared: &Arc<Shared>,
+    live: &mut Live,
+    turn: &str,
+    abort: &Abort,
+) -> Result<(), Stop> {
+    let calls = live.unanswered();
+    if calls.is_empty() {
+        return Ok(());
+    }
+    let cx = shared.cx(live, Some(turn), None, abort);
+    let mut results = Vec::with_capacity(calls.len());
+    for call in &calls {
+        let r = finish(shared, &cx, turn, call, Err(ToolFailure::Interrupted), 0).await;
+        results.push(Content::ToolResult {
+            call_id: call.id.clone(),
+            output: r.output,
+            is_error: r.is_error,
+        });
+    }
+    let batch = Batch {
+        results,
+        writes: Vec::new(),
+        custom: Vec::new(),
+        terminate: false,
+    };
+    commit(shared, live, &cx, turn, batch).await?;
+    Ok(())
 }
 
 /// Records a finished tool batch with its state writes.

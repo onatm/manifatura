@@ -198,7 +198,7 @@ where
                     cx.set_state(key, true);
                     hook::ToolDecision::Run(e)
                 }
-                Answer::Deny(reason) => hook::ToolDecision::Deny(denial(reason.as_deref())),
+                Answer::Deny(reason) => hook::ToolDecision::Deny(reason.unwrap_or_default()),
             }
         }
     })
@@ -207,14 +207,6 @@ where
 /// The scope of exactly this call: its tool and its input.
 pub fn call_scope(call: &ToolCall) -> String {
     format!("{} {}", call.name, call.input)
-}
-
-/// The message a denial sends back to the model.
-pub fn denial(reason: Option<&str>) -> String {
-    match reason {
-        Some(r) if !r.trim().is_empty() => format!("the user denied this call: {r}"),
-        _ => "the user denied this call".into(),
-    }
 }
 
 /// A question waiting for an answer: which action, in which session, and what an answer covers.
@@ -456,7 +448,7 @@ impl Approvals {
                 let answer = approvals.ask(request, cx.abort()).await;
                 record(&cx, &Action::from(&e.call), &answer);
                 match answer {
-                    Answer::Deny(reason) => hook::ToolDecision::Deny(denial(reason.as_deref())),
+                    Answer::Deny(reason) => hook::ToolDecision::Deny(reason.unwrap_or_default()),
                     Answer::AllowAlways
                     | Answer::AllowAndRemember
                     | Answer::AllowAndRememberIn(_) => {
