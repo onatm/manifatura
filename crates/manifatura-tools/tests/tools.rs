@@ -37,6 +37,7 @@ impl Ws {
     async fn call(&self, tool: &Tool, input: Value) -> ToolResult {
         tool.call(input, ToolCx::detached("c").with_env(self.env.clone()))
             .await
+            .unwrap()
     }
 }
 

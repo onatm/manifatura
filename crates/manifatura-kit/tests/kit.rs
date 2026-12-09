@@ -351,6 +351,16 @@ async fn two_hundred_turns_stay_within_the_window_with_auto() {
 
 // --- Approvals ----------------------------------------------------------------------------
 
+/// The agent's own words for a denial: the reason, as given.
+fn word_denials() -> Hooks {
+    Hooks::new().on(|mut e: hook::ToolResult, _cx| async move {
+        if let Err(ToolFailure::Denied { reason }) = &e.result {
+            e.result = Ok(ToolResult::error(reason.clone()));
+        }
+        e
+    })
+}
+
 #[tokio::test]
 async fn approve_asks_only_for_named_tools_and_remembers_always() {
     let asked = Arc::new(Mutex::new(Vec::new()));
@@ -368,7 +378,8 @@ async fn approve_asks_only_for_named_tools_and_remembers_always() {
                 a2.lock().unwrap().push(call.name.clone());
                 answers.lock().unwrap().remove(0)
             }
-        }));
+        }))
+        .hooks(word_denials());
     let p = ScriptedProvider::new()
         .calls(&[
             ("free", json!({})),
@@ -385,10 +396,8 @@ async fn approve_asks_only_for_named_tools_and_remembers_always() {
     assert_eq!(*asked.lock().unwrap(), ["guarded", "other", "other"]);
     let r = results(&p.requests()[1]);
     assert!(!r[0].0 && !r[1].0 && !r[2].0);
-    assert_eq!(
-        r[3],
-        (true, "denied: the user denied this call: not that".into())
-    );
+    // The person's reason reaches the agent's hook as they gave it.
+    assert_eq!(r[3], (true, "not that".into()));
     assert!(!results(&p.requests()[2]).last().unwrap().0);
     assert_eq!(
         s.state::<bool>(&kit::approval_key("guarded"))
@@ -464,7 +473,8 @@ async fn an_abort_while_waiting_for_approval_denies_the_call() {
                     std::future::pending::<Answer>().await
                 }
             },
-        ));
+        ))
+        .hooks(word_denials());
     let p = ScriptedProvider::new().call("guarded", json!({})).text("x");
     let rt = runtime(&p);
     let s = rt.session(&agent, SessionId::new());

@@ -32,7 +32,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use manifatura_core::{
-    Env, Process, SpawnSpec, Tool, ToolCx, ToolHandler, ToolResult, ToolSpec, async_trait,
+    Env, Process, SpawnSpec, Tool, ToolCx, ToolHandler, ToolOutcome, ToolResult, ToolSpec,
+    async_trait,
 };
 use rmcp::ServiceExt;
 use rmcp::model::{
@@ -712,8 +713,8 @@ struct Remote {
 
 #[async_trait]
 impl ToolHandler for Remote {
-    async fn call(&self, input: Value, cx: ToolCx) -> ToolResult {
-        self.server.call(&self.tool, input, &cx).await
+    async fn call(&self, input: Value, cx: ToolCx) -> ToolOutcome {
+        Ok(self.server.call(&self.tool, input, &cx).await)
     }
 }
 
@@ -790,7 +791,8 @@ mod tests {
                 json!({ "query": "Rust programming language", "numResults": 1 }),
                 ToolCx::detached("c"),
             )
-            .await;
+            .await
+            .unwrap();
         assert!(!r.is_error, "{}", r.output);
         assert!(r.output.to_lowercase().contains("rust"));
     }
@@ -946,9 +948,13 @@ mod protocol {
         assert!(tools.iter().all(|t| t.is_deferred()));
         let r = tools[0]
             .call(json!({ "text": "hi" }), ToolCx::detached("c1"))
-            .await;
+            .await
+            .unwrap();
         assert_eq!((r.output.as_str(), r.is_error), ("hi", false));
-        let r = tools[1].call(json!({}), ToolCx::detached("c2")).await;
+        let r = tools[1]
+            .call(json!({}), ToolCx::detached("c2"))
+            .await
+            .unwrap();
         assert_eq!((r.output.as_str(), r.is_error), ("nope", true));
         let methods: Vec<String> = log
             .lock()
@@ -992,7 +998,8 @@ mod protocol {
             echo.call(json!({ "text": "hi" }), ToolCx::detached("c2")),
         )
         .await
-        .expect("a call after the server exited ends");
+        .expect("a call after the server exited ends")
+        .unwrap();
         assert!(r.is_error, "{}", r.output);
     }
 }

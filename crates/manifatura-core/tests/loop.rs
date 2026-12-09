@@ -160,7 +160,11 @@ async fn invalid_input_unknown_tool_and_non_object_input_are_tool_errors() {
         ])
         .text("sorry");
     let rt = runtime(&p, mem());
-    let s = rt.session(&Agent::new("x").tool(lookup()), SessionId::new());
+    let (seen, failed) = failures();
+    let s = rt.session(
+        &Agent::new("x").tool(lookup()).hooks(seen),
+        SessionId::new(),
+    );
     s.prompt("go").await.unwrap().wait().await.unwrap();
     let errs: Vec<(bool, String)> = p.requests()[1]
         .messages
@@ -175,10 +179,21 @@ async fn invalid_input_unknown_tool_and_non_object_input_are_tool_errors() {
             _ => unreachable!(),
         })
         .collect();
-    assert!(errs[0].0 && errs[0].1.starts_with("invalid input"));
-    assert!(errs[1].0 && errs[1].1.contains("unknown tool `nope`"));
+    assert!(errs.iter().all(|e| *e == (true, String::new())), "{errs:?}");
+    // Calls answered without running reach the hooks first; the typed tool runs after.
+    let failed = failed.lock().unwrap();
+    assert_eq!(
+        failed[0],
+        ToolFailure::Unknown {
+            known: vec!["lookup_order".into()]
+        }
+    );
     // The core does not repair inputs: that is a hook's job.
-    assert!(errs[2].0 && errs[2].1.contains("not a JSON object"));
+    assert_eq!(failed[1], ToolFailure::InvalidInput { error: None });
+    assert!(
+        matches!(&failed[2], ToolFailure::InvalidInput { error: Some(e) } if e.contains("order_id")),
+        "{failed:?}"
+    );
 }
 
 #[tokio::test]
@@ -356,7 +371,8 @@ async fn reload_restores_history_and_state_and_repairs_dangling_calls() {
 
     let p = ScriptedProvider::new().text("back");
     let rt = runtime(&p, store.clone());
-    let s = rt.session(&Agent::new("x").tool(lookup()), id.clone());
+    let (seen, failed) = failures();
+    let s = rt.session(&Agent::new("x").tool(lookup()).hooks(seen), id.clone());
     assert_eq!(
         s.state::<String>("last_order").await.unwrap().as_deref(),
         Some("9")
@@ -368,9 +384,18 @@ async fn reload_restores_history_and_state_and_repairs_dangling_calls() {
     assert_eq!(repaired.role, Role::Tool);
     assert!(matches!(
         &repaired.content[0],
-        Content::ToolResult { is_error: true, output, .. } if output.contains("interrupted")
+        Content::ToolResult { call_id, is_error: true, .. } if call_id == "c9"
     ));
+    assert_eq!(*failed.lock().unwrap(), [ToolFailure::Interrupted]);
     assert_eq!(msgs.last().unwrap().text(), "three");
+    // The result is recorded, not made up each time the session is read.
+    let entries = store.load(&id).await.unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|e| matches!(&e.record, Record::Message { message }
+        if message.role == Role::Tool))
+    );
 }
 
 #[tokio::test]
@@ -696,7 +721,7 @@ async fn a_failed_append_leaves_nothing_unsaved_in_the_context() {
 
 #[tokio::test]
 async fn a_partly_stored_batch_is_read_back_before_the_next_job() {
-    // The tool's result and its state write go in one batch; only the result is kept.
+    // The assistant's call and its usage go in one batch; only the call is kept.
     let store = Arc::new(FailingStore::new(MemoryStore::new()));
     let p = ScriptedProvider::new()
         .call("lookup_order", json!({"order_id": "9"}))
@@ -710,13 +735,16 @@ async fn a_partly_stored_batch_is_read_back_before_the_next_job() {
     store.fail_next_append(2, 1);
     assert!(s.prompt("a").await.unwrap().wait().await.is_err());
 
-    // The stored result is in the context; the state write that was not stored is not.
+    // The stored call is in the context, with no result: the tool never ran.
     assert_eq!(s.state::<String>("last_order").await.unwrap(), None);
     let history = s.history().await.unwrap();
-    assert_eq!(history.last().unwrap().role, Role::Tool);
+    assert_eq!(history.last().unwrap().role, Role::Assistant);
 
+    // The next turn records the call as interrupted before its prompt.
     s.prompt("b").await.unwrap().wait().await.unwrap();
-    assert_eq!(p.requests()[1].messages.last().unwrap().text(), "b");
+    let sent = &p.requests()[1].messages;
+    assert_eq!(sent.last().unwrap().text(), "b");
+    assert_eq!(sent[sent.len() - 2].role, Role::Tool);
     assert_consistent(&s, store, &agent).await;
 }
 
@@ -1569,7 +1597,8 @@ async fn tool_call_hooks_chain_deny_stops_and_result_short_circuits() {
             _ => unreachable!(),
         })
         .collect();
-    assert_eq!(results[0].1, "denied: not today");
+    // A denial no hook words reaches the model with no text.
+    assert_eq!(results[0].1, "");
     assert_eq!(results[1].1, "stubbed");
     // Redirected to another tool; the call id stays the model's.
     assert_eq!(
@@ -1587,12 +1616,17 @@ async fn tool_result_hooks_chain_for_every_result() {
     let agent = Agent::new("x")
         .tool(echo("a"))
         .on(|_: hook::ToolCall, _cx| async { hook::ToolDecision::Deny("no".into()) })
+        // The first hook words the denial; the next sees its words.
         .on(|mut e: hook::ToolResult, _cx| async move {
-            e.result.output = format!("<{}>", e.result.output);
+            if let Err(ToolFailure::Denied { reason }) = &e.result {
+                e.result = Ok(ToolResult::error(format!("<{reason}>")));
+            }
             e
         })
         .on(|mut e: hook::ToolResult, _cx| async move {
-            e.result.output.push('!');
+            if let Ok(r) = &mut e.result {
+                r.output.push('!');
+            }
             e
         });
     let p = ScriptedProvider::new().call("a", json!({})).text("ok");
@@ -1604,10 +1638,7 @@ async fn tool_result_hooks_chain_for_every_result() {
         .wait()
         .await
         .unwrap();
-    assert_eq!(
-        last_result(&p.requests()[1]),
-        (true, "<denied: no>!".into())
-    );
+    assert_eq!(last_result(&p.requests()[1]), (true, "<no>!".into()));
 }
 
 #[tokio::test]
@@ -2036,13 +2067,15 @@ async fn a_text_tool_gets_the_text_however_it_arrives() {
     assert_eq!(echo.spec().input_schema, text_input_schema());
 
     let cx = || ToolCx::detached("c1");
-    let r = echo.call(json!({ "input": "buy milk" }), cx()).await;
+    let r = echo
+        .call(json!({ "input": "buy milk" }), cx())
+        .await
+        .unwrap();
     assert_eq!((r.output.as_str(), r.is_error), ("noted: buy milk", false));
-    let r = echo.call(json!("buy bread"), cx()).await;
+    let r = echo.call(json!("buy bread"), cx()).await.unwrap();
     assert_eq!(r.output, "noted: buy bread", "a bare string is the text");
     let r = echo.call(json!({ "text": "x" }), cx()).await;
-    assert!(r.is_error);
-    assert!(r.output.contains("`input`"));
+    assert_eq!(r, Err(ToolFailure::InvalidInput { error: None }));
 
     let json_tool =
         Tool::new("t", "d").run_json(json!({"type": "object"}), |_, _| async { Ok("") });
@@ -2483,19 +2516,43 @@ async fn results(s: &Session) -> Vec<(bool, String)> {
         .collect()
 }
 
+/// A `ToolResult` hook that keeps every failure it sees and words none of them.
+fn failures() -> (Hooks, Arc<Mutex<Vec<ToolFailure>>>) {
+    let seen: Arc<Mutex<Vec<ToolFailure>>> = Arc::default();
+    let s = seen.clone();
+    let hooks = Hooks::new().on(move |e: hook::ToolResult, _cx| {
+        let s = s.clone();
+        async move {
+            if let Err(f) = &e.result {
+                s.lock().unwrap().push(f.clone());
+            }
+            e
+        }
+    });
+    (hooks, seen)
+}
+
 #[tokio::test]
 async fn a_tool_that_panics_gives_an_error_result_and_the_turn_goes_on() {
     let p = ScriptedProvider::new()
         .call("broken", json!({}))
         .text("carried on");
     let rt = runtime(&p, mem());
-    let s = rt.session(
-        &Agent::new("x").tool(testing::tools::panics("broken")),
-        SessionId::new(),
-    );
+    let (seen, failed) = failures();
+    let agent = Agent::new("x")
+        .tool(testing::tools::panics("broken"))
+        .hooks(seen);
+    let s = rt.session(&agent, SessionId::new());
     let r = s.prompt("go").await.unwrap().wait().await.unwrap();
     assert_eq!(r.text, "carried on");
-    assert_eq!(results(&s).await, [(true, "the tool panicked".to_string())]);
+    assert_eq!(
+        *failed.lock().unwrap(),
+        [ToolFailure::Panicked {
+            message: "the tool broke".into()
+        }]
+    );
+    // No hook worded it: the model reads an error with no text.
+    assert_eq!(results(&s).await, [(true, String::new())]);
 }
 
 #[tokio::test]
@@ -2508,7 +2565,8 @@ async fn a_tool_that_ignores_the_abort_doesnt_hold_the_turn() {
             Duration::from_secs(600),
         ))
         .abort_grace(Duration::from_millis(50));
-    let s = rt.session(&agent, SessionId::new());
+    let (seen, failed) = failures();
+    let s = rt.session(&agent.hooks(seen), SessionId::new());
     let mut turn = s.prompt("go").await.unwrap();
     let r = tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(e) = turn.next_event().await {
@@ -2521,12 +2579,8 @@ async fn a_tool_that_ignores_the_abort_doesnt_hold_the_turn() {
     .await
     .expect("the turn ended within the grace period");
     assert!(matches!(r, Err(Error::Aborted)), "{r:?}");
-    let recorded = results(&s).await;
-    assert_eq!(recorded.len(), 1);
-    assert!(
-        recorded[0].0 && recorded[0].1.contains("interrupted"),
-        "{recorded:?}"
-    );
+    assert_eq!(*failed.lock().unwrap(), [ToolFailure::Interrupted]);
+    assert_eq!(results(&s).await, [(true, String::new())]);
 }
 
 #[tokio::test]
@@ -2582,10 +2636,7 @@ async fn an_abort_during_a_parallel_batch_keeps_what_finished_and_marks_the_rest
     let recorded = results(&s).await;
     assert_eq!(recorded[0], (false, "done".to_string()));
     assert_eq!(recorded[1], (false, "stopped".to_string()));
-    assert!(
-        recorded[2].0 && recorded[2].1.contains("interrupted"),
-        "{recorded:?}"
-    );
+    assert_eq!(recorded[2], (true, String::new()));
 }
 
 #[tokio::test]

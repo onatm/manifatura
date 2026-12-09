@@ -56,6 +56,63 @@ impl ToolResult {
     }
 }
 
+/// Why a tool call has no result of its tool's own. The model reads none of it: the agent's
+/// [`ToolResult`](crate::hook::ToolResult) hooks decide what it reads in its place, and a
+/// failure no hook answers reaches the model as an error result with no text.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum ToolFailure {
+    /// No tool by that name. `known`: every tool the model could call.
+    Unknown {
+        /// The tools the call was looked up in.
+        known: Vec<String>,
+    },
+    /// The input doesn't fit the tool: not a JSON object, not text for a text tool, or not the
+    /// tool's input type.
+    InvalidInput {
+        /// The parser's message, when there is one.
+        error: Option<String>,
+    },
+    /// A [`ToolCall`](crate::hook::ToolCall) hook denied the call.
+    Denied {
+        /// The reason the hook gave, as it gave it.
+        reason: String,
+    },
+    /// The tool panicked.
+    Panicked {
+        /// The panic's message.
+        message: String,
+    },
+    /// The tool's output couldn't be serialised.
+    Output {
+        /// The serialiser's message.
+        error: String,
+    },
+    /// The call never finished: still running when
+    /// [`Agent::abort_grace`](crate::Agent::abort_grace) ran out, or no result was recorded
+    /// before the process stopped.
+    Interrupted,
+}
+
+impl std::fmt::Display for ToolFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unknown { known } => write!(f, "unknown tool (known: {})", known.join(", ")),
+            Self::InvalidInput { error: Some(e) } => write!(f, "invalid input: {e}"),
+            Self::InvalidInput { error: None } => f.write_str("invalid input"),
+            Self::Denied { reason } => write!(f, "denied: {reason}"),
+            Self::Panicked { message } => write!(f, "the tool panicked: {message}"),
+            Self::Output { error } => write!(f, "could not serialise the output: {error}"),
+            Self::Interrupted => f.write_str("interrupted before it finished"),
+        }
+    }
+}
+
+impl std::error::Error for ToolFailure {}
+
+/// What a tool call came to: its tool's result, or why there is none.
+pub type ToolOutcome = Result<ToolResult, ToolFailure>;
+
 /// A tool failure. Any `std::error::Error` converts into it, so `?` works inside tools.
 #[derive(Debug)]
 pub struct ToolError(String);
@@ -81,36 +138,37 @@ impl std::fmt::Display for ToolError {
 
 /// Values a typed tool may return. Strings pass through verbatim; wrap structs in [`Json`].
 pub trait IntoToolResult {
-    /// The value as a tool result.
-    fn into_tool_result(self) -> ToolResult;
+    /// The value as a tool result, or why it can't be one.
+    fn into_tool_result(self) -> ToolOutcome;
 }
 
 impl IntoToolResult for ToolResult {
-    fn into_tool_result(self) -> ToolResult {
-        self
+    fn into_tool_result(self) -> ToolOutcome {
+        Ok(self)
     }
 }
 impl IntoToolResult for String {
-    fn into_tool_result(self) -> ToolResult {
-        ToolResult::ok(self)
+    fn into_tool_result(self) -> ToolOutcome {
+        Ok(ToolResult::ok(self))
     }
 }
 impl IntoToolResult for &str {
-    fn into_tool_result(self) -> ToolResult {
-        ToolResult::ok(self)
+    fn into_tool_result(self) -> ToolOutcome {
+        Ok(ToolResult::ok(self))
     }
 }
+/// A successful result with no text.
 impl IntoToolResult for () {
-    fn into_tool_result(self) -> ToolResult {
-        ToolResult::ok("ok")
+    fn into_tool_result(self) -> ToolOutcome {
+        Ok(ToolResult::ok(""))
     }
 }
 impl IntoToolResult for Value {
-    fn into_tool_result(self) -> ToolResult {
-        match self {
+    fn into_tool_result(self) -> ToolOutcome {
+        Ok(match self {
             Value::String(s) => ToolResult::ok(s),
             v => ToolResult::ok(v.to_string()),
-        }
+        })
     }
 }
 
@@ -119,10 +177,12 @@ impl IntoToolResult for Value {
 pub struct Json<T>(pub T);
 
 impl<T: Serialize> IntoToolResult for Json<T> {
-    fn into_tool_result(self) -> ToolResult {
+    fn into_tool_result(self) -> ToolOutcome {
         match serde_json::to_value(&self.0) {
             Ok(v) => v.into_tool_result(),
-            Err(e) => ToolResult::error(format!("could not serialise tool output: {e}")),
+            Err(e) => Err(ToolFailure::Output {
+                error: e.to_string(),
+            }),
         }
     }
 }
@@ -130,8 +190,8 @@ impl<T: Serialize> IntoToolResult for Json<T> {
 /// The untyped tool interface. Most tools are built with [`Tool::new`] instead.
 #[async_trait]
 pub trait ToolHandler: Send + Sync + 'static {
-    /// Runs the tool on `input`.
-    async fn call(&self, input: Value, cx: ToolCx) -> ToolResult;
+    /// Runs the tool on `input`: its result, or why there is none.
+    async fn call(&self, input: Value, cx: ToolCx) -> ToolOutcome;
 }
 
 /// A cloneable tool handle: a spec plus a handler.
@@ -257,7 +317,7 @@ impl Tool {
     }
 
     /// Runs the tool on `input`, outside the loop: tests, or a tool that calls another.
-    pub async fn call(&self, input: Value, cx: ToolCx) -> ToolResult {
+    pub async fn call(&self, input: Value, cx: ToolCx) -> ToolOutcome {
         self.0.handler.call(input, cx).await
     }
 }
@@ -402,14 +462,18 @@ where
     F: Fn(I, ToolCx) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<O, ToolError>> + Send + 'static,
 {
-    async fn call(&self, input: Value, cx: ToolCx) -> ToolResult {
+    async fn call(&self, input: Value, cx: ToolCx) -> ToolOutcome {
         let input: I = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("invalid input: {e}")),
+            Err(e) => {
+                return Err(ToolFailure::InvalidInput {
+                    error: Some(e.to_string()),
+                });
+            }
         };
         match (self.f)(input, cx).await {
             Ok(o) => o.into_tool_result(),
-            Err(e) => ToolResult::error(e.to_string()),
+            Err(e) => Ok(ToolResult::error(e.to_string())),
         }
     }
 }
@@ -426,10 +490,10 @@ where
     F: Fn(Value, ToolCx) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<O, ToolError>> + Send + 'static,
 {
-    async fn call(&self, input: Value, cx: ToolCx) -> ToolResult {
+    async fn call(&self, input: Value, cx: ToolCx) -> ToolOutcome {
         match (self.f)(input, cx).await {
             Ok(o) => o.into_tool_result(),
-            Err(e) => ToolResult::error(e.to_string()),
+            Err(e) => Ok(ToolResult::error(e.to_string())),
         }
     }
 }
@@ -446,26 +510,18 @@ where
     F: Fn(String, ToolCx) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<O, ToolError>> + Send + 'static,
 {
-    async fn call(&self, input: Value, cx: ToolCx) -> ToolResult {
+    async fn call(&self, input: Value, cx: ToolCx) -> ToolOutcome {
         let text = match input {
             Value::String(s) => s,
             Value::Object(mut o) => match o.remove(TEXT_INPUT) {
                 Some(Value::String(s)) => s,
-                _ => {
-                    return ToolResult::error(format!(
-                        "invalid input: expected a string field `{TEXT_INPUT}`"
-                    ));
-                }
+                _ => return Err(ToolFailure::InvalidInput { error: None }),
             },
-            _ => {
-                return ToolResult::error(format!(
-                    "invalid input: expected text, or an object with a string field `{TEXT_INPUT}`"
-                ));
-            }
+            _ => return Err(ToolFailure::InvalidInput { error: None }),
         };
         match (self.f)(text, cx).await {
             Ok(o) => o.into_tool_result(),
-            Err(e) => ToolResult::error(e.to_string()),
+            Err(e) => Ok(ToolResult::error(e.to_string())),
         }
     }
 }

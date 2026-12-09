@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use manifatura_core::{ExecSpec, Tool, ToolCx, ToolHandler, ToolResult, ToolSpec};
+use manifatura_core::{ExecSpec, Tool, ToolCx, ToolHandler, ToolOutcome, ToolResult, ToolSpec};
 use serde_json::Value;
 
 use crate::truncate::{MAX_BYTES, MAX_LINES, tail_file};
@@ -47,7 +47,13 @@ impl ScriptTool {
 
 #[async_trait]
 impl ToolHandler for ScriptTool {
-    async fn call(&self, input: Value, cx: ToolCx) -> ToolResult {
+    async fn call(&self, input: Value, cx: ToolCx) -> ToolOutcome {
+        Ok(self.run(input, cx).await)
+    }
+}
+
+impl ScriptTool {
+    async fn run(&self, input: Value, cx: ToolCx) -> ToolResult {
         let env = cx.env();
         let dir = env
             .temp_dir()

@@ -88,7 +88,7 @@ The other branch stays in the store, and the choice is recorded too: a session r
 
 Each model call is recorded beside its reply (`Record::ModelCall`): the model, its `Usage` and its `Timing`, which `Event::MessageAppended` carries too. `Usage` has what the provider reports: tokens, and when it says so the cost (in picodollars) and the service tier. manifatura prices nothing; an app that shows spend prices the calls itself, one by one. `session.status()` gives the context's size as the next request would send it: `context_tokens`, measured by the provider up to the last reply, and the model's `context_window`.
 
-When a session is opened, its history is read from the store. Tool calls left without results by a process that died get an "interrupted" result, so the conversation is valid for the model again.
+When a session is opened, its history is read from the store as it is. Tool calls a process that died left without results stay so until the next turn, which first gives each one `ToolFailure::Interrupted` through the `ToolResult` hooks and records the results ([When a call fails](hooks.md#when-a-call-fails)).
 
 Stores implement `Store`: `JsonlStore` writes one file per session, `MemoryStore` keeps them in memory. `rt.store().list()` lists sessions, with the agent named in each and when it last changed.
 
@@ -149,7 +149,7 @@ let report = session.compact(summarizer, Some("the refund decision".into())).awa
 println!("{} → {} tokens", report.tokens_before, report.tokens_after);
 ```
 
-The cut never separates a tool result from its call, and the previous summary is handed to the next one. Where it falls, and the report's token counts, follow the agent's estimator; without one, everything but the last message is summarised. The session keeps every message; the summary only changes what the model sees.
+The summary goes in front of the model as the compactor wrote it; `kit::Summarizer` starts its summaries with a line that says what they are (`kit::compaction::SUMMARY_PREFIX`). The cut never separates a tool result from its call, and the previous summary is handed to the next one. Where it falls, and the report's token counts, follow the agent's estimator; without one, everything but the last message is summarised. The session keeps every message; the summary only changes what the model sees.
 
 Hooks in `kit::compaction` decide when, if you would rather not, or keep the requests small without summarising:
 

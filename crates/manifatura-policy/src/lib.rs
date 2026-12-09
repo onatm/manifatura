@@ -60,7 +60,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use manifatura_core::{HookCx, Hooks, SessionId, Tool, hook};
 pub use manifatura_kit::Action;
-use manifatura_kit::{Answer, Approvals, Request, approval_key, denial, name_matches, record};
+use manifatura_kit::{Answer, Approvals, Request, approval_key, name_matches, record};
 pub use resources::Resources;
 use serde::{Deserialize, Serialize};
 
@@ -965,7 +965,7 @@ impl Policy {
         let answer = approvals.ask(request, cx.abort()).await;
         record(cx, &action, &answer);
         match answer {
-            Answer::Deny(reason) => Err(denial(reason.as_deref())),
+            Answer::Deny(reason) => Err(reason.unwrap_or_default()),
             Answer::AllowAndRemember | Answer::AllowAndRememberIn(_) if !grants.is_empty() => {
                 let place = match &answer {
                     Answer::AllowAndRememberIn(place) => Some(place.clone()),

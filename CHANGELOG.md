@@ -17,7 +17,10 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `Session::steer` returns `Option<Steered>`, naming the steer's id and the turn that took it, in place of `bool`.
 - `Agent::max_steps` is unset by default, with no limit, instead of 50. An agent that wants one sets it.
 - Core no longer estimates tokens by itself. Context use (`context_tokens` in events, hooks and `SessionStatus`, and compaction's token counts and cut) is what the provider last reported, plus the count of an `Estimator` the agent supplies with `Agent::estimator`; without one, nothing is added. `estimate_tokens` is gone; `kit::tokens::Chars` is the 3.5-characters-a-token estimate it made.
-- An unknown tool's error lists every tool the model may call, not the first 30.
+- Core writes nothing the model reads. A call that ends without its tool's own result is a `ToolFailure` (`Unknown`, `InvalidInput`, `Denied`, `Panicked`, `Output`, `Interrupted`): `hook::ToolResult.result` is a `ToolOutcome`, `Result<ToolResult, ToolFailure>`, and the agent's `ToolResult` hooks decide what the model reads. A failure no hook answers is an error result with no text. Gone: "unknown tool …", "the arguments were not a JSON object …", "denied: …", "the tool panicked", "invalid input: …", "could not serialise tool output", and "ok" for a tool that returns `()`, which is now empty.
+- `Tool::call`, `ToolHandler::call` and `IntoToolResult::into_tool_result` return `ToolOutcome`. Tools built with `run`, `run_json` and `run_text` don't change.
+- Tool calls a stopped process left without results are no longer given one each time the session is read. The next turn first gives each `ToolFailure::Interrupted` through the `ToolResult` hooks and records the results.
+- A compaction's summary goes in front of the model as the compactor wrote it, with no prefix; `Record::Compaction.summary` is that message.
 - `Agent::max_steps` counts model calls since the last prompt or `Session::steer`, not per turn: a turn a person keeps steering no longer runs out of steps. `HookCx::steer` and `Next::Continue` don't start the count again, so a hook that keeps a turn going still ends at the limit.
 - A model call a `ModelError` hook retries counts toward `max_steps`, which now bounds a hook that always retries; the fixed cap of 8 retries is gone. At the limit, the turn fails with the model's error.
 - A reply cut off at the output token limit in the middle of a tool call is a failed model call, `ErrorKind::OutputLimit`, which reaches `ModelError` hooks; with none, the turn fails. Before, its calls were answered with a fixed message asking the model to retry with a smaller call. Nothing of the reply is recorded, so a retry, perhaps with a higher `max_tokens`, sends the same request.
@@ -32,7 +35,8 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `testing::ScriptedProvider` can fail on purpose: `breaks_after(text, error)` streams text and then breaks, `ends_after(text)` ends without a final response, and `hangs()` never answers until the call is aborted.
 - `testing::FailingStore` wraps a store and fails when told to: the next append of a batch, after keeping part of it (`fail_next_append`), or every append and load of one session (`break_session`).
 - `testing::tools`: `panics`, `ignores_abort` and `waits_for_abort`, tools that misbehave on purpose.
-- `Agent::abort_grace(wait)`: how long an aborted turn waits for its running tool calls. A call still running then is recorded as interrupted and dropped, so a tool that ignores its abort doesn't hold the turn. Unset, the turn waits for every call, as before.
+- `Agent::abort_grace(wait)`: how long an aborted turn waits for its running tool calls. A call still running then is dropped and ends with `ToolFailure::Interrupted`, so a tool that ignores its abort doesn't hold the turn. Unset, the turn waits for every call, as before.
+- `ToolFailure` and `ToolOutcome`.
 
 #### Fixed
 
@@ -48,10 +52,21 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 ### manifatura-kit
 
+#### Breaking
+
+- `denial` is removed. `approve` denies with the answer's reason as given (`ToolFailure::Denied { reason }`), and the agent's `ToolResult` hook words it.
+
 #### Added
 
 - `kit::retry()` and `kit::Retry`: a `ModelError` hook that retries rate limits, the provider failing on its side and network failures, whether the request failed or the stream broke mid-reply (three retries from about 2 s by default). Waits are jittered, honour the provider's `retry_after` up to the longest wait, and an abort during one ends the turn.
+- `compaction::SUMMARY_PREFIX`: `Summarizer` starts its summaries with it, the framing core used to add.
 - `tokens::Chars`: a token `Estimator` that counts about 3.5 characters a token, for `Agent::estimator`. `compaction` counts with it.
+
+### manifatura-policy
+
+#### Changes
+
+- A person's denial reaches the `ToolCall` and `Authorize` hooks with their reason as given, without kit's "the user denied this call" wording; the agent's `ToolResult` hook words it.
 
 ### manifatura-tools
 

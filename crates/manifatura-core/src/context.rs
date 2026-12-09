@@ -12,13 +12,7 @@ use serde_json::Value;
 
 use crate::agent::Estimator;
 use crate::record::{Entry, Record};
-use crate::types::{Content, Effort, Message, Role};
-
-pub(crate) const SUMMARY_PREFIX: &str =
-    "The earlier part of this conversation was compacted. Summary of it:\n\n";
-
-pub(crate) const INTERRUPTED: &str = "No result was recorded for this call: it was interrupted \
-before it finished. It may have partially run; check its effects before retrying.";
+use crate::types::{Content, Effort, Message, Role, ToolCall};
 
 /// A session's effort choice: `None` until it makes one, `Some(None)` for the model's default.
 type Choice = Option<Option<Effort>>;
@@ -113,7 +107,6 @@ impl Live {
         for e in &path {
             live.apply(e);
         }
-        live.repair_dangling();
         live.effort_changes = effort_changes(entries, &path);
         live
     }
@@ -141,7 +134,7 @@ impl Live {
                 if let Some(i) = self.ids.iter().position(|id| id == first_kept) {
                     self.messages.drain(..i);
                     self.ids.drain(..i);
-                    let head = Message::user(format!("{SUMMARY_PREFIX}{summary}"));
+                    let head = Message::user(summary.clone());
                     self.messages.insert(0, head);
                     self.ids.insert(0, e.id.clone());
                     self.summary = Some(summary.clone());
@@ -202,43 +195,28 @@ impl Live {
         self.ids.push(id);
     }
 
-    /// Gives every tool call a result, so a history cut off mid-batch (the process stopped) is
-    /// still a valid conversation for the provider.
-    fn repair_dangling(&mut self) {
-        let messages = std::mem::take(&mut self.messages);
-        let ids = std::mem::take(&mut self.ids);
-        let mut it = messages.into_iter().zip(ids).peekable();
-        while let Some((m, id)) = it.next() {
-            let calls = if m.role == Role::Assistant {
-                m.tool_calls()
-            } else {
-                Vec::new()
-            };
-            self.push(m, id);
-            if calls.is_empty() {
-                continue;
-            }
-            let (mut results, rid) = match it.peek() {
-                Some((n, _)) if n.role == Role::Tool => it.next().unwrap(),
-                _ => (Message::new(Role::Tool, Vec::new()), String::new()),
-            };
-            let have: HashSet<String> = results
-                .content
-                .iter()
-                .filter_map(|c| match c {
-                    Content::ToolResult { call_id, .. } => Some(call_id.clone()),
-                    _ => None,
-                })
-                .collect();
-            for c in calls.iter().filter(|c| !have.contains(&c.id)) {
-                results.content.push(Content::ToolResult {
-                    call_id: c.id.clone(),
-                    output: INTERRUPTED.into(),
-                    is_error: true,
-                });
-            }
-            self.push(results, rid);
+    /// The tool calls at the end of the context that have no result: a batch cut off when the
+    /// process stopped, or a turn that failed before recording it.
+    pub fn unanswered(&self) -> Vec<ToolCall> {
+        let Some(last) = self.messages.iter().rposition(|m| m.role != Role::Tool) else {
+            return Vec::new();
+        };
+        if self.messages[last].role != Role::Assistant {
+            return Vec::new();
         }
+        let answered: HashSet<&str> = self.messages[last + 1..]
+            .iter()
+            .flat_map(|m| &m.content)
+            .filter_map(|c| match c {
+                Content::ToolResult { call_id, .. } => Some(call_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        self.messages[last]
+            .tool_calls()
+            .into_iter()
+            .filter(|c| !answered.contains(c.id.as_str()))
+            .collect()
     }
 
     /// Input tokens for a request whose system prompt and tools come to `prompt` tokens: what
@@ -321,6 +299,17 @@ mod tests {
         )
     }
 
+    fn answer(id: &str) -> Message {
+        Message::new(
+            Role::Tool,
+            vec![Content::ToolResult {
+                call_id: id.into(),
+                output: "ok".into(),
+                is_error: false,
+            }],
+        )
+    }
+
     #[test]
     fn compactions_apply_by_id() {
         let mut entries = chain(vec![
@@ -344,11 +333,7 @@ mod tests {
         let texts: Vec<String> = live.messages.iter().map(Message::text).collect();
         assert_eq!(
             texts,
-            [
-                format!("{SUMMARY_PREFIX}talked twice"),
-                "second".into(),
-                "two".into()
-            ]
+            ["talked twice".to_string(), "second".into(), "two".into()]
         );
         assert_eq!(live.summary.as_deref(), Some("talked twice"));
     }
@@ -363,17 +348,19 @@ mod tests {
     }
 
     #[test]
-    fn dangling_calls_get_interrupted_results_even_at_the_end() {
+    fn calls_without_results_at_the_end_are_unanswered_and_not_made_up() {
         let entries = chain(vec![msg(Message::user("go")), msg(call("a"))]);
         let live = Live::project(&entries);
-        assert_eq!(live.messages.len(), 3);
-        match &live.messages[2].content[0] {
-            Content::ToolResult {
-                call_id, is_error, ..
-            } => assert!(call_id == "a" && *is_error),
-            c => panic!("{c:?}"),
-        }
-        assert!(live.ids[2].is_empty());
+        assert_eq!(live.messages.len(), 2);
+        let ids: Vec<String> = live.unanswered().into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["a"]);
+
+        let entries = chain(vec![
+            msg(Message::user("go")),
+            msg(call("a")),
+            msg(answer("a")),
+        ]);
+        assert!(Live::project(&entries).unanswered().is_empty());
     }
 
     #[test]

@@ -103,7 +103,11 @@ fn route(path: &str, port: u16) -> (&'static str, &'static str, String, Vec<u8>)
 }
 
 async fn call(fetch: &WebFetch, input: Value) -> ToolResult {
-    fetch.tool().call(input, ToolCx::detached("c")).await
+    fetch
+        .tool()
+        .call(input, ToolCx::detached("c"))
+        .await
+        .unwrap()
 }
 
 #[tokio::test]

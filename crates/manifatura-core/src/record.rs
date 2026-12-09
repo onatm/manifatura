@@ -139,7 +139,7 @@ pub enum Record {
     },
     /// Messages before `first_kept` leave the context, replaced by `summary`.
     Compaction {
-        /// What the summary says about the messages it replaces.
+        /// The summary of the messages it replaces, as the model reads it in their place.
         summary: String,
         /// The id of the first entry kept.
         first_kept: String,

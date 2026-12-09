@@ -17,6 +17,11 @@ use manifatura_core::{
 /// Window assumed when neither the agent nor the provider knows one.
 pub const DEFAULT_WINDOW: u32 = 128_000;
 
+/// What [`Summarizer`] puts before each summary it writes, so the model knows the message
+/// stands in for earlier ones.
+pub const SUMMARY_PREFIX: &str =
+    "The earlier part of this conversation was compacted. Summary of it:\n\n";
+
 /// The instructions [`Summarizer`] gives the model.
 pub const SUMMARY_PROMPT: &str = "You compact conversations between a user and an AI \
 agent so the agent can continue the work with less context. Write a concise but complete \
@@ -26,7 +31,8 @@ handled, and what remains to be done. Preserve exact names, paths, identifiers a
 If the transcript starts with an earlier summary, fold it in. Reply with the summary only.";
 
 /// Asks a model to summarise the plan's messages as a plain-text transcript (long tool output
-/// shortened first), folding in the previous summary.
+/// shortened first), folding in the previous summary. The summary starts with
+/// [`SUMMARY_PREFIX`], which tells the model what it is.
 #[derive(Clone, Debug)]
 pub struct Summarizer {
     keep_recent: u64,
@@ -108,7 +114,7 @@ impl Compactor for Summarizer {
                     _ if r.message.text().trim().is_empty() => {
                         Err("the model returned an empty summary".into())
                     }
-                    _ => Ok(r.message.text().trim().to_string()),
+                    _ => Ok(format!("{SUMMARY_PREFIX}{}", r.message.text().trim())),
                 };
             }
         }
