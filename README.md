@@ -148,6 +148,7 @@ Hooks registered on the runtime run before the agent's own, each in the order ad
 The guides are on [manifatura.dev](https://manifatura.dev), and in [`docs/`](docs):
 
 - [Getting started](docs/getting-started.md)
+- [Philosophy](docs/philosophy.md): what core is, what it leaves to hooks and apps, and how to tell where a change belongs
 - [Agents and sessions](docs/sessions.md): turns, events, steering, resuming, branching, compaction
 - [Tools](docs/tools.md): your own, the basic ones, commands that keep running, MCP servers, deferred tools, environments
 - [Environments](docs/environments.md): where tools act, and writing an `Env` of your own, with a Docker container as the example
