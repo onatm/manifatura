@@ -7,7 +7,16 @@ use crate::env::Env;
 use crate::hook::HookEvent;
 use crate::hooks::{HookCx, Hooks};
 use crate::tool::Tool;
-use crate::types::Effort;
+use crate::types::{Effort, Message, ToolSpec};
+
+/// Counts tokens the provider hasn't: the messages after its last report, and a system prompt
+/// with its tools before the first. Set with [`Agent::estimator`].
+pub trait Estimator: Send + Sync {
+    /// The tokens of one message.
+    fn message(&self, message: &Message) -> u64;
+    /// The tokens of a system prompt and the tools sent with it.
+    fn prompt(&self, system: &str, tools: &[ToolSpec]) -> u64;
+}
 
 /// What an agent is: its instructions and tools, model settings, and the hooks that make up
 /// its behaviour. Everything that changes per step (dynamic tools, prompt changes) is a
@@ -22,6 +31,7 @@ pub struct Agent {
     pub(crate) reasoning: Option<Effort>,
     pub(crate) max_steps: Option<usize>,
     pub(crate) abort_grace: Option<std::time::Duration>,
+    pub(crate) estimator: Option<Arc<dyn Estimator>>,
     pub(crate) hooks: Hooks,
     pub(crate) env: Option<Arc<dyn Env>>,
     pub(crate) context_window: Option<u32>,
@@ -39,6 +49,7 @@ impl Agent {
             reasoning: None,
             max_steps: None,
             abort_grace: None,
+            estimator: None,
             hooks: Hooks::new(),
             env: None,
             context_window: None,
@@ -135,6 +146,16 @@ impl Agent {
     /// to return.
     pub fn abort_grace(mut self, wait: std::time::Duration) -> Self {
         self.abort_grace = Some(wait);
+        self
+    }
+
+    /// Counts the tokens no provider has reported yet: the messages since its last report,
+    /// and a prompt before the first. Context use (`context_tokens` in events, hooks and
+    /// [`SessionStatus`](crate::SessionStatus)) and where compaction cuts follow it. Unset,
+    /// nothing is estimated: context use is what the provider last reported.
+    /// `kit::tokens::Chars` is a ready-made one.
+    pub fn estimator(mut self, estimator: impl Estimator + 'static) -> Self {
+        self.estimator = Some(Arc::new(estimator));
         self
     }
 

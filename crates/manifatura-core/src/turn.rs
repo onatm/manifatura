@@ -9,7 +9,7 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 use crate::compact::{CompactCx, CompactPlan, CompactReport, Compactor};
-use crate::context::{INTERRUPTED, Live, prompt_tokens};
+use crate::context::{INTERRUPTED, Live};
 use crate::event::{Event, Outcome};
 use crate::hook::{self, CompactDecision, Next, Recover, ToolDecision};
 use crate::hooks::HookCx;
@@ -197,7 +197,7 @@ async fn body(
         let window = shared.window(&request.model);
         // Measured once: the estimate after the response needs it only if the provider
         // reports no usage.
-        let prompt = prompt_tokens(&request.system, &request.tools);
+        let prompt = shared.prompt_tokens(&request.system, &request.tools);
         live.prompt = Some(prompt);
         shared
             .emit(
@@ -205,7 +205,7 @@ async fn body(
                 Event::StepStarted {
                     turn: turn.into(),
                     step,
-                    context_tokens: live.estimate(prompt),
+                    context_tokens: live.estimate(shared.estimator(), prompt),
                     context_window: window,
                 },
             )
@@ -325,7 +325,7 @@ async fn body(
             .run(
                 hook::StepEnd {
                     usage: resp.usage,
-                    context_tokens: live.estimate(prompt),
+                    context_tokens: live.estimate(shared.estimator(), prompt),
                     context_window: window,
                 },
                 &cx,
@@ -625,8 +625,7 @@ async fn run_tools(
 /// The tool a call names (deferred tools included), and a JSON object input.
 fn resolve(call: ToolCall, tools: &[Tool]) -> Plan {
     let Some(tool) = tools.iter().find(|t| t.name() == call.name) else {
-        let mut known: Vec<&str> = tools.iter().map(|t| t.name()).collect();
-        known.truncate(30);
+        let known: Vec<&str> = tools.iter().map(|t| t.name()).collect();
         let msg = format!(
             "unknown tool `{}`; the tools are: {}",
             call.name,
@@ -917,8 +916,8 @@ pub(crate) async fn compact(
         return Err(Error::Failed("no model configured".into()));
     };
     let system = shared.agent.instructions.clone();
-    let prompt = prompt_tokens(&system, &[]);
-    let tokens_before = live.estimate(prompt);
+    let prompt = shared.prompt_tokens(&system, &[]);
+    let tokens_before = live.estimate(shared.estimator(), prompt);
     let mut report = CompactReport {
         summarized: false,
         tokens_before,
@@ -926,8 +925,8 @@ pub(crate) async fn compact(
     };
     let keep = compactor
         .keep_recent_tokens()
-        .min(live.messages_tokens() / 4);
-    let Some(cut) = live.cut_point(keep) else {
+        .min(live.messages_tokens(shared.estimator()) / 4);
+    let Some(cut) = live.cut_point(shared.estimator(), keep) else {
         return Ok(report);
     };
     let plan = CompactPlan {
@@ -978,7 +977,7 @@ pub(crate) async fn compact(
     )
     .await?;
     report.summarized = true;
-    report.tokens_after = live.estimate(prompt);
+    report.tokens_after = live.estimate(shared.estimator(), prompt);
     let cx = shared.cx(live, turn, None, abort);
     shared
         .hooks

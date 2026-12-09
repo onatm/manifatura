@@ -1486,7 +1486,9 @@ async fn status_estimates_the_context_as_a_step_would_before_any_reply() {
     let started = Arc::new(Mutex::new(None));
     let s2 = started.clone();
     let p = ScriptedProvider::new().text("ok");
-    let agent = Agent::new("Be brief.").tool(echo("echo"));
+    let agent = Agent::new("Be brief.")
+        .tool(echo("echo"))
+        .estimator(Quarters);
     let rt = runtime(&p, mem());
     let s = rt.session(&agent, SessionId::new());
     s.history().await.unwrap();
@@ -1498,12 +1500,10 @@ async fn status_estimates_the_context_as_a_step_would_before_any_reply() {
             *s2.lock().unwrap() = Some(context_tokens);
         }
     }
-    // The tools count before the first step too; an empty message adds only its framing.
+    // The tools count before the first step too; the step adds only the empty message.
     let step = started.lock().unwrap().unwrap();
-    assert!(
-        before > 0 && step >= before && step - before <= 8,
-        "{before} {step}"
-    );
+    assert!(before > 0, "{before}");
+    assert_eq!(step - before, Quarters.message(&Message::user("")));
 }
 
 #[tokio::test]
@@ -1880,12 +1880,26 @@ async fn runtime_hooks_apply_to_sessions_a_tool_opens() {
 
 // --- Compaction ---------------------------------------------------------------------------
 
+/// A token every four bytes of a message's JSON, and of a prompt with its tools, plus 4 a
+/// message.
+struct Quarters;
+
+impl Estimator for Quarters {
+    fn message(&self, m: &Message) -> u64 {
+        serde_json::to_string(m).unwrap().len() as u64 / 4 + 4
+    }
+    fn prompt(&self, system: &str, tools: &[ToolSpec]) -> u64 {
+        (system.len() + serde_json::to_string(tools).unwrap().len()) as u64 / 4
+    }
+}
+
 #[tokio::test]
 async fn compaction_never_runs_by_itself() {
     let p = ScriptedProvider::new()
         .fallback(|_| reply(vec![Content::text("word ".repeat(2_000))], StopReason::Stop));
     let rt = runtime(&p, mem());
-    let s = rt.session(&Agent::new("x").context_window(2_000), SessionId::new());
+    let agent = Agent::new("x").context_window(2_000).estimator(Quarters);
+    let s = rt.session(&agent, SessionId::new());
     for i in 0..5 {
         s.prompt(format!("turn {i}"))
             .await
@@ -1907,7 +1921,8 @@ async fn manual_compact_plans_with_pi_cut_rules_and_focus() {
         .text(&long)
         .text("3");
     let rt = runtime(&p, mem());
-    let s = rt.session(&Agent::new("x").tool(echo("a")), SessionId::new());
+    let agent = Agent::new("x").tool(echo("a")).estimator(Quarters);
+    let s = rt.session(&agent, SessionId::new());
     s.prompt("first").await.unwrap().wait().await.unwrap();
     s.prompt("second").await.unwrap().wait().await.unwrap();
     let c = Fixed::new("focused summary");

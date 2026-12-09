@@ -13,7 +13,7 @@ use tokio::sync::{OnceCell, broadcast, mpsc, oneshot};
 
 use crate::agent::Agent;
 use crate::compact::{CompactReport, Compactor};
-use crate::context::{Live, prompt_tokens};
+use crate::context::Live;
 use crate::env::{Env, no_env_arc};
 use crate::event::Event;
 use crate::hook::{self, HookEvent};
@@ -360,8 +360,10 @@ pub struct SessionStatus {
     pub session_reasoning: Option<Option<Effort>>,
     /// The session's label, if it has one.
     pub label: Option<String>,
-    /// Input tokens of the current context, as the next request would send it: measured by the
-    /// provider up to the last reply, estimated for what came after. The same number
+    /// Input tokens of the current context, as the next request would send it: what the
+    /// provider reported up to the last reply, and the agent's
+    /// [estimator](crate::Agent::estimator)'s count of what came after (nothing without one).
+    /// The same number
     /// [`Event::StepStarted`](crate::Event::StepStarted) gives.
     pub context_tokens: u64,
     /// The model's context window, when known.
@@ -593,6 +595,16 @@ impl Shared {
             .or_else(|| self.rt.provider.default_model())
     }
 
+    /// The agent's estimator, if it has one.
+    pub(crate) fn estimator(&self) -> Option<&dyn crate::Estimator> {
+        self.agent.estimator.as_deref()
+    }
+
+    /// The estimator's count of a system prompt and its tools; 0 without one.
+    pub(crate) fn prompt_tokens(&self, system: &str, tools: &[ToolSpec]) -> u64 {
+        self.estimator().map_or(0, |e| e.prompt(system, tools))
+    }
+
     pub(crate) fn window(&self, model: &str) -> Option<u32> {
         self.agent
             .context_window
@@ -618,9 +630,9 @@ impl Shared {
                 .filter(|t| !t.is_deferred())
                 .map(|t| t.spec().clone())
                 .collect();
-            prompt_tokens(&self.agent.instructions, &specs)
+            self.prompt_tokens(&self.agent.instructions, &specs)
         });
-        s.context_tokens = live.estimate(prompt);
+        s.context_tokens = live.estimate(self.estimator(), prompt);
     }
 
     pub(crate) fn cx(

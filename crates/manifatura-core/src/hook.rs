@@ -270,7 +270,8 @@ pub struct Response {
 pub struct StepEnd {
     /// Tokens the call used, as the provider reported them.
     pub usage: Usage,
-    /// Estimated input tokens of the context now, including the response.
+    /// Input tokens of the context now, including the response, as
+    /// [`SessionStatus::context_tokens`](crate::SessionStatus::context_tokens) counts them.
     pub context_tokens: u64,
     /// The model's context window, when known.
     pub context_window: Option<u32>,

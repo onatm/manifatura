@@ -308,6 +308,8 @@ async fn two_hundred_turns_stay_within_the_window_with_auto() {
     let agent = Agent::new("x")
         .tool(out)
         .context_window(WINDOW)
+        // The scripted provider reports no usage: context use is all estimated.
+        .estimator(kit::tokens::Chars)
         .hooks(compaction::trim_results(6_000, 600))
         .hooks(compaction::auto(0.7, Arc::new(kit::Summarizer::small())));
     let s = rt.session(&agent, SessionId::new());

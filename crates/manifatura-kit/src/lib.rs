@@ -18,6 +18,7 @@
 //! | [`Titler`] | Asks a model for a session's title from its first request, kept as its label |
 //! | [`task`] | The `task` tool: hands a self-contained task to a subagent in a child session |
 //! | [`agents`] | Agents written as Markdown files, and building an agent from another |
+//! | [`tokens::Chars`] | A token [`Estimator`](manifatura_core::Estimator) that counts characters |
 //!
 //! Order matters where bundles look at the same calls: add [`catalog`] before bundles that look
 //! at tool names, such as [`approve`], so they see the real tool rather than `run_tool`; add
@@ -46,6 +47,7 @@ mod retry;
 mod system_delta;
 pub mod task;
 pub mod title;
+pub mod tokens;
 mod tools;
 
 pub use approve::{

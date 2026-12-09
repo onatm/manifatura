@@ -10,8 +10,9 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::agent::Estimator;
 use crate::record::{Entry, Record};
-use crate::types::{Content, Effort, Message, Role, ToolSpec};
+use crate::types::{Content, Effort, Message, Role};
 
 pub(crate) const SUMMARY_PREFIX: &str =
     "The earlier part of this conversation was compacted. Summary of it:\n\n";
@@ -28,9 +29,6 @@ pub(crate) struct Live {
     pub messages: Vec<Message>,
     /// The entry id of each message; empty for messages the projection synthesised.
     pub ids: Vec<String>,
-    /// The estimated tokens of each message, kept as messages come and go, so measuring the
-    /// context never walks it.
-    tokens: Vec<u64>,
     pub state: Arc<BTreeMap<String, Value>>,
     pub model: Option<String>,
     /// The session's effort.
@@ -143,9 +141,7 @@ impl Live {
                 if let Some(i) = self.ids.iter().position(|id| id == first_kept) {
                     self.messages.drain(..i);
                     self.ids.drain(..i);
-                    self.tokens.drain(..i);
                     let head = Message::user(format!("{SUMMARY_PREFIX}{summary}"));
-                    self.tokens.insert(0, estimate_tokens(&head));
                     self.messages.insert(0, head);
                     self.ids.insert(0, e.id.clone());
                     self.summary = Some(summary.clone());
@@ -202,7 +198,6 @@ impl Live {
     }
 
     fn push(&mut self, message: Message, id: String) {
-        self.tokens.push(estimate_tokens(&message));
         self.messages.push(message);
         self.ids.push(id);
     }
@@ -212,7 +207,6 @@ impl Live {
     fn repair_dangling(&mut self) {
         let messages = std::mem::take(&mut self.messages);
         let ids = std::mem::take(&mut self.ids);
-        self.tokens.clear();
         let mut it = messages.into_iter().zip(ids).peekable();
         while let Some((m, id)) = it.next() {
             let calls = if m.role == Role::Assistant {
@@ -247,29 +241,32 @@ impl Live {
         }
     }
 
-    /// Estimated input tokens for a request whose system prompt and tools come to `prompt`
-    /// tokens (see [`prompt_tokens`]).
-    pub fn estimate(&self, prompt: u64) -> u64 {
-        debug_assert_eq!(self.tokens.len(), self.messages.len());
+    /// Input tokens for a request whose system prompt and tools come to `prompt` tokens: what
+    /// the provider last reported, and `estimator`'s count of the messages since. Without an
+    /// estimator, only what the provider reported.
+    pub fn estimate(&self, estimator: Option<&dyn Estimator>, prompt: u64) -> u64 {
+        let count = |messages: &[Message]| -> u64 {
+            estimator.map_or(0, |e| messages.iter().map(|m| e.message(m)).sum())
+        };
         if let Some((tokens, n)) = self.measured
             && n <= self.messages.len()
         {
-            return tokens + self.tokens[n..].iter().sum::<u64>();
+            return tokens + count(&self.messages[n..]);
         }
-        prompt + self.messages_tokens()
+        prompt + count(&self.messages)
     }
 
-    /// Estimated tokens of the messages alone.
-    pub fn messages_tokens(&self) -> u64 {
-        self.tokens.iter().sum()
+    /// `estimator`'s count of the messages alone; 0 without one.
+    pub fn messages_tokens(&self, estimator: Option<&dyn Estimator>) -> u64 {
+        estimator.map_or(0, |e| self.messages.iter().map(|m| e.message(m)).sum())
     }
 
     /// The index where the recent window starts: the suffix from it holds at least
     /// `keep_recent` tokens (or is the whole context).
-    fn recent_start(&self, keep_recent: u64) -> usize {
+    fn recent_start(&self, estimator: Option<&dyn Estimator>, keep_recent: u64) -> usize {
         let mut tokens = 0;
-        for i in (0..self.tokens.len()).rev() {
-            tokens += self.tokens[i];
+        for i in (0..self.messages.len()).rev() {
+            tokens += estimator.map_or(0, |e| e.message(&self.messages[i]));
             if tokens >= keep_recent {
                 return i;
             }
@@ -280,45 +277,14 @@ impl Live {
     /// Where a summary may end: the start of the recent window, moved back so it never
     /// separates tool results from the call that produced them. `None` when nothing before it
     /// is worth summarising.
-    pub fn cut_point(&self, keep_recent: u64) -> Option<usize> {
-        let mut cut = self.recent_start(keep_recent);
+    pub fn cut_point(&self, estimator: Option<&dyn Estimator>, keep_recent: u64) -> Option<usize> {
+        let mut cut = self.recent_start(estimator, keep_recent);
         while cut > 0 && self.messages[cut].role == Role::Tool {
             cut -= 1;
         }
         // Index 0 is the previous summary or the first message: summarising only it gains nothing.
         (cut >= 2 && !self.ids[cut].is_empty()).then_some(cut)
     }
-}
-
-/// Estimated tokens of a system prompt and the tools offered with it.
-pub(crate) fn prompt_tokens(system: &str, tools: &[ToolSpec]) -> u64 {
-    let tools: usize = tools
-        .iter()
-        .map(|t| t.name.len() + t.description.len() + t.input_schema.to_string().len())
-        .sum();
-    chars_to_tokens(system.len() + tools)
-}
-
-fn chars_to_tokens(chars: usize) -> u64 {
-    // About 3.5 characters per token for English, code and JSON alike, rounded up.
-    (chars as u64 * 2).div_ceil(7)
-}
-
-/// Estimated tokens of one message: about 3.5 characters per token, plus a little framing.
-pub fn estimate_tokens(m: &Message) -> u64 {
-    let chars: usize = m
-        .content
-        .iter()
-        .map(|c| match c {
-            Content::Text { text, .. } => text.len(),
-            Content::Thinking { text, .. } => text.len(),
-            Content::ToolCall { name, input, .. } => name.len() + input.to_string().len(),
-            Content::ToolResult { output, .. } => output.len(),
-            Content::Image { .. } => 6_000,
-            Content::EffortChange { .. } => 0,
-        })
-        .sum();
-    chars_to_tokens(chars) + 4
 }
 
 #[cfg(test)]
@@ -433,8 +399,38 @@ mod tests {
         ]);
         let live = Live::project(&entries);
         // The recent window starts at result "b"; the cut moves back to its call.
-        assert_eq!(live.cut_point(1_150), Some(3));
-        assert_eq!(live.cut_point(1_000_000), None);
+        assert_eq!(live.cut_point(Some(&Bytes), 4_000), Some(3));
+        assert_eq!(live.cut_point(Some(&Bytes), 1_000_000), None);
+    }
+
+    /// A token a byte of text or tool output.
+    struct Bytes;
+
+    impl Estimator for Bytes {
+        fn message(&self, m: &Message) -> u64 {
+            m.content
+                .iter()
+                .map(|c| match c {
+                    Content::Text { text, .. } => text.len() as u64,
+                    Content::ToolResult { output, .. } => output.len() as u64,
+                    _ => 0,
+                })
+                .sum()
+        }
+        fn prompt(&self, system: &str, _: &[crate::ToolSpec]) -> u64 {
+            system.len() as u64
+        }
+    }
+
+    #[test]
+    fn without_an_estimator_context_use_is_what_the_provider_reported() {
+        let mut live = Live::project(&chain(vec![msg(Message::user("go"))]));
+        assert_eq!(live.estimate(None, 0), 0);
+        assert_eq!(live.estimate(Some(&Bytes), 10), 12);
+        live.measured = Some((500, 1));
+        live.push(Message::assistant("done"), "b".into());
+        assert_eq!(live.estimate(None, 0), 500);
+        assert_eq!(live.estimate(Some(&Bytes), 10), 504);
     }
 
     #[test]

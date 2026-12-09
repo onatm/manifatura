@@ -6,10 +6,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+
+use crate::tokens::Chars;
 use futures_util::StreamExt;
 use manifatura_core::{
-    CompactCx, CompactPlan, Compactor, Content, ErrorKind, Hooks, Message, ModelRequest, Role,
-    StopReason, StreamEvent, estimate_tokens, hook,
+    CompactCx, CompactPlan, Compactor, Content, ErrorKind, Estimator, Hooks, Message, ModelRequest,
+    Role, StopReason, StreamEvent, hook,
 };
 
 /// Window assumed when neither the agent nor the provider knows one.
@@ -139,7 +141,8 @@ pub fn on_overflow(compactor: Arc<dyn Compactor>) -> Hooks {
 const OVERFLOW_TURN: &str = "compaction.overflow_turn";
 
 /// Compacts before the next model call once the context passes `threshold` of the window, for
-/// apps that want compaction to happen by itself.
+/// apps that want compaction to happen by itself. Context use is what the provider reported,
+/// plus the agent's [estimate](manifatura_core::Agent::estimator) of what it hasn't seen.
 pub fn auto(threshold: f32, compactor: Arc<dyn Compactor>) -> Hooks {
     Hooks::new().on(move |e: hook::StepEnd, cx| {
         let compactor = compactor.clone();
@@ -289,7 +292,7 @@ impl DropResults {
                     .filter(|&i| i >= boundary && i < newest);
 
                 let drop_at = |i: usize, messages: &mut Vec<Message>| -> u64 {
-                    let before = estimate_tokens(&messages[i]);
+                    let before = Chars.message(&messages[i]);
                     for c in &mut messages[i].content {
                         if let Content::ToolResult {
                             call_id,
@@ -302,7 +305,7 @@ impl DropResults {
                             *output = dropped(name, output.len());
                         }
                     }
-                    before.saturating_sub(estimate_tokens(&messages[i]))
+                    before.saturating_sub(Chars.message(&messages[i]))
                 };
                 // Everything before `end` is dropped as it was in the last request.
                 let end = through.map_or(boundary, |i| i + 1);
@@ -319,7 +322,7 @@ impl DropResults {
                     .iter()
                     .map(|t| serde_json::to_string(t.spec()).map_or(0, |s| s.len() as u64 / 4))
                     .sum();
-                let mut tokens = overhead + messages.iter().map(estimate_tokens).sum::<u64>();
+                let mut tokens = overhead + messages.iter().map(|m| Chars.message(m)).sum::<u64>();
                 if tokens as f64 > window * f64::from(policy.ceiling) {
                     let goal = (window * f64::from(policy.floor)) as u64;
                     let mut point = None;
@@ -382,7 +385,7 @@ const TRIM_MARK: &str = "[tool output trimmed";
 fn recent_start(messages: &[Message], keep_recent: u64) -> usize {
     let mut tokens = 0;
     for i in (0..messages.len()).rev() {
-        tokens += estimate_tokens(&messages[i]);
+        tokens += Chars.message(&messages[i]);
         if tokens >= keep_recent {
             return i;
         }

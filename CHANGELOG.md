@@ -16,6 +16,8 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `hook::Next::FollowUp` is renamed `Next::Continue`.
 - `Session::steer` returns `Option<Steered>`, naming the steer's id and the turn that took it, in place of `bool`.
 - `Agent::max_steps` is unset by default, with no limit, instead of 50. An agent that wants one sets it.
+- Core no longer estimates tokens by itself. Context use (`context_tokens` in events, hooks and `SessionStatus`, and compaction's token counts and cut) is what the provider last reported, plus the count of an `Estimator` the agent supplies with `Agent::estimator`; without one, nothing is added. `estimate_tokens` is gone; `kit::tokens::Chars` is the 3.5-characters-a-token estimate it made.
+- An unknown tool's error lists every tool the model may call, not the first 30.
 - `Agent::max_steps` counts model calls since the last prompt or `Session::steer`, not per turn: a turn a person keeps steering no longer runs out of steps. `HookCx::steer` and `Next::Continue` don't start the count again, so a hook that keeps a turn going still ends at the limit.
 - A model call a `ModelError` hook retries counts toward `max_steps`, which now bounds a hook that always retries; the fixed cap of 8 retries is gone. At the limit, the turn fails with the model's error.
 - A reply cut off at the output token limit in the middle of a tool call is a failed model call, `ErrorKind::OutputLimit`, which reaches `ModelError` hooks; with none, the turn fails. Before, its calls were answered with a fixed message asking the model to retry with a smaller call. Nothing of the reply is recorded, so a retry, perhaps with a higher `max_tokens`, sends the same request.
@@ -49,6 +51,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 #### Added
 
 - `kit::retry()` and `kit::Retry`: a `ModelError` hook that retries rate limits, the provider failing on its side and network failures, whether the request failed or the stream broke mid-reply (three retries from about 2 s by default). Waits are jittered, honour the provider's `retry_after` up to the longest wait, and an abort during one ends the turn.
+- `tokens::Chars`: a token `Estimator` that counts about 3.5 characters a token, for `Agent::estimator`. `compaction` counts with it.
 
 ### manifatura-tools
 
