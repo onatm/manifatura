@@ -21,7 +21,7 @@ serde_norway.workspace = true
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 
 [dev-dependencies]
-manifatura-core = { workspace = true, features = ["testing"] }
+manifatura-testing.workspace = true
 schemars.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }
 

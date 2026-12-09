@@ -11,8 +11,8 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::report::{Check, Outcome, Report, ensure, ensure_eq};
-use crate::env::{Env, ExecSpec, FileKind, Process, SpawnSpec, TtySize};
+use crate::report::{Check, Outcome, Report, ensure, ensure_eq};
+use manifatura_core::{Env, ExecSpec, FileKind, Process, SpawnSpec, TtySize};
 
 /// A new env for one check, and anything to keep alive until the check ends: a temporary
 /// directory, a container.
@@ -54,7 +54,7 @@ impl std::fmt::Debug for Fresh {
 ///
 /// ```no_run
 /// # async fn f() {
-/// use manifatura_core::testing::{EnvChecks, Fresh, MemoryEnv};
+/// use manifatura_testing::{EnvChecks, Fresh, MemoryEnv};
 ///
 /// EnvChecks::new(|| async { Fresh::new(MemoryEnv::new("/w")) })
 ///     .without_commands()
@@ -296,7 +296,7 @@ async fn describe_is_not_empty(env: Arc<dyn Env>) -> Outcome {
 
 async fn a_local_envs_paths_are_on_this_machine(env: Arc<dyn Env>) -> Outcome {
     if !env.is_local() {
-        return Err(super::report::Fail::Skipped("the env is not local".into()));
+        return Err(crate::report::Fail::Skipped("the env is not local".into()));
     }
     env.write(Path::new("local.txt"), b"here").await?;
     let path = env.cwd().join("local.txt");

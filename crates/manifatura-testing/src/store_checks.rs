@@ -6,9 +6,9 @@ use std::sync::Arc;
 use futures_util::future::{BoxFuture, join_all};
 use serde_json::json;
 
-use super::report::{Check, Fail, Outcome, Report, ensure, ensure_eq};
-use crate::record::{Entry, Lineage, Origin, Record, SessionId, Store, StoreError};
-use crate::types::{Content, Message, ModelCall, Role, Timing, Usage};
+use crate::report::{Check, Fail, Outcome, Report, ensure, ensure_eq};
+use manifatura_core::{Content, Message, ModelCall, Role, Timing, Usage};
+use manifatura_core::{Entry, Lineage, Record, SessionId, Store, StoreError};
 
 /// Opens a handle on the storage of one check.
 type Open = Arc<dyn Fn() -> Arc<dyn Store> + Send + Sync>;
@@ -21,7 +21,7 @@ type Open = Arc<dyn Fn() -> Arc<dyn Store> + Send + Sync>;
 /// # async fn f() {
 /// use std::sync::Arc;
 ///
-/// use manifatura_core::testing::StoreChecks;
+/// use manifatura_testing::StoreChecks;
 /// use manifatura_core::{MemoryStore, Store};
 ///
 /// StoreChecks::new(|| {
@@ -149,7 +149,7 @@ fn header(agent: &str) -> Entry {
     Entry::new(
         None,
         Record::Header {
-            v: crate::record::RECORD_VERSION,
+            v: manifatura_core::RECORD_VERSION,
             agent: agent.into(),
             lineage: None,
         },
@@ -169,6 +169,11 @@ fn session(n: usize) -> Vec<Entry> {
         ));
     }
     entries
+}
+
+/// A lineage from its stored form, the only way to build one outside core.
+fn lineage(value: serde_json::Value) -> Lineage {
+    serde_json::from_value(value).expect("a lineage in its stored form")
 }
 
 fn label(name: &str) -> Entry {
@@ -200,15 +205,15 @@ async fn every_record_comes_back_unchanged(open: Open) -> Outcome {
     let h = Entry::new(
         None,
         Record::Header {
-            v: crate::record::RECORD_VERSION,
+            v: manifatura_core::RECORD_VERSION,
             agent: "agent".into(),
-            lineage: Some(Lineage {
-                parent: SessionId::from("parent"),
-                root: SessionId::from("root"),
-                depth: 2,
-                origin: Origin::Tool { call: "c1".into() },
-                turn: Some("t1".into()),
-            }),
+            lineage: Some(lineage(json!({
+                "parent": "parent",
+                "root": "root",
+                "depth": 2,
+                "origin": {"from": "tool", "call": "c1"},
+                "turn": "t1",
+            }))),
         },
     );
     let assistant = Message::new(
@@ -320,17 +325,16 @@ async fn list_gives_every_session_with_its_agent_label_and_lineage(open: Open) -
     first.push(label("Renamed"));
     store.append(&a, &first).await?;
     store.append(&b, &session(1)).await?;
-    let lineage = Lineage {
-        parent: a.clone(),
-        root: a.clone(),
-        depth: 1,
-        origin: Origin::App,
-        turn: None,
-    };
+    let lineage = lineage(json!({
+        "parent": "a",
+        "root": "a",
+        "depth": 1,
+        "origin": {"from": "app"},
+    }));
     let h = Entry::new(
         None,
         Record::Header {
-            v: crate::record::RECORD_VERSION,
+            v: manifatura_core::RECORD_VERSION,
             agent: "helper".into(),
             lineage: Some(lineage.clone()),
         },

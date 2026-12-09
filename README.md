@@ -82,7 +82,7 @@ manifatura needs Rust 1.91 or newer. `Local` runs commands on Unix: Linux and ma
 | `fetch` | no | `manifatura::tools::fetch`: `web_fetch`, a web page as Markdown, public hosts only, asking before a redirect to another host |
 | `mcp` | no | `manifatura::mcp`: MCP servers' tools, over stdio or HTTP |
 | `mcp-oauth` | no | `manifatura::mcp::oauth`: signing in to MCP servers that ask for OAuth |
-| `testing` | no | `manifatura::testing`: a scripted provider, a failing store and misbehaving tools for tests |
+| `testing` | no | `manifatura::testing`: a scripted provider, a failing store, an in-memory env, misbehaving tools, and conformance checks for envs and stores |
 
 `manifatura::prelude` brings in the names most programs use, and follows the features: with `skills`, `SystemPrompt` gains `skills(&set)`.
 
@@ -142,6 +142,7 @@ Hooks registered on the runtime run before the agent's own, each in the order ad
 | [`manifatura-sandbox`](https://docs.rs/manifatura-sandbox) | A sandboxed env: commands under macOS Seatbelt or Linux bubblewrap |
 | [`manifatura-tools`](https://docs.rs/manifatura-tools) | File tools, managed shell commands, script tools and `Local` |
 | [`manifatura-mcp`](https://docs.rs/manifatura-mcp) | MCP servers' tools, over stdio or streamable HTTP |
+| [`manifatura-testing`](https://docs.rs/manifatura-testing) | Test helpers: a scripted provider, a failing store, an in-memory env, and conformance checks for envs and stores |
 
 ## Documentation
 

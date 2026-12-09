@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 
-use crate::env::{DirEntry, Env, ExecSpec, FileKind, Process, Stat};
+use manifatura_core::{DirEntry, Env, ExecSpec, FileKind, Process, Stat};
 
 /// An operation of an [`Env`], for [`MemoryEnv::fail`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +36,7 @@ pub enum EnvOp {
 /// `exec` refuses with [`io::ErrorKind::Unsupported`], and `is_local` is false.
 ///
 /// ```
-/// use manifatura_core::testing::MemoryEnv;
+/// use manifatura_testing::MemoryEnv;
 ///
 /// let env = MemoryEnv::new("/repo").file("src/main.rs", "fn main() {}").dir("target");
 /// assert_eq!(env.read_text("/repo/src/main.rs").as_deref(), Some("fn main() {}"));
@@ -357,7 +357,7 @@ mod tests {
 
     #[tokio::test]
     async fn keeps_the_env_contract_for_files() {
-        super::super::EnvChecks::new(|| async { super::super::Fresh::new(MemoryEnv::new("/w")) })
+        crate::EnvChecks::new(|| async { crate::Fresh::new(MemoryEnv::new("/w")) })
             .without_commands()
             .without_spawn()
             .run()

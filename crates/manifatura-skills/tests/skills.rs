@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use manifatura_core::testing::{MemoryEnv, ScriptedProvider};
 use manifatura_core::*;
 use manifatura_kit::compaction;
 use manifatura_kit::context::SystemPrompt;
 use manifatura_skills::{SKILL_TOOL, Skill, SkillSet, Skills, Source, SystemPromptExt, Visibility};
+use manifatura_testing::{MemoryEnv, ScriptedProvider};
 use serde_json::json;
 
 /// An env with `entries` by absolute path; a path ending in `/` is an empty directory.

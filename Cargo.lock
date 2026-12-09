@@ -885,6 +885,7 @@ dependencies = [
  "manifatura-skills",
  "manifatura-snapshots",
  "manifatura-store",
+ "manifatura-testing",
  "manifatura-tools",
  "schemars",
  "serde_json",
@@ -912,7 +913,7 @@ version = "0.11.0"
 dependencies = [
  "async-trait",
  "futures-util",
- "manifatura-core",
+ "manifatura-testing",
  "schemars",
  "serde",
  "serde_json",
@@ -936,6 +937,7 @@ dependencies = [
  "async-trait",
  "futures-util",
  "manifatura-core",
+ "manifatura-testing",
  "schemars",
  "serde",
  "serde_json",
@@ -962,6 +964,7 @@ version = "0.11.0"
 dependencies = [
  "manifatura-core",
  "manifatura-kit",
+ "manifatura-testing",
  "serde",
  "serde_json",
  "tokio",
@@ -989,6 +992,7 @@ version = "0.11.0"
 dependencies = [
  "async-trait",
  "manifatura-core",
+ "manifatura-testing",
  "manifatura-tools",
  "tokio",
 ]
@@ -1000,6 +1004,7 @@ dependencies = [
  "async-trait",
  "manifatura-core",
  "manifatura-kit",
+ "manifatura-testing",
  "serde",
  "serde_json",
  "serde_norway",
@@ -1011,6 +1016,7 @@ name = "manifatura-snapshots"
 version = "0.11.0"
 dependencies = [
  "manifatura-core",
+ "manifatura-testing",
  "manifatura-tools",
  "serde_json",
  "tokio",
@@ -1021,6 +1027,18 @@ name = "manifatura-store"
 version = "0.11.0"
 dependencies = [
  "async-trait",
+ "manifatura-core",
+ "manifatura-testing",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "manifatura-testing"
+version = "0.11.0"
+dependencies = [
+ "async-trait",
+ "futures-util",
  "manifatura-core",
  "serde_json",
  "tokio",
@@ -1037,6 +1055,7 @@ dependencies = [
  "libc",
  "manifatura-core",
  "manifatura-sandbox",
+ "manifatura-testing",
  "portable-pty",
  "regex",
  "reqwest",

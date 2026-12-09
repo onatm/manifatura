@@ -10,7 +10,7 @@ use futures_util::future::BoxFuture;
 /// How long one check may take before it fails as hung.
 pub(crate) const CHECK_LIMIT: Duration = Duration::from_secs(30);
 
-/// What a run of [`EnvChecks`](super::EnvChecks) or [`StoreChecks`](super::StoreChecks) found:
+/// What a run of [`EnvChecks`](crate::EnvChecks) or [`StoreChecks`](crate::StoreChecks) found:
 /// each check passed, failed or was skipped.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
@@ -88,7 +88,7 @@ impl Report {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(panic)) => Err(Fail::Failed(format!(
                 "panicked: {}",
-                crate::hooks::panic_message(panic.as_ref())
+                panic_message(panic.as_ref())
             ))),
             Err(_) => Err(Fail::Failed(format!(
                 "did not finish within {}s",
@@ -103,6 +103,17 @@ impl Report {
             }),
             Err(Fail::Skipped(reason)) => self.skip(check, reason),
         }
+    }
+}
+
+/// A panic's message, when it has one.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "a panic with no message".to_string()
     }
 }
 
@@ -133,7 +144,7 @@ pub(crate) type Check<T> = fn(T) -> BoxFuture<'static, Outcome>;
 macro_rules! ensure {
     ($cond:expr, $($msg:tt)+) => {
         if !$cond {
-            return Err($crate::testing::report::Fail::Failed(format!($($msg)+)));
+            return Err($crate::report::Fail::Failed(format!($($msg)+)));
         }
     };
 }
@@ -143,7 +154,7 @@ macro_rules! ensure_eq {
     ($left:expr, $right:expr, $what:expr) => {{
         let (left, right) = (&$left, &$right);
         if left != right {
-            return Err($crate::testing::report::Fail::Failed(format!(
+            return Err($crate::report::Fail::Failed(format!(
                 "{}: got {:?}, expected {:?}",
                 $what, left, right
             )));

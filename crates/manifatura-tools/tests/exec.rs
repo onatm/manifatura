@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use manifatura_core::testing::ScriptedProvider;
 use manifatura_core::{Agent, Env, Message, Runtime, SessionId, Tool, ToolCx, ToolResult};
+use manifatura_testing::ScriptedProvider;
 use manifatura_tools::Local;
 use manifatura_tools::exec::{Exec, ExecEvent, is_escalation};
 use serde_json::{Value, json};

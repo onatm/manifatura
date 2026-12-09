@@ -191,7 +191,7 @@ pub struct DirEntry {
 /// outside world only through it, so the same tools run locally, in a sandbox or on a remote
 /// host.
 ///
-/// `testing::EnvChecks` (the `testing` feature) checks that an implementation keeps what these
+/// `EnvChecks`, in the `manifatura-testing` crate, checks that an implementation keeps what these
 /// docs promise.
 #[async_trait]
 pub trait Env: Send + Sync {

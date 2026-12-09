@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
-use manifatura_core::testing::ScriptedProvider;
 use manifatura_core::*;
+use manifatura_testing::ScriptedProvider;
 use manifatura_tools::fetch::{Redirect, WebFetch};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

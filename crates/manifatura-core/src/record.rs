@@ -353,7 +353,7 @@ impl From<serde_json::Error> for StoreError {
 /// Where sessions are kept, as append-only lists of entries.
 ///
 /// It takes every [path-safe](SessionId::is_path_safe) id, and may refuse others with an
-/// error. `testing::StoreChecks` (the `testing` feature) checks that an implementation keeps
+/// error. `StoreChecks`, in the `manifatura-testing` crate, checks that an implementation keeps
 /// what these docs promise.
 #[async_trait]
 pub trait Store: Send + Sync {

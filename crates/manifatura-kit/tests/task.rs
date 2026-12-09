@@ -3,10 +3,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use manifatura_core::testing::ScriptedProvider;
 use manifatura_core::*;
 use manifatura_kit::agents::{Definition, keep_tools};
 use manifatura_kit::task::{CUSTOM_KIND, Subagent, TASK_TOOL, Task, parent};
+use manifatura_testing::ScriptedProvider;
 use serde_json::{Value, json};
 
 /// A tool that marks `approval.grep` as always allowed, as an approval hook would.
@@ -242,7 +242,7 @@ async fn a_child_that_runs_out_of_steps_reports_what_it_had() {
             TASK_TOOL,
             json!({"agent": "explore", "prompt": "Grant grep"}),
         )
-        .respond(testing::reply(
+        .respond(manifatura_testing::reply(
             vec![
                 Content::text("Halfway there."),
                 Content::ToolCall {
@@ -370,7 +370,7 @@ async fn aborting_the_parent_aborts_the_child() {
     let provider = ScriptedProvider::new()
         .call(TASK_TOOL, json!({"agent": "explore", "prompt": "Wait"}))
         .call("wait", json!({}))
-        .fallback(|_| testing::reply(vec![Content::text("late")], StopReason::Stop));
+        .fallback(|_| manifatura_testing::reply(vec![Content::text("late")], StopReason::Stop));
     let wait = Tool::new("wait", "Waits until aborted.").run_json(
         json!({"type": "object"}),
         |_input: Value, cx: ToolCx| async move {
@@ -799,7 +799,7 @@ async fn a_child_that_panics_gives_the_parent_an_error() {
 
 #[tokio::test]
 async fn a_child_whose_store_fails_gives_the_parent_an_error_and_leaves_its_session_alone() {
-    let store = Arc::new(testing::FailingStore::new(MemoryStore::new()));
+    let store = Arc::new(manifatura_testing::FailingStore::new(MemoryStore::new()));
     store.break_where(|id| id.as_str().contains(".explore-"));
     // The child fails as it starts, before asking the model anything.
     let (is_error, output, reply) = parent_after_child(|p| p, store.clone()).await;

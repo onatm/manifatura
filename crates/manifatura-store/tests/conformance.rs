@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use manifatura_core::Store;
-use manifatura_core::testing::StoreChecks;
 use manifatura_store::JsonlStore;
+use manifatura_testing::StoreChecks;
 
 /// A new, empty directory, removed when the last handle on it is dropped.
 struct TempDir(PathBuf);
