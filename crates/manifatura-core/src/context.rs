@@ -16,8 +16,8 @@ use crate::types::{Content, Effort, Message, Role, ToolSpec};
 pub(crate) const SUMMARY_PREFIX: &str =
     "The earlier part of this conversation was compacted. Summary of it:\n\n";
 
-pub(crate) const INTERRUPTED: &str = "No result was recorded for this call: the process stopped \
-during the tool batch. It may have partially run; check its effects before retrying.";
+pub(crate) const INTERRUPTED: &str = "No result was recorded for this call: it was interrupted \
+before it finished. It may have partially run; check its effects before retrying.";
 
 /// A session's effort choice: `None` until it makes one, `Some(None)` for the model's default.
 type Choice = Option<Option<Effort>>;

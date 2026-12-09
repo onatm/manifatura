@@ -82,7 +82,7 @@ manifatura needs Rust 1.91 or newer. `Local` runs commands on Unix: Linux and ma
 | `fetch` | no | `manifatura::tools::fetch`: `web_fetch`, a web page as Markdown, public hosts only, asking before a redirect to another host |
 | `mcp` | no | `manifatura::mcp`: MCP servers' tools, over stdio or HTTP |
 | `mcp-oauth` | no | `manifatura::mcp::oauth`: signing in to MCP servers that ask for OAuth |
-| `testing` | no | `manifatura::testing`: a scripted provider for tests |
+| `testing` | no | `manifatura::testing`: a scripted provider, a failing store and misbehaving tools for tests |
 
 `manifatura::prelude` brings in the names most programs use, and follows the features: with `skills`, `SystemPrompt` gains `skills(&set)`.
 

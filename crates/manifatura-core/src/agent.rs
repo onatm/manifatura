@@ -21,6 +21,7 @@ pub struct Agent {
     pub(crate) max_tokens: Option<u32>,
     pub(crate) reasoning: Option<Effort>,
     pub(crate) max_steps: usize,
+    pub(crate) abort_grace: std::time::Duration,
     pub(crate) hooks: Hooks,
     pub(crate) env: Option<Arc<dyn Env>>,
     pub(crate) context_window: Option<u32>,
@@ -37,6 +38,7 @@ impl Agent {
             max_tokens: None,
             reasoning: None,
             max_steps: 50,
+            abort_grace: std::time::Duration::from_secs(2),
             hooks: Hooks::new(),
             env: None,
             context_window: None,
@@ -118,9 +120,19 @@ impl Agent {
         self
     }
 
-    /// Model calls allowed per turn before it fails (default 50).
+    /// Model calls allowed since the last prompt or [`Session::steer`](crate::Session::steer)
+    /// before the turn fails (default 50). Hooks keeping a turn going, and retries, count
+    /// toward it.
     pub fn max_steps(mut self, n: usize) -> Self {
         self.max_steps = n.max(1);
+        self
+    }
+
+    /// How long an aborted turn waits for its running tool calls to stop (default 2 s). A
+    /// call still running then is recorded as interrupted and its future dropped; whatever it
+    /// started outside that future, such as a process, may still be running.
+    pub fn abort_grace(mut self, wait: std::time::Duration) -> Self {
+        self.abort_grace = wait;
         self
     }
 

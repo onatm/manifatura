@@ -28,10 +28,14 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `Session::steer_turn(turn, text)`: steers only the turn it names, so a client that steers what it saw running can't reach a later turn.
 - `testing::ScriptedProvider` can fail on purpose: `breaks_after(text, error)` streams text and then breaks, `ends_after(text)` ends without a final response, and `hangs()` never answers until the call is aborted.
 - `testing::FailingStore` wraps a store and fails when told to: the next append of a batch, after keeping part of it (`fail_next_append`), or every append and load of one session (`break_session`).
+- `testing::tools`: `panics`, `ignores_abort` and `waits_for_abort`, tools that misbehave on purpose.
+- `Agent::abort_grace(wait)`: how long an aborted turn waits for its running tool calls (default 2 s). A call still running then is recorded as interrupted and dropped, so a tool that ignores its abort no longer holds the turn.
 
 #### Fixed
 
 - A turn a hook failed with `HookCx::fail` and then aborted, to stop a running call, ended as aborted and lost the reason. It now fails with the reason.
+- A hook that panicked outside a turn (`SessionStart`, or while compacting) stopped the session's worker, and every call after failed with `Error::Closed`, saying nothing of why. The session now closes with `Error::Failed` naming the hook and its message, for every call after.
+- A hook that panicked in a turn failed it with "internal error: the turn panicked". The reason now names the hook and its message.
 
 ### manifatura-providers
 

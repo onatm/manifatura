@@ -9,7 +9,7 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 use crate::compact::{CompactCx, CompactPlan, CompactReport, Compactor};
-use crate::context::{Live, prompt_tokens};
+use crate::context::{INTERRUPTED, Live, prompt_tokens};
 use crate::event::{Event, Outcome};
 use crate::hook::{self, CompactDecision, Next, Recover, ToolDecision};
 use crate::hooks::HookCx;
@@ -694,10 +694,18 @@ async fn run_one(
         )
         .await;
     let started = std::time::Instant::now();
-    let r = AssertUnwindSafe(tool.call(call.input.clone(), tcx))
-        .catch_unwind()
-        .await
-        .unwrap_or_else(|_| ToolResult::error("the tool panicked"));
+    let abort = cx.abort.clone();
+    let grace = shared.agent.abort_grace;
+    let r = tokio::select! {
+        r = AssertUnwindSafe(tool.call(call.input.clone(), tcx)).catch_unwind() => {
+            r.unwrap_or_else(|_| ToolResult::error("the tool panicked"))
+        }
+        // A tool that doesn't stop when the turn is aborted doesn't hold the turn.
+        _ = async {
+            abort.aborted().await;
+            tokio::time::sleep(grace).await;
+        } => ToolResult::error(INTERRUPTED),
+    };
     // How long it ran: not the time its hooks took to answer, such as a person approving.
     let ran_ms = (started.elapsed().as_millis() as u64)
         .saturating_sub(waited.load(std::sync::atomic::Ordering::Relaxed));

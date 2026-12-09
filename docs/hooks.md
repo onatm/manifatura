@@ -104,6 +104,8 @@ The second argument, `HookCx`, reads the session and asks the loop for changes:
 
 Changes are applied at the loop's next safe point: before a model call or at the end of the turn, never between a tool call and its result.
 
+A hook that panics in a turn fails it, with a reason that names the hook (`a Step hook panicked: …`), and the session goes on. One that panics outside a turn (`SessionStart`, or while compacting) closes the session: every call after fails with the same reason.
+
 ## Bundles
 
 A bundle of behaviour is a function returning `Hooks`, added with `.hooks(…)` on an agent or a runtime:

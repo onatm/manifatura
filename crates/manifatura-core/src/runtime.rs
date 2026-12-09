@@ -17,7 +17,7 @@ use crate::context::{Live, prompt_tokens};
 use crate::env::{Env, no_env_arc};
 use crate::event::Event;
 use crate::hook::{self, HookEvent};
-use crate::hooks::{HookCx, Hooks, Ops};
+use crate::hooks::{HookCx, HookPanicked, Hooks, Ops, panic_message};
 use crate::provider::{Abort, Provider};
 use crate::record::{
     Entry, Lineage, MemoryStore, Origin, RECORD_VERSION, Record, SessionId, Store, StoreError,
@@ -1067,7 +1067,14 @@ impl Turn {
 
 async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
     let mut live: Option<Live> = None;
+    // Set when a hook panicked outside a turn: the session is closed, and every job after
+    // fails with this reason.
+    let mut closed: Option<String> = None;
     while let Some(job) = rx.recv().await {
+        if let Some(reason) = &closed {
+            job.fail(Error::Failed(reason.clone()));
+            continue;
+        }
         if let Err(e) = shared.init().await {
             job.fail(e);
             continue;
@@ -1078,9 +1085,19 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
             shared.publish_status(&l);
             let abort = Abort::new();
             let cx = shared.cx(&l, None, None, &abort);
-            shared.hooks.run(hook::SessionStart { resumed }, &cx).await;
-            // A failure here surfaces with the job's own store access.
-            let _ = turn::flush(&shared, &mut l, None, &abort).await;
+            let started = AssertUnwindSafe(async {
+                shared.hooks.run(hook::SessionStart { resumed }, &cx).await;
+                // A failure here surfaces with the job's own store access.
+                let _ = turn::flush(&shared, &mut l, None, &abort).await;
+            })
+            .catch_unwind()
+            .await;
+            if let Err(payload) = started {
+                let reason = closing(payload.as_ref());
+                job.fail(Error::Failed(reason.clone()));
+                closed = Some(reason);
+                continue;
+            }
             live = Some(l);
         }
         let live = live.as_mut().unwrap();
@@ -1102,8 +1119,14 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
                 let result = AssertUnwindSafe(turn::run(&shared, live, &job))
                     .catch_unwind()
                     .await
-                    .unwrap_or_else(|_| {
-                        Err(Error::Failed("internal error: the turn panicked".into()))
+                    .unwrap_or_else(|payload| {
+                        let why = panic_message(payload.as_ref());
+                        // A hook's panic says which hook; anything else is the loop's own.
+                        Err(Error::Failed(if payload.is::<HookPanicked>() {
+                            why
+                        } else {
+                            format!("internal error: the turn panicked: {why}")
+                        }))
                     });
                 if let Some(linked) = linked {
                     linked.abort();
@@ -1119,13 +1142,27 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
                 done,
             } => {
                 let abort = Abort::new();
-                let mut r = turn::compact(&shared, live, compactor, focus, None, &abort).await;
-                if let Err(e) = turn::flush(&shared, live, None, &abort).await
-                    && r.is_ok()
-                {
-                    r = Err(e);
+                let compacted = AssertUnwindSafe(async {
+                    let mut r = turn::compact(&shared, live, compactor, focus, None, &abort).await;
+                    if let Err(e) = turn::flush(&shared, live, None, &abort).await
+                        && r.is_ok()
+                    {
+                        r = Err(e);
+                    }
+                    r
+                })
+                .catch_unwind()
+                .await;
+                match compacted {
+                    Ok(r) => {
+                        let _ = done.send(r);
+                    }
+                    Err(payload) => {
+                        let reason = closing(payload.as_ref());
+                        let _ = done.send(Err(Error::Failed(reason.clone())));
+                        closed = Some(reason);
+                    }
                 }
-                let _ = done.send(r);
             }
             Job::Branch { leaf, done } => {
                 let _ = done.send(branch(&shared, live, leaf).await);
@@ -1150,6 +1187,11 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
     if shared.claimed.swap(false, Ordering::SeqCst) {
         shared.rt.store.release(&shared.id).await;
     }
+}
+
+/// The reason a session closes after a panic outside a turn.
+fn closing(payload: &(dyn std::any::Any + Send)) -> String {
+    format!("the session closed: {}", panic_message(payload))
 }
 
 /// Moves the session to `leaf`, recorded so that reopening it goes on from there too.

@@ -368,7 +368,7 @@ async fn reload_restores_history_and_state_and_repairs_dangling_calls() {
     assert_eq!(repaired.role, Role::Tool);
     assert!(matches!(
         &repaired.content[0],
-        Content::ToolResult { is_error: true, output, .. } if output.contains("stopped")
+        Content::ToolResult { is_error: true, output, .. } if output.contains("interrupted")
     ));
     assert_eq!(msgs.last().unwrap().text(), "three");
 }
@@ -2448,4 +2448,198 @@ async fn a_hook_that_fails_and_aborts_the_turn_keeps_its_reason() {
         matches!(&r, Err(Error::Failed(reason)) if reason == "access revoked"),
         "{r:?}"
     );
+}
+
+// Tools that fail on purpose.
+
+/// The results the session recorded for its tool calls, in order.
+async fn results(s: &Session) -> Vec<(bool, String)> {
+    s.history()
+        .await
+        .unwrap()
+        .iter()
+        .flat_map(|m| m.content.clone())
+        .filter_map(|c| match c {
+            Content::ToolResult {
+                output, is_error, ..
+            } => Some((is_error, output)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_tool_that_panics_gives_an_error_result_and_the_turn_goes_on() {
+    let p = ScriptedProvider::new()
+        .call("broken", json!({}))
+        .text("carried on");
+    let rt = runtime(&p, mem());
+    let s = rt.session(
+        &Agent::new("x").tool(testing::tools::panics("broken")),
+        SessionId::new(),
+    );
+    let r = s.prompt("go").await.unwrap().wait().await.unwrap();
+    assert_eq!(r.text, "carried on");
+    assert_eq!(results(&s).await, [(true, "the tool panicked".to_string())]);
+}
+
+#[tokio::test]
+async fn a_tool_that_ignores_the_abort_doesnt_hold_the_turn() {
+    let p = ScriptedProvider::new().call("stuck", json!({}));
+    let rt = runtime(&p, mem());
+    let agent = Agent::new("x")
+        .tool(testing::tools::ignores_abort(
+            "stuck",
+            Duration::from_secs(600),
+        ))
+        .abort_grace(Duration::from_millis(50));
+    let s = rt.session(&agent, SessionId::new());
+    let mut turn = s.prompt("go").await.unwrap();
+    let r = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(e) = turn.next_event().await {
+            if matches!(e, Event::ActionStarted { .. }) {
+                turn.abort();
+            }
+        }
+        turn.wait().await
+    })
+    .await
+    .expect("the turn ended within the grace period");
+    assert!(matches!(r, Err(Error::Aborted)), "{r:?}");
+    let recorded = results(&s).await;
+    assert_eq!(recorded.len(), 1);
+    assert!(
+        recorded[0].0 && recorded[0].1.contains("interrupted"),
+        "{recorded:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_abort_during_a_parallel_batch_keeps_what_finished_and_marks_the_rest() {
+    let quick =
+        Tool::new("quick", "quick").run_json(json!({"type":"object"}), |_, _| async { Ok("done") });
+    let p = ScriptedProvider::new().calls(&[
+        ("quick", json!({})),
+        ("polite", json!({})),
+        ("stuck", json!({})),
+    ]);
+    let rt = runtime(&p, mem());
+    let agent = Agent::new("x")
+        .tool(quick)
+        .tool(testing::tools::waits_for_abort("polite"))
+        .tool(testing::tools::ignores_abort(
+            "stuck",
+            Duration::from_secs(600),
+        ))
+        .abort_grace(Duration::from_millis(50));
+    let s = rt.session(&agent, SessionId::new());
+    let mut turn = s.prompt("go").await.unwrap();
+    let mut finished = 0;
+    while let Some(e) = turn.next_event().await {
+        // Abort once the quick call has its result.
+        if matches!(e, Event::ActionResult { .. }) {
+            finished += 1;
+            if finished == 1 {
+                turn.abort();
+            }
+        }
+    }
+    assert!(matches!(turn.wait().await, Err(Error::Aborted)));
+    let recorded = results(&s).await;
+    assert_eq!(recorded[0], (false, "done".to_string()));
+    assert_eq!(recorded[1], (false, "stopped".to_string()));
+    assert!(
+        recorded[2].0 && recorded[2].1.contains("interrupted"),
+        "{recorded:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_env_error_is_the_tools_error_result_not_a_failed_turn() {
+    // The default env refuses every file operation.
+    let read =
+        Tool::new("read", "read").run_json(json!({"type":"object"}), |_, cx: ToolCx| async move {
+            let bytes = cx.env().read(std::path::Path::new("notes.txt")).await?;
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        });
+    let p = ScriptedProvider::new().call("read", json!({})).text("ok");
+    let rt = runtime(&p, mem());
+    let s = rt.session(&Agent::new("x").tool(read), SessionId::new());
+    assert_eq!(
+        s.prompt("go").await.unwrap().wait().await.unwrap().text,
+        "ok"
+    );
+    let recorded = results(&s).await;
+    assert!(recorded[0].0, "{recorded:?}");
+}
+
+// Hooks that panic.
+
+#[tokio::test]
+async fn a_hook_that_panics_in_a_turn_fails_it_and_the_session_goes_on() {
+    let agent = Agent::new("x").on(|e: hook::Step, _cx| async move {
+        if e.instructions == "x" {
+            panic!("step hook broke");
+        }
+        e
+    });
+    let p = ScriptedProvider::new().text("fine");
+    let rt = runtime(&p, mem());
+    let s = rt.session(&agent, SessionId::new());
+    let r = s.prompt("go").await.unwrap().wait().await;
+    assert!(
+        matches!(&r, Err(Error::Failed(m)) if m == "a Step hook panicked: step hook broke"),
+        "{r:?}"
+    );
+    // The next job runs.
+    s.set_label("still here").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_tool_result_hook_that_panics_fails_the_turn() {
+    let agent = Agent::new("x")
+        .tool(echo("echo"))
+        .on(|_: hook::ToolResult, _cx| async move {
+            panic!("result hook broke");
+            #[allow(unreachable_code)]
+            hook::ToolResult {
+                call: unreachable!(),
+                result: unreachable!(),
+            }
+        });
+    let p = ScriptedProvider::new()
+        .call("echo", json!({}))
+        .text("never");
+    let rt = runtime(&p, mem());
+    let s = rt.session(&agent, SessionId::new());
+    let r = s.prompt("go").await.unwrap().wait().await;
+    assert!(
+        matches!(&r, Err(Error::Failed(m)) if m.starts_with("a ToolResult hook panicked")),
+        "{r:?}"
+    );
+    assert_eq!(p.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_hook_that_panics_outside_a_turn_closes_the_session_with_why() {
+    let agent = Agent::new("x").on(|_: hook::SessionStart, _cx| async move {
+        panic!("start hook broke");
+    });
+    let p = ScriptedProvider::new().text("never");
+    let rt = runtime(&p, mem());
+    let s = rt.session(&agent, SessionId::new());
+    let expected = "the session closed: a SessionStart hook panicked: start hook broke";
+    for _ in 0..2 {
+        let r = tokio::time::timeout(Duration::from_secs(5), async {
+            s.prompt("go").await.unwrap().wait().await
+        })
+        .await
+        .expect("no hang");
+        assert!(
+            matches!(&r, Err(Error::Failed(m)) if m == expected),
+            "{r:?}"
+        );
+    }
+    assert!(matches!(s.set_label("x").await, Err(Error::Failed(m)) if m == expected));
+    assert!(p.requests().is_empty());
 }

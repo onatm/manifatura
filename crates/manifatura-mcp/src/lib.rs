@@ -802,7 +802,7 @@ mod protocol {
     use serde_json::json;
     use tokio::io::AsyncWriteExt;
 
-    /// A server with two tools, `echo` and `fail`, and one page cursor.
+    /// A server with two tools, `echo` and `fail`, and one page cursor. A call of `die` ends it.
     async fn serve(
         reader: impl AsyncRead + Unpin,
         mut writer: impl AsyncWrite + Unpin,
@@ -824,6 +824,8 @@ mod protocol {
                     "nextCursor": "p2" }),
                 "tools/list" => json!({ "tools": [{ "name": "fail", "description": "Always fails",
                     "inputSchema": { "type": "object" } }] }),
+                // The server exits in the middle of the call.
+                "tools/call" if msg["params"]["name"] == "die" => return,
                 "tools/call" if msg["params"]["name"] == "echo" => json!({
                     "content": [{ "type": "text", "text": msg["params"]["arguments"]["text"] }] }),
                 "tools/call" => {
@@ -965,5 +967,32 @@ mod protocol {
                 "tools/call"
             ]
         );
+    }
+    #[tokio::test]
+    async fn a_server_that_exits_mid_call_gives_error_results() {
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let (sr, sw) = tokio::io::split(server);
+        tokio::spawn(serve(sr, sw, Arc::default()));
+        let (cr, cw) = tokio::io::split(client);
+        let s = McpServer::connect("demo", ServerConfig::default(), cr, cw)
+            .await
+            .unwrap();
+        let tools = s.tools().await.unwrap();
+        let echo = tools.iter().find(|t| t.name() == "demo__echo").unwrap();
+        let r = tokio::time::timeout(
+            Duration::from_secs(5),
+            s.call("die", json!({}), &ToolCx::detached("c1")),
+        )
+        .await
+        .expect("a call to a server that exited ends");
+        assert!(r.is_error, "{}", r.output);
+        // The next call reports the server gone, rather than hanging.
+        let r = tokio::time::timeout(
+            Duration::from_secs(5),
+            echo.call(json!({ "text": "hi" }), ToolCx::detached("c2")),
+        )
+        .await
+        .expect("a call after the server exited ends");
+        assert!(r.is_error, "{}", r.output);
     }
 }

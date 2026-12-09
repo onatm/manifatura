@@ -305,3 +305,43 @@ impl crate::Store for FailingStore {
         self.inner.release(session).await;
     }
 }
+
+/// Tools that misbehave on purpose, to test what the loop and an app do about it.
+pub mod tools {
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use crate::{Tool, ToolCx};
+
+    /// A tool that panics when called.
+    pub fn panics(name: &str) -> Tool {
+        Tool::new(name, "Panics.").run_json(json!({"type": "object"}), |_, _| async {
+            panic!("the tool broke");
+            #[allow(unreachable_code)]
+            Ok("")
+        })
+    }
+
+    /// A tool that runs for `runs_for` and ignores the turn being aborted.
+    pub fn ignores_abort(name: &str, runs_for: Duration) -> Tool {
+        Tool::new(name, "Ignores aborts.").run_json(
+            json!({"type": "object"}),
+            move |_, _| async move {
+                tokio::time::sleep(runs_for).await;
+                Ok("finished anyway")
+            },
+        )
+    }
+
+    /// A tool that runs until the turn is aborted, then returns.
+    pub fn waits_for_abort(name: &str) -> Tool {
+        Tool::new(name, "Waits for the abort.").run_json(
+            json!({"type": "object"}),
+            |_, cx: ToolCx| async move {
+                cx.abort().aborted().await;
+                Ok("stopped")
+            },
+        )
+    }
+}
