@@ -92,6 +92,22 @@ When a session is opened, its history is read from the store as it is. Tool call
 
 Stores implement `Store`: `JsonlStore` writes one file per session, `MemoryStore` keeps them in memory. `rt.store().list()` lists sessions, with the agent named in each and when it last changed.
 
+A store may refuse an id that isn't safe as a file name (`SessionId::is_path_safe`: ASCII letters, digits, `.`, `_` and `-`, not starting with `.`), as `JsonlStore` does. The ids manifatura makes, `SessionId::new()` and a child's, always are.
+
+To check a store of your own, `manifatura::testing::StoreChecks` (the `testing` feature) runs everything the `Store` docs promise against it: order, every record coming back unchanged, listing, reopening, ids, claims, concurrent appends and delete. It opens new storage for each check, as often as the check asks, so two handles stand for two processes and opening again after a drop stands for a restart:
+
+```rust
+StoreChecks::new(|| {
+    let dir = Arc::new(tempdir());
+    move || Arc::new(JsonlStore::new(dir.path()).unwrap()) as Arc<dyn Store>
+})
+.deletes() // delete is expected to work; without this, to refuse
+.shared()  // another handle's claim on a held session is a conflict
+.run()
+.await
+.assert_passed();
+```
+
 A new session is stored with its first record, such as its first message, a label or a model change; opening one and reading it leaves nothing in the store.
 
 One process writes a session at a time. A session claims it in the store (`Store::claim`): one the store has when it is first read, a new one when it is first written. It releases the claim when its last handle is dropped: a turn running then, or queued, finishes first, as dropping a `Turn` doesn't abort it. `JsonlStore` holds a lock on `<id>.lock` meanwhile and removes the file as it lets go, so a second process that opens the session gets a `StoreError` whose `is_conflict()` is true, naming the process that holds it; reading the session with `store.load` needs no claim. The lock is the operating system's, so a process that dies lets go of it: the file it leaves behind blocks no one.

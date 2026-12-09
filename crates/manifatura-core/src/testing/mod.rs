@@ -1,13 +1,15 @@
 //! A scripted provider for tests, examples and evals, which can also fail on purpose: break a
 //! stream, end it early, or never answer; a store that fails when told to; an env whose files
-//! are in memory; tools that misbehave; and conformance checks for an [`Env`](crate::Env).
+//! are in memory; tools that misbehave; and conformance checks for an [`Env`](crate::Env) and a [`Store`](crate::Store).
 
 mod env;
 mod env_checks;
 pub(crate) mod report;
+mod store_checks;
 pub use env::{EnvOp, MemoryEnv};
 pub use env_checks::{EnvChecks, Fresh};
 pub use report::{Failure, Report, Skipped};
+pub use store_checks::StoreChecks;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};

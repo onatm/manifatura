@@ -10,7 +10,7 @@ use futures_util::future::BoxFuture;
 /// How long one check may take before it fails as hung.
 pub(crate) const CHECK_LIMIT: Duration = Duration::from_secs(30);
 
-/// What a run of [`EnvChecks`](super::EnvChecks) found:
+/// What a run of [`EnvChecks`](super::EnvChecks) or [`StoreChecks`](super::StoreChecks) found:
 /// each check passed, failed or was skipped.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
