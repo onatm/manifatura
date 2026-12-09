@@ -18,12 +18,9 @@ use crate::record::{Entry, Record, StoreError, new_id};
 use crate::runtime::{Error, Queued, Reply, Runtime, Shared, Source};
 use crate::tool::{Tool, ToolCx, ToolResult, Writes};
 use crate::types::{
-    Content, Message, ModelCall, ModelRequest, Response, Role, StopReason, StreamEvent, Timing,
-    ToolCall, ToolSpec, Usage,
+    Content, ErrorKind, Message, ModelCall, ModelRequest, ProviderError, Response, Role,
+    StopReason, StreamEvent, Timing, ToolCall, ToolSpec, Usage,
 };
-
-const CUT_OFF: &str = "Not run: the output token limit cut this message off, so the call may be \
-incomplete. Retry with a smaller call.";
 
 pub(crate) struct TurnJob {
     pub id: String,
@@ -213,9 +210,25 @@ async fn body(
         };
         stamp_origin(&mut resp.message, &model);
         *usage += resp.usage.clone();
+        // A reply cut off in the middle of a tool call failed: its calls are incomplete.
+        if resp.stop == StopReason::Length && !resp.message.tool_calls().is_empty() {
+            resp.stop = StopReason::Error(ProviderError::new(
+                ErrorKind::OutputLimit,
+                "the reply reached the output token limit in the middle of a tool call",
+            ));
+        }
         match &resp.stop {
             StopReason::Error(e) => {
                 failures += 1;
+                // What a failed call used still counts toward the session's spend.
+                if resp.usage != Usage::default() {
+                    let call = ModelCall {
+                        model: model.clone(),
+                        usage: resp.usage.clone(),
+                        timing,
+                    };
+                    append(shared, live, vec![Record::ModelCall { call }]).await?;
+                }
                 let r = shared
                     .hooks
                     .run(
@@ -317,8 +330,7 @@ async fn body(
         let finished = if calls.is_empty() {
             true
         } else {
-            let cut_off = resp.stop == StopReason::Length;
-            let batch = run_tools(shared, live, &cx, turn, &calls, &s.tools, cut_off).await;
+            let batch = run_tools(shared, live, &cx, turn, &calls, &s.tools).await;
             let terminate = batch.terminate;
             commit(shared, live, &cx, turn, batch).await?;
             terminate
@@ -537,28 +549,23 @@ async fn run_tools(
     turn: &str,
     calls: &[ToolCall],
     tools: &[Tool],
-    cut_off: bool,
 ) -> Batch {
     let mut plans = Vec::with_capacity(calls.len());
     for call in calls {
-        let plan = if cut_off {
-            Plan::Done(call.clone(), ToolResult::error(CUT_OFF))
-        } else {
-            let e = hook::ToolCall {
-                call: call.clone(),
-                tool: tools.iter().find(|t| t.name() == call.name).cloned(),
-            };
-            match shared.hooks.run(e, cx).await {
-                ToolDecision::Run(e) => {
-                    let mut c = e.call;
-                    c.id = call.id.clone();
-                    resolve(c, tools)
-                }
-                ToolDecision::Deny(reason) => {
-                    Plan::Done(call.clone(), ToolResult::error(format!("denied: {reason}")))
-                }
-                ToolDecision::Result(r) => Plan::Done(call.clone(), r),
+        let e = hook::ToolCall {
+            call: call.clone(),
+            tool: tools.iter().find(|t| t.name() == call.name).cloned(),
+        };
+        let plan = match shared.hooks.run(e, cx).await {
+            ToolDecision::Run(e) => {
+                let mut c = e.call;
+                c.id = call.id.clone();
+                resolve(c, tools)
             }
+            ToolDecision::Deny(reason) => {
+                Plan::Done(call.clone(), ToolResult::error(format!("denied: {reason}")))
+            }
+            ToolDecision::Result(r) => Plan::Done(call.clone(), r),
         };
         plans.push(plan);
     }

@@ -17,11 +17,14 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `Session::steer` returns `Option<Steered>`, naming the steer's id and the turn that took it, in place of `bool`.
 - `Agent::max_steps` counts model calls since the last prompt or `Session::steer`, not per turn: a turn a person keeps steering no longer runs out of steps. `HookCx::steer` and `Next::Continue` don't start the count again, so a hook that keeps a turn going still ends at the limit.
 - A model call a `ModelError` hook retries counts toward `max_steps`, which now bounds a hook that always retries; the fixed cap of 8 retries is gone. At the limit, the turn fails with the model's error.
+- A reply cut off at the output token limit in the middle of a tool call is a failed model call, `ErrorKind::OutputLimit`, which reaches `ModelError` hooks; with none, the turn fails. Before, its calls were answered with a fixed message asking the model to retry with a smaller call. Nothing of the reply is recorded, so a retry, perhaps with a higher `max_tokens`, sends the same request.
 - `Input` hooks run on every user message, steers and continuations included, not only on prompts. A dropped steer is left out and the turn goes on; a dropped continuation ends the turn unless a steer is waiting.
 
 #### Added
 
 - `Response::failed(error)`: a failed call with its `ProviderError` as it is.
+- `ErrorKind::OutputLimit`.
+- What a failed model call used is recorded as a `ModelCall`, as an aborted call's already was, so it counts toward the session's spend.
 - `Session::steer_turn(turn, text)`: steers only the turn it names, so a client that steers what it saw running can't reach a later turn.
 
 ### manifatura-providers

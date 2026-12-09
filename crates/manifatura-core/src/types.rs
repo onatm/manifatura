@@ -616,6 +616,10 @@ pub enum ErrorKind {
     Network,
     /// The provider rejected the request as malformed.
     InvalidRequest,
+    /// The reply reached the output token limit in the middle of a tool call, so the call is
+    /// incomplete and nothing of the reply is run or recorded. A `ModelError` hook may raise
+    /// `max_tokens` (in a `Request` hook) and retry.
+    OutputLimit,
     /// Anything else.
     Other,
 }

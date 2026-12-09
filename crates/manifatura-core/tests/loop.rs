@@ -212,8 +212,8 @@ async fn parallel_tools_run_concurrently_sequential_alone() {
     assert_eq!(r.unwrap().text, "ok");
 }
 
-#[tokio::test]
-async fn length_stop_fails_every_call_without_running() {
+/// A tool that records whether it ran, and a reply that calls it, cut off at the output limit.
+fn cut_off_call() -> (Tool, Arc<AtomicBool>, Response) {
     let ran = Arc::new(AtomicBool::new(false));
     let r2 = ran.clone();
     let tool = Tool::new("t", "t").run_json(json!({"type":"object"}), move |_, _| {
@@ -221,20 +221,85 @@ async fn length_stop_fails_every_call_without_running() {
         async { Ok("ran") }
     });
     let truncated = reply(
-        vec![Content::ToolCall {
-            id: "c1".into(),
-            name: "t".into(),
-            input: json!({}),
-        }],
+        vec![
+            Content::text("let me"),
+            Content::ToolCall {
+                id: "c1".into(),
+                name: "t".into(),
+                input: json!({}),
+            },
+        ],
         StopReason::Length,
     );
-    let p = ScriptedProvider::new().respond(truncated).text("later");
+    (tool, ran, truncated)
+}
+
+#[tokio::test]
+async fn a_tool_call_cut_off_at_the_output_limit_fails_the_turn_and_runs_nothing() {
+    let (tool, ran, mut truncated) = cut_off_call();
+    truncated.usage.output = 100;
+    let p = ScriptedProvider::new().respond(truncated);
     let rt = runtime(&p, mem());
     let s = rt.session(&Agent::new("x").tool(tool), SessionId::new());
-    s.prompt("go").await.unwrap().wait().await.unwrap();
+    let r = s.prompt("go").await.unwrap().wait().await;
+    assert!(
+        matches!(&r, Err(Error::Model(e)) if e.kind == ErrorKind::OutputLimit),
+        "{r:?}"
+    );
     assert!(!ran.load(Ordering::SeqCst));
-    let (err, out) = last_result(&p.requests()[1]);
-    assert!(err && out.contains("token limit"));
+    // Nothing of the cut-off reply is recorded, but what the call used is.
+    assert_eq!(texts(&s.history().await.unwrap()), ["go"]);
+    let entries = s.entries().await.unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|e| matches!(&e.record, Record::ModelCall { call } if call.usage.output == 100))
+    );
+}
+
+#[tokio::test]
+async fn a_hook_retries_a_cut_off_call_with_a_higher_limit() {
+    let (tool, ran, truncated) = cut_off_call();
+    let p = ScriptedProvider::new()
+        .respond(truncated)
+        .call("t", json!({}))
+        .text("done");
+    let agent = Agent::new("x")
+        .tool(tool)
+        .max_tokens(100)
+        .on(|e: hook::ModelError, cx: HookCx| async move {
+            if e.error.kind == ErrorKind::OutputLimit {
+                cx.set_state("max_tokens", 1000);
+                return hook::Recover::Retry;
+            }
+            hook::Recover::Fail
+        })
+        .on(|mut e: hook::Request, cx: HookCx| async move {
+            if let Some(n) = cx.state::<u32>("max_tokens") {
+                e.request.max_tokens = Some(n);
+            }
+            e
+        });
+    let rt = runtime(&p, mem());
+    let s = rt.session(&agent, SessionId::new());
+    let r = s.prompt("go").await.unwrap().wait().await.unwrap();
+    assert_eq!(r.text, "done");
+    assert!(ran.load(Ordering::SeqCst));
+    let reqs = p.requests();
+    assert_eq!(reqs[0].max_tokens, Some(100));
+    assert_eq!(reqs[1].max_tokens, Some(1000));
+    // The retried request is the first one again: the cut-off reply was never recorded.
+    assert_eq!(texts(&reqs[1].messages), ["go"]);
+}
+
+#[tokio::test]
+async fn a_text_reply_cut_off_at_the_output_limit_finishes_the_turn() {
+    let p = ScriptedProvider::new()
+        .respond(reply(vec![Content::text("a long ans")], StopReason::Length));
+    let rt = runtime(&p, mem());
+    let s = rt.session(&Agent::new("x"), SessionId::new());
+    let r = s.prompt("go").await.unwrap().wait().await.unwrap();
+    assert_eq!(r.text, "a long ans");
 }
 
 #[tokio::test]
