@@ -2,112 +2,23 @@
 //! is given, and that compaction keeps them.
 
 use std::collections::BTreeMap;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use async_trait::async_trait;
-use manifatura_core::testing::ScriptedProvider;
+use manifatura_core::testing::{MemoryEnv, ScriptedProvider};
 use manifatura_core::*;
 use manifatura_kit::compaction;
 use manifatura_kit::context::SystemPrompt;
 use manifatura_skills::{SKILL_TOOL, Skill, SkillSet, Skills, Source, SystemPromptExt, Visibility};
 use serde_json::json;
 
-/// Files by absolute path; every ancestor of a file is a directory. A path ending in `/` is an
-/// empty directory.
-struct MemEnv {
-    cwd: PathBuf,
-    files: BTreeMap<PathBuf, String>,
-    dirs: Vec<PathBuf>,
-}
-
-impl MemEnv {
-    fn new(cwd: &str, entries: &[(&str, &str)]) -> Self {
-        let (mut files, mut dirs) = (BTreeMap::new(), Vec::new());
-        for (p, text) in entries {
-            let path = PathBuf::from(p.trim_end_matches('/'));
-            dirs.extend(path.ancestors().skip(1).map(Path::to_path_buf));
-            match p.ends_with('/') {
-                true => dirs.push(path),
-                false => {
-                    files.insert(path, text.to_string());
-                }
-            }
+/// An env with `entries` by absolute path; a path ending in `/` is an empty directory.
+fn mem_env(cwd: &str, entries: &[(&str, &str)]) -> MemoryEnv {
+    entries.iter().fold(MemoryEnv::new(cwd), |env, (p, text)| {
+        match p.strip_suffix('/') {
+            Some(dir) => env.dir(dir),
+            None => env.file(p, *text),
         }
-        dirs.sort();
-        dirs.dedup();
-        Self {
-            cwd: cwd.into(),
-            files,
-            dirs,
-        }
-    }
-}
-
-#[async_trait]
-impl Env for MemEnv {
-    fn cwd(&self) -> &Path {
-        &self.cwd
-    }
-    fn temp_dir(&self) -> &Path {
-        Path::new("/tmp")
-    }
-    fn describe(&self) -> String {
-        "memory".into()
-    }
-    async fn exec(&self, _: ExecSpec) -> io::Result<Box<dyn Process>> {
-        Err(io::Error::other("no processes"))
-    }
-    async fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        self.files
-            .get(path)
-            .map(|t| t.clone().into_bytes())
-            .ok_or(io::ErrorKind::NotFound.into())
-    }
-    async fn write(&self, _: &Path, _: &[u8]) -> io::Result<()> {
-        Err(io::Error::other("read-only"))
-    }
-    async fn stat(&self, path: &Path) -> io::Result<Option<Stat>> {
-        let kind = match (
-            self.files.contains_key(path),
-            self.dirs.iter().any(|d| d == path),
-        ) {
-            (true, _) => FileKind::File,
-            (_, true) => FileKind::Dir,
-            _ => return Ok(None),
-        };
-        Ok(Some(Stat {
-            kind,
-            len: 0,
-            modified: 0,
-        }))
-    }
-    async fn list(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
-        if !self.dirs.iter().any(|d| d == path) {
-            return Err(io::ErrorKind::NotFound.into());
-        }
-        let child = |p: &PathBuf| {
-            (p.parent() == Some(path))
-                .then(|| p.file_name().unwrap().to_string_lossy().into_owned())
-        };
-        let mut out: Vec<DirEntry> = self
-            .files
-            .keys()
-            .filter_map(child)
-            .map(|name| DirEntry {
-                name,
-                kind: FileKind::File,
-            })
-            .collect();
-        out.extend(self.dirs.iter().filter_map(child).map(|name| DirEntry {
-            name,
-            kind: FileKind::Dir,
-        }));
-        Ok(out)
-    }
-    async fn remove(&self, _: &Path, _: bool) -> io::Result<()> {
-        Err(io::Error::other("read-only"))
-    }
+    })
 }
 
 fn skill_md(name: &str, description: &str, body: &str) -> String {
@@ -120,7 +31,7 @@ fn builtin(name: &str, description: &str) -> Skill {
 
 #[tokio::test]
 async fn project_skills_hide_user_and_builtin_ones_and_deeper_dirs_win() {
-    let env = MemEnv::new(
+    let env = mem_env(
         "/r/app",
         &[
             ("/r/.git/", ""),
@@ -178,7 +89,7 @@ async fn project_skills_hide_user_and_builtin_ones_and_deeper_dirs_win() {
 
 #[tokio::test]
 async fn broken_skills_are_skipped_and_odd_names_loaded_with_a_warning() {
-    let env = MemEnv::new(
+    let env = mem_env(
         "/p",
         &[
             ("/p/s/good/SKILL.md", &skill_md("good", "Fine.", "")),
@@ -214,7 +125,7 @@ async fn broken_skills_are_skipped_and_odd_names_loaded_with_a_warning() {
 
 #[tokio::test]
 async fn activation_gives_the_body_the_directory_and_the_other_files() {
-    let env = MemEnv::new(
+    let env = mem_env(
         "/p",
         &[
             (

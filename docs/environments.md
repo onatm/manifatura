@@ -201,6 +201,8 @@ The container passes variables as `docker exec --env NAME=value`, so their value
 
 Test the env directly, then the tools through it, with a scripted model.
 
+To test tools, hooks or an app without a disk, `manifatura::testing::MemoryEnv` (the `testing` feature) keeps files in memory: `MemoryEnv::new("/repo").file("src/main.rs", "fn main() {}")`. It runs no commands, and `fail(op, path, kind)` makes one operation on one path fail, to see what a tool does then.
+
 `manifatura::testing::ScriptedProvider` (the `testing` feature) plays the model: each step calls the tools you list, and the test checks what came back. The container's tests write a file with `apply_patch`, read it, `grep` and `glob` for it, run a command with `exec_command` and check its output and exit code, leave one running and interrupt it with `write_stdin`, and abort a turn while a command runs:
 
 ```rust

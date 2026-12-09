@@ -28,6 +28,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 #### Added
 
+- `testing::MemoryEnv`: an env whose files are in memory, for tests of tools, hooks and apps. It runs no commands, and `fail(EnvOp, path, kind)` makes one operation on one path fail.
 - `Response::failed(error)`: a failed call with its `ProviderError` as it is.
 - `ErrorKind::OutputLimit`.
 - What a failed model call used is recorded as a `ModelCall`, as an aborted call's already was, so it counts toward the session's spend.

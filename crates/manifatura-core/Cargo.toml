@@ -12,8 +12,8 @@ categories.workspace = true
 documentation = "https://docs.rs/manifatura-core"
 
 [features]
-# `testing`: a scripted provider, a failing store and misbehaving tools, for tests of apps and
-# hook bundles.
+# `testing`: a scripted provider, a failing store, an in-memory env and misbehaving tools, for
+# tests of apps and hook bundles.
 testing = []
 
 [dependencies]

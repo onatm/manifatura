@@ -1,5 +1,9 @@
 //! A scripted provider for tests, examples and evals, which can also fail on purpose: break a
-//! stream, end it early, or never answer.
+//! stream, end it early, or never answer; a store that fails when told to; an env whose files
+//! are in memory; and tools that misbehave.
+
+mod env;
+pub use env::{EnvOp, MemoryEnv};
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
