@@ -12,9 +12,9 @@ categories.workspace = true
 documentation = "https://docs.rs/manifatura-core"
 
 [features]
-# `testing`: a scripted provider, a failing store, an in-memory env and misbehaving tools, for
-# tests of apps and hook bundles.
-testing = []
+# `testing`: a scripted provider, a failing store, an in-memory env, misbehaving tools and
+# conformance checks, for tests of apps, hook bundles, envs and stores.
+testing = ["tokio/io-util"]
 
 [dependencies]
 async-trait.workspace = true

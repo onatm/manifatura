@@ -25,9 +25,11 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - A model call a `ModelError` hook retries counts toward `max_steps`, which now bounds a hook that always retries; the fixed cap of 8 retries is gone. At the limit, the turn fails with the model's error.
 - A reply cut off at the output token limit in the middle of a tool call is a failed model call, `ErrorKind::OutputLimit`, which reaches `ModelError` hooks; with none, the turn fails. Before, its calls were answered with a fixed message asking the model to retry with a smaller call. Nothing of the reply is recorded, so a retry, perhaps with a higher `max_tokens`, sends the same request.
 - `Input` hooks run on every user message, steers and continuations included, not only on prompts. A dropped steer is left out and the turn goes on; a dropped continuation ends the turn unless a steer is waiting.
+- The `Env` contract says that dropping a `Process` stops the command and everything it started, as `kill` does, and how links behave: `list` reports one as `FileKind::Symlink`, `stat` and `read` follow it, and `remove` takes the link. An `Env` outside this repository may need to change; `testing::EnvChecks` finds out.
 
 #### Added
 
+- `testing::EnvChecks`: checks an `Env` against everything its docs promise, each check on a fresh env (`Fresh`), and reports each failure by name (`Report`). `without_commands`, `without_tty`, `without_spawn` and `without_symlinks` say what the env doesn't offer.
 - `testing::MemoryEnv`: an env whose files are in memory, for tests of tools, hooks and apps. It runs no commands, and `fail(EnvOp, path, kind)` makes one operation on one path fail.
 - `Response::failed(error)`: a failed call with its `ProviderError` as it is.
 - `ErrorKind::OutputLimit`.
@@ -79,6 +81,10 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 #### Added
 
 - `web_fetch` (the `fetch` feature, `tools::fetch::WebFetch`): a web page by URL, as Markdown, a part at a time with `offset`. It upgrades `http` to HTTPS, reads 10 MB at most, and never connects to a loopback, private or link-local address, checking the addresses it connects to (`WebFetch::private_hosts(true)` allows them). It follows redirects itself and asks the hooks before one to another host, as `Authorize<Redirect>`, so a policy decides it as a fetch of where it goes.
+
+#### Fixed
+
+- `Local`: a dropped `Process` stops its command and everything it started. Before, a command run with `exec` kept running, and a program from `spawn` left what it started.
 
 ## 0.11.0
 

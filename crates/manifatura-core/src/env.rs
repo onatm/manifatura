@@ -131,7 +131,8 @@ pub trait ProcessInput: Send {
     async fn write(&mut self, bytes: &[u8]) -> io::Result<()>;
 }
 
-/// A running command.
+/// A running command. Dropping it stops the command and everything it started, as
+/// [`kill`](Self::kill) does.
 #[async_trait]
 pub trait Process: Send {
     /// The process id, while there is one.
@@ -160,7 +161,7 @@ pub enum FileKind {
     File,
     /// A directory.
     Dir,
-    /// A symbolic link, where the env reports links rather than following them.
+    /// A symbolic link, as [`Env::list`] reports one; [`Env::stat`] follows links.
     Symlink,
     /// Anything else: a socket, a device, a pipe.
     Other,
@@ -189,6 +190,9 @@ pub struct DirEntry {
 /// Where tools act: files, commands and a scratch directory. The core and kit reach the
 /// outside world only through it, so the same tools run locally, in a sandbox or on a remote
 /// host.
+///
+/// `testing::EnvChecks` (the `testing` feature) checks that an implementation keeps what these
+/// docs promise.
 #[async_trait]
 pub trait Env: Send + Sync {
     /// The workspace root. Relative paths resolve against it.
@@ -243,11 +247,13 @@ pub trait Env: Send + Sync {
     }
     /// Writes the file, creating parent directories.
     async fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
-    /// `None` when the path does not exist.
+    /// `None` when the path does not exist. A symbolic link is followed to what it points at.
     async fn stat(&self, path: &Path) -> io::Result<Option<Stat>>;
-    /// The entries of a directory, in no particular order.
+    /// The entries of a directory, in no particular order. A symbolic link is listed as
+    /// [`FileKind::Symlink`], not followed, so a walk does not loop.
     async fn list(&self, path: &Path) -> io::Result<Vec<DirEntry>>;
-    /// Removes a file, or a directory with everything in it when `recursive`.
+    /// Removes a file, or a directory with everything in it when `recursive`. A symbolic link
+    /// is removed, not what it points at.
     async fn remove(&self, path: &Path, recursive: bool) -> io::Result<()>;
 
     /// Resolves `path` against [`cwd`](Self::cwd).

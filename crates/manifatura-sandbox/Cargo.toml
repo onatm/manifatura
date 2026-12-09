@@ -16,6 +16,7 @@ async-trait.workspace = true
 manifatura-core.workspace = true
 
 [dev-dependencies]
+manifatura-core = { workspace = true, features = ["testing"] }
 manifatura-tools = { workspace = true, features = ["pty"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
 

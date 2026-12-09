@@ -152,6 +152,8 @@ docker exec --interactive --env TMPDIR=… --env NAME=value <id> sh -c '<wrapper
 - `write_stdin` with `"\u0003"` interrupts a command running in the background.
 - Dropping the last handle to an `Exec` kills every command it started.
 
+Dropping a `Process` stops the command and everything it started, as `kill` does, so a tool whose work is abandoned (an abort past `abort_grace`, a runtime shutting down) leaves nothing running.
+
 After `kill` or `interrupt`, `exec_command` waits with `Process::wait`, so `wait` must return once the command has stopped. `kill` and `interrupt` are not `async`: they start the stop and return.
 
 "Everything it started" matters. `bash -c 'npm run dev'` starts a shell, npm and a node server; killing only the shell leaves the server running. `Local` starts each command as a process group and signals the group.
@@ -217,14 +219,29 @@ let p = ScriptedProvider::new()
 let rt = Runtime::builder().provider(p).env(container.clone()).build();
 ```
 
-Worth checking, for any env:
+`manifatura::testing::EnvChecks` checks an env against everything the `Env` docs promise, in one test. It gives each check a fresh env, runs them all, and reports every failure by name:
 
-- Binary files round-trip byte for byte.
-- `stat` of a missing path is `Ok(None)`; `read`, `list` and `remove` of one are `NotFound`.
-- Standard input reaches the command; `stdout` and `stderr` as one file keep their order.
-- Exit codes come back, `128 + n` for signals.
-- `kill` stops a command and what it started in the background: look for its processes afterwards, not just at its exit code.
-- `kill` right after `exec`, before the command has really started.
+```rust
+#[tokio::test]
+async fn keeps_the_env_contract() {
+    EnvChecks::new(|| async { Fresh::new(Container::start(IMAGE).await.unwrap()) })
+        .without_tty()
+        .without_spawn()
+        .run()
+        .await
+        .assert_passed();
+}
+```
+
+`Fresh::new(env).keep(guard)` keeps a temporary directory or a VM alive until the check ends. What the env doesn't offer is turned off, and the checks then expect a refusal: `without_commands`, `without_tty`, `without_spawn` and `without_symlinks`. The checks cover:
+
+- Paths: relative ones resolve against `cwd`, `temp_dir` can be written, and a local env's files are on this machine.
+- Files: bytes round-trip, writes create parents, `stat` of a missing path is `Ok(None)` and `read`, `list` and `remove` of one are `NotFound`, and a directory with entries is removed only with `recursive`.
+- `read_tail` and `read_range`.
+- Commands: argv without a shell, exit codes, `stdout` and `stderr` apart or as one file in order, standard input, `cwd` and variables, `kill` of a command and what it started (checked by a file its child would write later, not by the exit code), `kill` right after `exec`, a dropped process, and `interrupt` as `128 + 2`. They run `sh`, `printf`, `cat`, `sleep` and `ln`.
+- Terminals, `spawn`, and links: `list` reports a link, `stat` and `read` follow it, and `remove` takes the link, not its target.
+
+`Local`, `Sandbox<Local>`, `MemoryEnv` and the container pass them.
 
 The container's tests need Docker. Without it they pass without doing anything, unless `MANIFATURA_DOCKER_TESTS=1` says Docker must be there; CI sets it on Linux, where runners have Docker:
 

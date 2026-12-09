@@ -184,6 +184,13 @@ impl Process for LocalProcess {
     }
 }
 
+/// A dropped process stops, with everything it started, as [`Process::kill`] stops it.
+impl Drop for LocalProcess {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
 /// Sends `sig` to the process group `pgid` leads.
 pub(crate) fn signal_group(pgid: Option<u32>, sig: libc::c_int) {
     if let Some(pgid) = pgid {
