@@ -1100,9 +1100,11 @@ async fn model_error_fails_without_a_hook_and_the_first_retry_wins() {
 }
 
 #[tokio::test]
-async fn a_hook_that_always_retries_is_cut_off() {
+async fn a_hook_that_always_retries_stops_at_max_steps_with_the_models_error() {
     let p = ScriptedProvider::new().fallback(|_| Response::error(ErrorKind::Server, "down"));
-    let agent = Agent::new("x").on(|_: hook::ModelError, _cx| async { hook::Recover::Retry });
+    let agent = Agent::new("x")
+        .max_steps(9)
+        .on(|_: hook::ModelError, _cx| async { hook::Recover::Retry });
     let rt = runtime(&p, mem());
     let s = rt.session(&agent, SessionId::new());
     let r = s.prompt("go").await.unwrap().wait().await;

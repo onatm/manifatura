@@ -141,7 +141,7 @@ An effort changed mid-session goes as a per-message effort, a `role: "system"` m
 
 ## Errors
 
-A failed model call reaches a `ModelError` hook, then, if no hook retries it, fails the turn with `Error::Model`. Its `kind` says what happened: `ContextOverflow`, `Auth`, `RateLimited`, `Server`, `Network`, `InvalidRequest` or `Other`. The providers send each request once and retry nothing: whether to try again is the app's, in a hook. When the provider asked for a wait (`retry-after`), the error carries it as `retry_after`:
+A failed model call reaches a `ModelError` hook, then, if no hook retries it, fails the turn with `Error::Model`. Its `kind` says what happened: `ContextOverflow`, `Auth`, `RateLimited`, `Server`, `Network`, `InvalidRequest` or `Other`. The providers send each request once and retry nothing: whether to try again is the app's, in a hook. A retry is a model call like any other and counts toward `max_steps`; at that limit the turn fails with the model's error. When the provider asked for a wait (`retry-after`), the error carries it as `retry_after`:
 
 ```rust
 let agent = Agent::new("…").on(|e: hook::ModelError, _cx| async move {

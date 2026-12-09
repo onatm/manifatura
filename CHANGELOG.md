@@ -16,6 +16,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `hook::Next::FollowUp` is renamed `Next::Continue`.
 - `Session::steer` returns `Option<Steered>`, naming the steer's id and the turn that took it, in place of `bool`.
 - `Agent::max_steps` counts model calls since the last prompt or `Session::steer`, not per turn: a turn a person keeps steering no longer runs out of steps. `HookCx::steer` and `Next::Continue` don't start the count again, so a hook that keeps a turn going still ends at the limit.
+- A model call a `ModelError` hook retries counts toward `max_steps`, which now bounds a hook that always retries; the fixed cap of 8 retries is gone. At the limit, the turn fails with the model's error.
 - `Input` hooks run on every user message, steers and continuations included, not only on prompts. A dropped steer is left out and the turn goes on; a dropped continuation ends the turn unless a steer is waiting.
 
 #### Added

@@ -22,10 +22,6 @@ use crate::types::{
     ToolCall, ToolSpec, Usage,
 };
 
-/// Failed model calls a turn may retry, however often hooks ask: a guard against a hook that
-/// always says `Retry`.
-const MAX_RETRIES: usize = 8;
-
 const CUT_OFF: &str = "Not run: the output token limit cut this message off, so the call may be \
 incomplete. Retry with a smaller call.";
 
@@ -120,7 +116,10 @@ async fn body(
         text: job.input.clone(),
         source: Source::Prompt,
     };
-    if !place(shared, live, turn, abort, vec![prompt]).await?.any {
+    if record_input(shared, live, turn, abort, vec![prompt])
+        .await?
+        .is_empty()
+    {
         return Ok(None);
     }
     let cx = shared.cx(live, Some(turn), None, abort);
@@ -227,10 +226,12 @@ async fn body(
                         &cx,
                     )
                     .await;
-                if r == Recover::Retry && failures <= MAX_RETRIES {
-                    // The retried step does not count; compaction a hook asked for runs first.
+                // A retry is a model call like any other, so `max_steps` bounds a hook that
+                // always retries; at the limit the turn fails with the model's own error.
+                if r == Recover::Retry && since_input < agent.max_steps {
+                    // Hooks see the retried step's number again; compaction a hook asked for
+                    // runs first.
                     step -= 1;
-                    since_input -= 1;
                     continue;
                 }
                 return Err(Stop::Failed(Error::Model(e.clone())));
@@ -324,10 +325,8 @@ async fn body(
         };
         if !finished {
             let steered = std::mem::take(&mut shared.queue.lock().unwrap().steer);
-            if place(shared, live, turn, abort, steered)
-                .await?
-                .resets_steps
-            {
+            let recorded = record_input(shared, live, turn, abort, steered).await?;
+            if recorded.iter().any(|s| s.resets_steps()) {
                 since_input = 0;
             }
             continue;
@@ -368,39 +367,29 @@ async fn body(
                 flush(shared, live, Some(turn), abort).await?;
                 return Ok(Some(message));
             }
-            let placed = place(shared, live, turn, abort, std::mem::take(&mut more)).await?;
-            if placed.resets_steps {
+            let recorded =
+                record_input(shared, live, turn, abort, std::mem::take(&mut more)).await?;
+            if recorded.iter().any(|s| s.resets_steps()) {
                 since_input = 0;
             }
             // Every one dropped by an `Input` hook: end, unless a steer arrived meanwhile.
-            if placed.any {
+            if !recorded.is_empty() {
                 break;
             }
         }
     }
 }
 
-/// What [`place`] recorded.
-struct Placed {
-    /// At least one message.
-    any: bool,
-    /// At least one message whose source starts the count toward `max_steps` again.
-    resets_steps: bool,
-}
-
 /// Runs the `Input` hooks on each message in order, and records each one they keep, after
-/// what its hooks wrote.
-async fn place(
+/// what its hooks wrote. Returns where each recorded message came from.
+async fn record_input(
     shared: &Arc<Shared>,
     live: &mut Live,
     turn: &str,
     abort: &Abort,
     inputs: Vec<Queued>,
-) -> Result<Placed, Stop> {
-    let mut placed = Placed {
-        any: false,
-        resets_steps: false,
-    };
+) -> Result<Vec<Source>, Stop> {
+    let mut recorded = Vec::new();
     for input in inputs {
         let cx = shared.cx(live, Some(turn), None, abort);
         let kept = shared
@@ -410,11 +399,10 @@ async fn place(
         flush(shared, live, Some(turn), abort).await?;
         if let Some(kept) = kept {
             push_user(shared, live, vec![kept.text]).await?;
-            placed.any = true;
-            placed.resets_steps |= input.source.resets_steps();
+            recorded.push(input.source);
         }
     }
-    Ok(placed)
+    Ok(recorded)
 }
 
 /// Streams one model call, forwarding deltas. `None` means the turn was aborted before the

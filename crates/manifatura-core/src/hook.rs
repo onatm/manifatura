@@ -232,7 +232,9 @@ pub enum Recover {
     /// Fail the turn with the error.
     Fail,
     /// Run the step again, after any compaction a hook asked for
-    /// ([`HookCx::compact`](crate::HookCx::compact)).
+    /// ([`HookCx::compact`](crate::HookCx::compact)). The retry is a model call toward
+    /// [`Agent::max_steps`](crate::Agent::max_steps); at that limit the turn fails with the
+    /// error instead.
     Retry,
 }
 
