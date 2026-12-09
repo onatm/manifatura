@@ -264,21 +264,22 @@ async fn responses_api_key_routes_a_qualified_model_and_streams_a_tool_call() {
 }
 
 #[tokio::test]
-async fn retries_429_then_succeeds() {
+async fn a_429_is_sent_once_and_carries_the_wait_it_asked_for() {
     let busy = Canned {
         status: 429,
-        headers: vec![("retry-after", "0".into())],
+        headers: vec![("retry-after", "7".into())],
         chunks: vec!["{\"error\":\"slow down\"}".into()],
     };
-    let ok = sse(vec![
-        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n".into(),
-        "data: [DONE]\n\n".into(),
-    ]);
-    let (mock, url) = Mock::start(vec![busy, ok]).await;
+    let (mock, url) = Mock::start(vec![busy]).await;
     let (_, r) = collect(&OpenAi::compatible(url), request()).await;
-    assert_eq!(r.stop, StopReason::Stop);
-    assert_eq!(r.message.text(), "hi");
-    assert_eq!(mock.requests().len(), 2);
+    match r.stop {
+        StopReason::Error(e) => {
+            assert_eq!(e.kind, ErrorKind::RateLimited);
+            assert_eq!(e.retry_after, Some(std::time::Duration::from_secs(7)));
+        }
+        s => panic!("{s:?}"),
+    }
+    assert_eq!(mock.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -1069,7 +1070,7 @@ mod anthropic {
 
     #[tokio::test]
     async fn errors_map_to_their_kinds() {
-        // A wait this long is not retried.
+        // Providers send once; the wait is the app's to honour.
         let never = vec![("retry-after", "120".to_string())];
         let (mock, url) = Mock::start(vec![
             error(401, vec![], "authentication_error", "invalid x-api-key"),

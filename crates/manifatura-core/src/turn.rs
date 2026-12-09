@@ -410,7 +410,7 @@ async fn stream(
     if let Some(info) = shared.rt.provider.model_info(&req.model)
         && let Err(e) = info.check(req.reasoning)
     {
-        return Some((Response::error(e.kind, e.message), Timing::default()));
+        return Some((Response::failed(e), Timing::default()));
     }
     let sent = std::time::Instant::now();
     let ms = |at: std::time::Instant| at.duration_since(sent).as_millis() as u64;

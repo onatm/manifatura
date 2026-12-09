@@ -13,6 +13,7 @@
 //! | [`Approvals`] | Pending approval requests with ids, answerable from any client |
 //! | [`catalog`] | Deferred tools behind `find_tools` and `run_tool` |
 //! | [`repair`] | Coerces tool inputs to the schema |
+//! | [`retry`], [`Retry`] | A `ModelError` hook: retries rate limits, server and network failures, with backoff |
 //! | [`system_delta`] | Keeps the first system prompt; later changes become notes |
 //! | [`Titler`] | Asks a model for a session's title from its first request, kept as its label |
 //! | [`task`] | The `task` tool: hands a self-contained task to a subagent in a child session |
@@ -41,6 +42,7 @@ mod catalog;
 pub mod compaction;
 pub mod context;
 mod repair;
+mod retry;
 mod system_delta;
 pub mod task;
 pub mod title;
@@ -53,6 +55,7 @@ pub use approve::{
 pub use catalog::{CALL_TOOL, SEARCH_TOOL, catalog, unwrap_call};
 pub use compaction::Summarizer;
 pub use repair::{repair, repair_input};
+pub use retry::{Retry, retry};
 pub use system_delta::system_delta;
 pub use title::{Title, Titler};
 pub use tools::{name_matches, tool_alias, tool_matches};

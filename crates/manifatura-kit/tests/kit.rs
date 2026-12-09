@@ -664,3 +664,95 @@ async fn a_session_is_named_by_a_model_or_by_its_first_line() {
     );
     assert!(p.requests()[0].system.contains("at most 20 characters"));
 }
+
+fn quick_retry() -> kit::Retry {
+    kit::Retry::default().backoff(
+        std::time::Duration::from_millis(1),
+        std::time::Duration::from_millis(50),
+    )
+}
+
+#[tokio::test]
+async fn retry_retries_a_passing_failure() {
+    let p = ScriptedProvider::new()
+        .respond(Response::error(ErrorKind::Server, "overloaded"))
+        .respond(Response::error(ErrorKind::Network, "connection reset"))
+        .respond(text("ok"));
+    let s = runtime(&p).session(
+        &Agent::new("x").hooks(quick_retry().hooks()),
+        SessionId::new(),
+    );
+    let r = s.prompt("go").await.unwrap().wait().await.unwrap();
+    assert_eq!(r.text, "ok");
+    assert_eq!(p.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn retry_gives_up_after_its_attempts_and_leaves_other_failures_alone() {
+    let p =
+        ScriptedProvider::new().fallback(|_| Response::error(ErrorKind::RateLimited, "slow down"));
+    let agent = Agent::new("x").hooks(quick_retry().attempts(2).hooks());
+    let s = runtime(&p).session(&agent, SessionId::new());
+    let r = s.prompt("go").await.unwrap().wait().await;
+    assert!(
+        matches!(&r, Err(Error::Model(e)) if e.kind == ErrorKind::RateLimited),
+        "{r:?}"
+    );
+    assert_eq!(p.requests().len(), 3);
+
+    let p = ScriptedProvider::new().fallback(|_| Response::error(ErrorKind::Auth, "bad key"));
+    let s = runtime(&p).session(&Agent::new("x").hooks(kit::retry()), SessionId::new());
+    assert!(s.prompt("go").await.unwrap().wait().await.is_err());
+    assert_eq!(p.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn an_abort_during_the_wait_ends_the_turn_as_aborted() {
+    let p = ScriptedProvider::new().fallback(|_| Response::error(ErrorKind::Server, "down"));
+    let agent = Agent::new("x").hooks(
+        kit::Retry::default()
+            .backoff(
+                std::time::Duration::from_secs(600),
+                std::time::Duration::from_secs(600),
+            )
+            .hooks(),
+    );
+    let s = runtime(&p).session(&agent, SessionId::new());
+    let mut turn = s.prompt("go").await.unwrap();
+    let abort = turn.abort_handle();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        abort.abort();
+    });
+    let r = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while turn.next_event().await.is_some() {}
+        turn.wait().await
+    })
+    .await
+    .expect("the abort ended the wait");
+    assert!(matches!(r, Err(Error::Aborted)), "{r:?}");
+    assert_eq!(p.requests().len(), 1);
+}
+
+fn failed_asking(wait: std::time::Duration) -> Response {
+    Response::failed(ProviderError::new(ErrorKind::RateLimited, "slow down").retry_after(wait))
+}
+
+#[tokio::test]
+async fn retry_honours_the_wait_the_provider_asked_for_up_to_max() {
+    let p = ScriptedProvider::new()
+        .respond(failed_asking(std::time::Duration::from_millis(5)))
+        .respond(text("ok"));
+    let agent = Agent::new("x").hooks(quick_retry().hooks());
+    let s = runtime(&p).session(&agent, SessionId::new());
+    assert_eq!(
+        s.prompt("go").await.unwrap().wait().await.unwrap().text,
+        "ok"
+    );
+
+    // A wait longer than `max` is not waited for: the turn fails.
+    let p = ScriptedProvider::new().respond(failed_asking(std::time::Duration::from_secs(3600)));
+    let s = runtime(&p).session(&agent, SessionId::new());
+    assert!(s.prompt("go").await.unwrap().wait().await.is_err());
+    assert_eq!(p.requests().len(), 1);
+}
