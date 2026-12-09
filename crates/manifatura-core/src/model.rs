@@ -22,7 +22,9 @@ use crate::types::{Effort, ErrorKind, ProviderError};
 /// ```
 /// use manifatura_core::{Effort, ModelInfo, Reasoning};
 ///
-/// let info = ModelInfo::new("claude-opus-5-5", 1_000_000, 128_000)
+/// let info = ModelInfo::new("claude-opus-5-5")
+///     .context_window(1_000_000)
+///     .max_output(128_000)
 ///     .name("Claude Opus 5.5")
 ///     .reasoning(Reasoning::Efforts(vec![Effort::Low, Effort::Medium, Effort::High]))
 ///     .images(true);
@@ -38,10 +40,12 @@ pub struct ModelInfo {
     pub id: String,
     /// A name for people; the id when the provider gives none.
     pub name: String,
-    /// Input plus output tokens the model accepts.
-    pub context_window: u32,
-    /// The largest output the model produces.
-    pub max_output: u32,
+    /// Input plus output tokens the model accepts; `None` when nobody said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
+    /// The largest output the model produces; `None` when nobody said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output: Option<u32>,
     /// The reasoning levels it accepts.
     #[serde(default)]
     pub reasoning: Reasoning,
@@ -51,18 +55,30 @@ pub struct ModelInfo {
 }
 
 impl ModelInfo {
-    /// A model with these limits, named by its id, whose reasoning levels are unknown and which
-    /// reads no images.
-    pub fn new(id: impl Into<String>, context_window: u32, max_output: u32) -> Self {
+    /// A model named by its id, whose limits and reasoning levels are unknown and which reads
+    /// no images.
+    pub fn new(id: impl Into<String>) -> Self {
         let id = id.into();
         Self {
             name: id.clone(),
             id,
-            context_window,
-            max_output,
+            context_window: None,
+            max_output: None,
             reasoning: Reasoning::Unknown,
             images: false,
         }
+    }
+
+    /// Input plus output tokens the model accepts.
+    pub fn context_window(mut self, tokens: u32) -> Self {
+        self.context_window = Some(tokens);
+        self
+    }
+
+    /// The largest output the model produces.
+    pub fn max_output(mut self, tokens: u32) -> Self {
+        self.max_output = Some(tokens);
+        self
     }
 
     /// The name for people.
@@ -333,17 +349,28 @@ mod tests {
 
     #[test]
     fn a_level_the_model_lacks_is_refused_with_the_ones_it_has() {
-        let info = ModelInfo::new("m", 1000, 100)
+        let info = ModelInfo::new("m")
+            .context_window(1000)
+            .max_output(100)
             .reasoning(Reasoning::Efforts(vec![Effort::Low, Effort::High]));
         let e = info.check(Some(Effort::Off)).unwrap_err();
         assert_eq!(e.kind, ErrorKind::InvalidRequest);
         assert_eq!(e.message, "m does not take effort none; it takes low, high");
         assert!(info.check(None).is_ok());
-        let none = ModelInfo::new("n", 1000, 100).reasoning(Reasoning::None);
+        let none = ModelInfo::new("n")
+            .context_window(1000)
+            .max_output(100)
+            .reasoning(Reasoning::None);
         assert_eq!(
             none.check(Some(Effort::Low)).unwrap_err().message,
             "n takes no reasoning effort"
         );
-        assert!(ModelInfo::new("u", 1, 1).check(Some(Effort::Ultra)).is_ok());
+        assert!(
+            ModelInfo::new("u")
+                .context_window(1)
+                .max_output(1)
+                .check(Some(Effort::Ultra))
+                .is_ok()
+        );
     }
 }

@@ -346,7 +346,7 @@ async fn models_routes_by_prefix() {
 }
 
 #[test]
-fn model_info_prefers_overrides_then_catalog() {
+fn model_info_takes_overrides_and_invents_nothing() {
     let m = Models::new()
         .with("llamacpp", OpenAi::compatible("http://x"))
         .with_override(
@@ -361,16 +361,14 @@ fn model_info_prefers_overrides_then_catalog() {
         );
     assert_eq!(
         m.model_info("llamacpp/qwen").unwrap().context_window,
-        32_768
+        Some(32_768)
     );
-    assert_eq!(m.model_info("llamacpp/tiny").unwrap().context_window, 4_096);
     assert_eq!(
-        Models::new()
-            .model_info("llamacpp/x")
-            .unwrap()
-            .context_window,
-        8_192
+        m.model_info("llamacpp/tiny").unwrap().context_window,
+        Some(4_096)
     );
+    // Nothing known and nothing set: no model, rather than made-up limits.
+    assert!(Models::new().model_info("llamacpp/x").is_none());
     assert!(m.model_info("groq/x").is_none());
     assert_eq!(m.model_info("llamacpp/tiny").unwrap().id, "llamacpp/tiny");
 }
@@ -402,14 +400,20 @@ async fn models_lists_every_provider_under_its_name_with_set_limits_over_it() {
     let efforts = Reasoning::Efforts(vec![Effort::Low, Effort::High]);
     let gateway = Listed {
         info: vec![
-            ModelInfo::new("anthropic/claude-x", 200_000, 64_000)
+            ModelInfo::new("anthropic/claude-x")
+                .context_window(200_000)
+                .max_output(64_000)
                 .name("Claude X")
                 .reasoning(efforts.clone()),
         ],
         ..Default::default()
     };
     let local = Listed {
-        info: vec![ModelInfo::new("qwen", 8_192, 2_048)],
+        info: vec![
+            ModelInfo::new("qwen")
+                .context_window(8_192)
+                .max_output(2_048),
+        ],
         ..Default::default()
     };
     let m = Models::new()
@@ -417,20 +421,23 @@ async fn models_lists_every_provider_under_its_name_with_set_limits_over_it() {
         .with("local", local)
         .with_override("local", ModelOverride::new().context_window(32_768));
     let all = m.models().await.unwrap();
-    let ids: Vec<(&str, u32)> = all
+    let ids: Vec<(&str, Option<u32>)> = all
         .iter()
         .map(|i| (i.id.as_str(), i.context_window))
         .collect();
     assert_eq!(
         ids,
         [
-            ("openrouter/anthropic/claude-x", 200_000),
-            ("local/qwen", 32_768)
+            ("openrouter/anthropic/claude-x", Some(200_000)),
+            ("local/qwen", Some(32_768))
         ]
     );
     assert_eq!(all[0].name, "Claude X");
     assert_eq!(all[0].reasoning, efforts);
-    assert_eq!(m.model_info("local/qwen").unwrap().context_window, 32_768);
+    assert_eq!(
+        m.model_info("local/qwen").unwrap().context_window,
+        Some(32_768)
+    );
 
     // A level the model lacks never reaches the provider.
     let req = ModelRequest::new("openrouter/anthropic/claude-x", vec![]).reasoning(Effort::Off);
@@ -689,10 +696,14 @@ fn a_config_registers_a_provider_with_its_overrides() {
     let qwen = m.model_info("gpu/qwen").unwrap();
     assert_eq!(
         (qwen.name.as_str(), qwen.context_window, qwen.max_output),
-        ("Qwen", 32_768, 8_192)
+        // No output limit was given, so none is made up.
+        ("Qwen", Some(32_768), None)
     );
     assert_eq!(qwen.reasoning.levels(), [Effort::Low, Effort::High]);
-    assert_eq!(m.model_info("gpu/other").unwrap().context_window, 32_768);
+    assert_eq!(
+        m.model_info("gpu/other").unwrap().context_window,
+        Some(32_768)
+    );
 
     let mut bad = ProviderConfig::new(Api::OpenRouter);
     bad.api_key_env = Some("MANIFATURA_TEST_UNSET_KEY".into());
@@ -746,7 +757,7 @@ async fn openrouter_lists_its_models_and_keeps_reasoning_details() {
 
     let models = m.models().await.unwrap();
     assert_eq!(models[0].id, "openrouter/anthropic/claude-x");
-    assert_eq!(models[0].max_output, 128_000);
+    assert_eq!(models[0].max_output, Some(128_000));
     let info = m.model_info("openrouter/anthropic/claude-x").unwrap();
     assert_eq!(info.reasoning.levels(), [Effort::Low, Effort::High]);
 
@@ -1172,17 +1183,45 @@ mod anthropic {
         }
     }
 
+    #[tokio::test]
+    async fn without_max_tokens_it_asks_for_the_models_limit_or_fails_before_sending() {
+        let mut chunks = vec![start(json!({"input_tokens": 1, "output_tokens": 0}))];
+        chunks.extend(end("end_turn", 1));
+        let (mock, url) = Mock::start(vec![sse(chunks)]).await;
+        let p = Anthropic::new("k").base_url(format!("{url}/v1"));
+
+        let mut known = request();
+        known.model = "claude-opus-5-5".into();
+        known.max_tokens = None;
+        collect(&p, known).await;
+        assert_eq!(mock.requests()[0].1["max_tokens"], 128_000);
+
+        let mut unknown = request();
+        unknown.model = "claude-next".into();
+        unknown.max_tokens = None;
+        let (_, r) = collect(&p, unknown).await;
+        assert!(
+            matches!(&r.stop, StopReason::Error(e) if e.kind == ErrorKind::InvalidRequest && e.message.contains("max_tokens")),
+            "{:?}",
+            r.stop
+        );
+        assert_eq!(mock.requests().len(), 1, "nothing was sent");
+    }
+
     #[test]
     fn models_know_claude_limits() {
         let m = Models::new().with("anthropic", Anthropic::new("k"));
         let opus = m.model_info("anthropic/claude-opus-5-5").unwrap();
-        assert_eq!((opus.context_window, opus.max_output), (1_000_000, 128_000));
+        assert_eq!(
+            (opus.context_window, opus.max_output),
+            (Some(1_000_000), Some(128_000))
+        );
         assert!(!opus.reasoning.accepts(Effort::Off));
         assert_eq!(
             m.model_info("anthropic/claude-haiku-4-5")
                 .unwrap()
                 .context_window,
-            200_000
+            Some(200_000)
         );
         assert!(m.model_info("anthropic/unknown").is_none());
     }

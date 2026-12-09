@@ -52,9 +52,6 @@ pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com/v1";
 /// The `anthropic-version` sent with every request.
 pub const API_VERSION: &str = "2026-10-21";
 
-/// The output limit sent when a request sets none; the API requires one.
-pub const DEFAULT_MAX_TOKENS: u32 = 32_000;
-
 /// The beta that per-message effort needs.
 pub const EFFORT_MESSAGES_BETA: &str = "mid-conversation-output-config-2026-07-01";
 
@@ -169,22 +166,17 @@ fn listed(m: &Value) -> Option<ModelInfo> {
     let id = m["id"].as_str().filter(|id| !id.is_empty())?;
     let known = model_info(id);
     let n = |k: &str| m[k].as_u64().map(|n| n as u32);
-    let context = n("max_input_tokens")
-        .or(known.as_ref().map(|k| k.context_window))
-        .unwrap_or(200_000);
-    let output = n("max_tokens")
-        .or(known.as_ref().map(|k| k.max_output))
-        .unwrap_or(DEFAULT_MAX_TOKENS);
     let reasoning = known
         .as_ref()
         .map(|k| k.reasoning.clone())
         .unwrap_or_default();
-    Some(
-        ModelInfo::new(id, context, output)
-            .name(m["display_name"].as_str().unwrap_or(id))
-            .reasoning(reasoning)
-            .images(true),
-    )
+    let mut info = ModelInfo::new(id)
+        .name(m["display_name"].as_str().unwrap_or(id))
+        .reasoning(reasoning)
+        .images(true);
+    info.context_window = n("max_input_tokens").or(known.as_ref().and_then(|k| k.context_window));
+    info.max_output = n("max_tokens").or(known.as_ref().and_then(|k| k.max_output));
+    Some(info)
 }
 
 /// What this crate knows of a Claude model: its limits and the efforts it takes. `None` for
@@ -221,12 +213,19 @@ pub fn model_info(model: &str) -> Option<ModelInfo> {
             (1_000_000, 128_000, &[Off, Low, Medium, High, Max])
         }
         m if m.starts_with("claude-haiku-4-5") => {
-            return Some(ModelInfo::new(model, 200_000, 64_000).images(true));
+            return Some(
+                ModelInfo::new(model)
+                    .context_window(200_000)
+                    .max_output(64_000)
+                    .images(true),
+            );
         }
         _ => return None,
     };
     Some(
-        ModelInfo::new(model, window, output)
+        ModelInfo::new(model)
+            .context_window(window)
+            .max_output(output)
             .reasoning(Reasoning::Efforts(levels.to_vec()))
             .images(true),
     )
@@ -279,10 +278,12 @@ impl Anthropic {
         }
         let mut b = json!({
             "model": req.model,
-            "max_tokens": req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
             "messages": messages,
             "stream": true,
         });
+        if let Some(n) = req.max_tokens {
+            b["max_tokens"] = json!(n);
+        }
         if !req.system.is_empty() {
             b["system"] = json!([{ "type": "text", "text": req.system }]);
         }
@@ -521,7 +522,22 @@ fn kind_of(ty: &str, message: &str) -> ErrorKind {
 }
 
 impl Anthropic {
-    async fn run(self, req: ModelRequest, abort: Abort, tx: mpsc::Sender<StreamEvent>) {
+    async fn run(self, mut req: ModelRequest, abort: Abort, tx: mpsc::Sender<StreamEvent>) {
+        // The API requires an output limit: the request's, or the most the model can write.
+        req.max_tokens = req
+            .max_tokens
+            .or_else(|| self.model_info(&req.model).and_then(|i| i.max_output));
+        if req.max_tokens.is_none() {
+            let error = ProviderError::new(
+                ErrorKind::InvalidRequest,
+                format!(
+                    "the Messages API needs max_tokens, and {}'s output limit is unknown: set \
+                     max_tokens on the request, or the model's max_output",
+                    req.model
+                ),
+            );
+            return http::finish(&tx, Response::failed(error)).await;
+        }
         let body = self.body(&req).to_string();
         let beta = effort_messages(&req).is_some();
         let url = format!("{}/messages", self.base);
@@ -853,7 +869,7 @@ mod tests {
         assert!(m.reasoning.accepts(Effort::Off));
         let new = listed(&json!({ "id": "claude-next" })).unwrap();
         assert_eq!(new.reasoning, Reasoning::Unknown);
-        assert_eq!(new.context_window, 200_000);
+        assert_eq!((new.context_window, new.max_output), (None, None));
     }
 
     #[test]
@@ -865,9 +881,12 @@ mod tests {
     fn known_models() {
         assert_eq!(
             model_info("claude-opus-5-5").unwrap().context_window,
-            1_000_000
+            Some(1_000_000)
         );
-        assert_eq!(model_info("claude-haiku-4-5").unwrap().max_output, 64_000);
+        assert_eq!(
+            model_info("claude-haiku-4-5").unwrap().max_output,
+            Some(64_000)
+        );
         assert!(model_info("claude-3-opus").is_none());
     }
 

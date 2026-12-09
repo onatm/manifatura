@@ -530,9 +530,12 @@ impl Shared {
     }
 
     pub(crate) fn window(&self, model: &str) -> Option<u32> {
-        self.agent
-            .context_window
-            .or_else(|| self.rt.provider.model_info(model).map(|i| i.context_window))
+        self.agent.context_window.or_else(|| {
+            self.rt
+                .provider
+                .model_info(model)
+                .and_then(|i| i.context_window)
+        })
     }
 
     pub(crate) fn publish_status(&self, live: &Live) {

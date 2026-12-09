@@ -29,12 +29,6 @@ pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 /// OpenRouter's base URL.
 pub const OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
-/// The context window of a listed model whose server does not say.
-pub const DEFAULT_CONTEXT_WINDOW: u32 = 200_000;
-
-/// The most output assumed for a listed model whose server does not say.
-pub const DEFAULT_MAX_OUTPUT: u32 = 32_000;
-
 /// A provider for the OpenAI chat completions API, and servers compatible with it (OpenRouter,
 /// llama.cpp, vLLM, hosted APIs).
 #[derive(Clone)]
@@ -177,23 +171,20 @@ fn context_of(m: &Value) -> Option<u32> {
 /// A model from a `/models` listing, with what it says of the model.
 fn listed(m: &Value, served_context: Option<u32>) -> Option<ModelInfo> {
     let id = m["id"].as_str().filter(|id| !id.is_empty())?;
-    let context = context_of(m)
-        .or(served_context)
-        .unwrap_or(DEFAULT_CONTEXT_WINDOW);
-    let output = m["top_provider"]["max_completion_tokens"]
-        .as_u64()
-        .map(|n| n as u32)
-        .unwrap_or_else(|| (context / 4).clamp(1_024, DEFAULT_MAX_OUTPUT));
     let name = m["name"].as_str().unwrap_or_else(|| file_name(id));
     let images = m["architecture"]["input_modalities"]
         .as_array()
         .is_some_and(|ms| ms.iter().any(|x| x == "image"));
-    Some(
-        ModelInfo::new(id, context, output)
-            .name(name)
-            .reasoning(reasoning_of(m))
-            .images(images),
-    )
+    let mut info = ModelInfo::new(id)
+        .name(name)
+        .reasoning(reasoning_of(m))
+        .images(images);
+    // What the server doesn't say stays unknown.
+    info.context_window = context_of(m).or(served_context);
+    info.max_output = m["top_provider"]["max_completion_tokens"]
+        .as_u64()
+        .map(|n| n as u32);
+    Some(info)
 }
 
 /// llama-server names a model by its file unless started with `--alias`: its name is the file's.
@@ -746,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn a_listing_says_what_it_knows_and_the_rest_is_filled_in() {
+    fn a_listing_says_what_it_knows_and_the_rest_stays_unknown() {
         let openrouter = json!({
             "id": "anthropic/claude-x", "name": "Claude X", "context_length": 1_000_000,
             "top_provider": { "max_completion_tokens": 128_000 },
@@ -757,7 +748,7 @@ mod tests {
         let m = listed(&openrouter, None).unwrap();
         assert_eq!(
             (m.context_window, m.max_output, m.images),
-            (1_000_000, 128_000, true)
+            (Some(1_000_000), Some(128_000), true)
         );
         assert_eq!(m.name, "Claude X");
         assert_eq!(
@@ -777,16 +768,13 @@ mod tests {
         let m = listed(&llama, Some(16_384)).unwrap();
         assert_eq!(
             (m.name.as_str(), m.context_window, m.max_output),
-            ("Qwen3.5-9B-Q4_K_M", 16_384, 4_096)
+            ("Qwen3.5-9B-Q4_K_M", Some(16_384), None)
         );
         assert_eq!(m.reasoning, Reasoning::Unknown);
         let vllm = json!({ "id": "qwen", "max_model_len": 32_768 });
-        assert_eq!(listed(&vllm, None).unwrap().context_window, 32_768);
+        assert_eq!(listed(&vllm, None).unwrap().context_window, Some(32_768));
         let bare = listed(&json!({ "id": "z" }), None).unwrap();
-        assert_eq!(
-            (bare.context_window, bare.max_output),
-            (DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT)
-        );
+        assert_eq!((bare.context_window, bare.max_output), (None, None));
         assert!(listed(&json!({ "name": "no id" }), None).is_none());
     }
 }

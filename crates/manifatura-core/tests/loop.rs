@@ -2314,7 +2314,12 @@ fn a_model_change_tells_unchanged_from_the_default() {
 async fn an_effort_the_model_does_not_take_fails_before_it_is_sent() {
     let efforts = Reasoning::Efforts(vec![Effort::Low, Effort::High]);
     let p = ScriptedProvider::new()
-        .model(ModelInfo::new("m", 1_000, 100).reasoning(efforts))
+        .model(
+            ModelInfo::new("m")
+                .context_window(1_000)
+                .max_output(100)
+                .reasoning(efforts),
+        )
         .text("ok");
     let rt = runtime(&p, mem());
     let agent = Agent::new("x").model("m").reasoning(Effort::Off);

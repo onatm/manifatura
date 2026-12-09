@@ -70,8 +70,7 @@ pub struct ModelOverride {
     pub name: Option<String>,
     /// Input plus output tokens the model accepts.
     pub context_window: Option<u32>,
-    /// The largest output the model produces; a quarter of the window (at least 1,024) when
-    /// only the window is known.
+    /// The largest output the model produces.
     pub max_output: Option<u32>,
     /// The reasoning levels it takes.
     pub reasoning: Option<Reasoning>,
@@ -116,26 +115,21 @@ impl ModelOverride {
     }
 
     /// `known` with what is set here over it; a model known only from here when `known` is
-    /// `None` and a window is set.
-    fn apply(&self, id: &str, known: Option<ModelInfo>) -> Option<ModelInfo> {
-        let mut info = match known {
-            Some(info) => info,
-            None => {
-                let window = self.context_window?;
-                ModelInfo::new(id, window, (window / 4).max(1_024))
-            }
-        };
+    /// `None`.
+    fn apply(&self, id: &str, known: Option<ModelInfo>) -> ModelInfo {
+        let mut info = known.unwrap_or_else(|| ModelInfo::new(id));
         if let Some(name) = &self.name {
             info.name = name.clone();
         }
         if let Some(window) = self.context_window {
-            info.context_window = window;
+            info.context_window = Some(window);
+            // An output limit from elsewhere can't be larger than the window set here.
             if self.max_output.is_none() {
-                info.max_output = info.max_output.min(window);
+                info.max_output = info.max_output.map(|out| out.min(window));
             }
         }
-        if let Some(n) = self.max_output {
-            info.max_output = n;
+        if self.max_output.is_some() {
+            info.max_output = self.max_output;
         }
         if let Some(r) = &self.reasoning {
             info.reasoning = r.clone();
@@ -143,7 +137,7 @@ impl ModelOverride {
         if let Some(images) = self.images {
             info.images = images;
         }
-        Some(info)
+        info
     }
 }
 
@@ -276,7 +270,7 @@ impl Models {
         };
         let mut info = known;
         for o in [find(provider), find(spec)].into_iter().flatten() {
-            info = o.apply(spec, info);
+            info = Some(o.apply(spec, info));
         }
         let mut info = info?;
         info.id = spec.to_string();
@@ -326,8 +320,7 @@ impl Provider for Models {
     fn model_info(&self, spec: &str) -> Option<ModelInfo> {
         let known = self
             .resolve(spec)
-            .and_then(|(p, model)| p.model_info(&model))
-            .or_else(|| catalog(spec));
+            .and_then(|(p, model)| p.model_info(&model));
         self.overlay(spec, known)
     }
 
@@ -341,15 +334,6 @@ impl Provider for Models {
             }
             Ok(all)
         })
-    }
-}
-
-/// Default limits by provider: llama.cpp is assumed small (its `-c`), so set `context_window`
-/// for it explicitly. Anything else gets `None` and the runtime's default.
-pub fn catalog(spec: &str) -> Option<ModelInfo> {
-    match spec.split_once('/')?.0 {
-        "llamacpp" => Some(ModelInfo::new(spec, 8_192, 4_096)),
-        _ => None,
     }
 }
 
@@ -403,7 +387,7 @@ pub struct ProviderConfig {
     pub compat: Option<Compat>,
     /// The context window of the provider's models, e.g. the `-c` of a llama.cpp server.
     pub context_window: Option<u32>,
-    /// The output limit of its models; a quarter of the window (at least 1,024) when `None`.
+    /// The output limit of its models.
     pub max_output: Option<u32>,
     /// What is known of its models, by model id, over what the provider says.
     #[serde(default)]
@@ -491,9 +475,7 @@ impl Models {
         if cfg.context_window.is_some() || cfg.max_output.is_some() {
             let mut o = ModelOverride::new();
             o.context_window = cfg.context_window;
-            o.max_output = cfg
-                .max_output
-                .or(cfg.context_window.map(|w| (w / 4).max(1_024)));
+            o.max_output = cfg.max_output;
             self.set_override(name, o);
         }
         for (model, o) in &cfg.models {
