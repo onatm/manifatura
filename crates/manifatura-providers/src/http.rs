@@ -1,4 +1,4 @@
-//! Shared HTTP plumbing: one client, retries before the stream starts, error classification,
+//! Shared HTTP plumbing: one client, sending a request once, error classification,
 //! and the channel-backed event stream every provider returns.
 
 use std::future::Future;
@@ -9,9 +9,6 @@ use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 use manifatura_core::{Abort, ErrorKind, ProviderError, Response, StreamEvent};
 use tokio::sync::mpsc;
-
-const ATTEMPTS: u32 = 4;
-const MAX_RETRY_WAIT: Duration = Duration::from_secs(60);
 
 pub(crate) fn client() -> reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -33,57 +30,37 @@ pub(crate) enum SendError {
     Failed(ProviderError),
 }
 
-/// Sends a request, retrying network errors, 429 and 5xx with backoff (honouring
-/// `retry-after`). Only a successful response is returned.
+/// Sends a request once. Only a successful response is returned; a failure carries the wait
+/// the provider asked for (`retry-after`), and retrying is the app's (a `ModelError` hook).
 pub(crate) async fn send(
     build: impl Fn() -> reqwest::RequestBuilder,
     abort: &Abort,
 ) -> Result<reqwest::Response, SendError> {
-    let mut attempt = 0;
-    loop {
-        attempt += 1;
-        let last = attempt == ATTEMPTS;
-        let result = tokio::select! {
-            r = build().send() => r,
-            _ = abort.aborted() => return Err(SendError::Aborted),
-        };
-        let wait = match result {
-            Ok(resp) if resp.status().is_success() => return Ok(resp),
-            Ok(resp) => {
-                let status = resp.status().as_u16();
-                let retry_after = resp
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.trim().parse::<f64>().ok())
-                    .map(Duration::from_secs_f64);
-                let retryable = matches!(status, 408 | 429 | 500 | 502 | 503 | 504 | 529);
-                let wait = retry_after.unwrap_or_else(|| backoff(attempt));
-                if !retryable || last || wait > MAX_RETRY_WAIT {
-                    let body = resp.text().await.unwrap_or_default();
-                    return Err(SendError::Failed(classify(status, &body)));
-                }
-                wait
-            }
-            Err(e) => {
-                if last || e.is_builder() {
-                    return Err(SendError::Failed(ProviderError {
-                        kind: ErrorKind::Network,
-                        message: error_chain(&e),
-                    }));
-                }
-                backoff(attempt)
-            }
-        };
-        tokio::select! {
-            _ = tokio::time::sleep(wait) => {}
-            _ = abort.aborted() => return Err(SendError::Aborted),
+    let result = tokio::select! {
+        r = build().send() => r,
+        _ = abort.aborted() => return Err(SendError::Aborted),
+    };
+    match result {
+        Ok(resp) if resp.status().is_success() => Ok(resp),
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let retry_after = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|s| s.is_finite() && *s >= 0.0)
+                .map(Duration::from_secs_f64);
+            let body = resp.text().await.unwrap_or_default();
+            let mut e = classify(status, &body);
+            e.retry_after = retry_after;
+            Err(SendError::Failed(e))
         }
+        Err(e) => Err(SendError::Failed(ProviderError::new(
+            ErrorKind::Network,
+            error_chain(&e),
+        ))),
     }
-}
-
-fn backoff(attempt: u32) -> Duration {
-    Duration::from_millis(500 * 2u64.pow(attempt.min(6)))
 }
 
 pub(crate) fn error_chain(e: &dyn std::error::Error) -> String {
@@ -113,6 +90,7 @@ pub(crate) fn classify(status: u16, body: &str) -> ProviderError {
     let kind = match status {
         _ if overflow => ErrorKind::ContextOverflow,
         401 | 403 => ErrorKind::Auth,
+        408 => ErrorKind::Network,
         429 => ErrorKind::RateLimited,
         500..=599 => ErrorKind::Server,
         400..=499 => ErrorKind::InvalidRequest,
@@ -124,10 +102,7 @@ pub(crate) fn classify(status: u16, body: &str) -> ProviderError {
         body.truncate(cut);
         body.push('…');
     }
-    ProviderError {
-        kind,
-        message: format!("HTTP {status}: {body}"),
-    }
+    ProviderError::new(kind, format!("HTTP {status}: {body}"))
 }
 
 /// Runs `f` on a task and exposes what it sends as the provider stream. Dropping the stream

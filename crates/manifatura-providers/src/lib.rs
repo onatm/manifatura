@@ -293,7 +293,7 @@ impl Models {
 
 /// A stream that only fails with `e`.
 fn failed(e: ProviderError) -> BoxStream<'static, StreamEvent> {
-    futures_util::stream::iter([StreamEvent::Done(Response::error(e.kind, e.message))]).boxed()
+    futures_util::stream::iter([StreamEvent::Done(Response::failed(e))]).boxed()
 }
 
 impl Provider for Models {
@@ -308,14 +308,14 @@ impl Provider for Models {
                 req.model = model;
                 p.stream(req, abort)
             }
-            None => failed(ProviderError {
-                kind: ErrorKind::InvalidRequest,
-                message: format!(
+            None => failed(ProviderError::new(
+                ErrorKind::InvalidRequest,
+                format!(
                     "no provider for model `{}` (expected provider/model-id; providers: {})",
                     req.model,
                     self.names().join(", ")
                 ),
-            }),
+            )),
         }
     }
 

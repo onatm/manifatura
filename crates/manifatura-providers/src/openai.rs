@@ -126,22 +126,19 @@ impl OpenAi {
         let get = |url: String| {
             let client = client.clone();
             async move {
-                let resp =
-                    self.request(client.get(&url))
-                        .send()
-                        .await
-                        .map_err(|e| ProviderError {
-                            kind: ErrorKind::Network,
-                            message: format!("could not reach {url}: {}", http::error_chain(&e)),
-                        })?;
+                let resp = self.request(client.get(&url)).send().await.map_err(|e| {
+                    ProviderError::new(
+                        ErrorKind::Network,
+                        format!("could not reach {url}: {}", http::error_chain(&e)),
+                    )
+                })?;
                 let status = resp.status().as_u16();
                 let body = resp.text().await.unwrap_or_default();
                 if !(200..300).contains(&status) {
                     return Err(http::classify(status, &body));
                 }
-                serde_json::from_str::<Value>(&body).map_err(|e| ProviderError {
-                    kind: ErrorKind::Other,
-                    message: format!("{url} did not answer JSON: {e}"),
+                serde_json::from_str::<Value>(&body).map_err(|e| {
+                    ProviderError::new(ErrorKind::Other, format!("{url} did not answer JSON: {e}"))
                 })
             }
         };
@@ -492,7 +489,7 @@ impl OpenAi {
                 return http::finish(&tx, Acc::default().finish(Some(StopReason::Aborted))).await;
             }
             Err(SendError::Failed(e)) => {
-                return http::finish(&tx, Response::error(e.kind, e.message)).await;
+                return http::finish(&tx, Response::failed(e)).await;
             }
         };
 
@@ -515,14 +512,11 @@ impl OpenAi {
                     .map(str::to_owned)
                     .unwrap_or_else(|| err.to_string());
                 failure = Some(match err["code"].as_u64() {
-                    Some(code) => ProviderError {
+                    Some(code) => ProviderError::new(
+                        http::classify(code as u16, &err.to_string()).kind,
                         message,
-                        ..http::classify(code as u16, &err.to_string())
-                    },
-                    None => ProviderError {
-                        kind: ErrorKind::Other,
-                        message,
-                    },
+                    ),
+                    None => ProviderError::new(ErrorKind::Other, message),
                 });
                 return false;
             }
@@ -645,10 +639,9 @@ impl OpenAi {
             (ReadEnd::Closed, _) => return,
             (_, Some(e)) => Some(StopReason::Error(e)),
             (ReadEnd::Aborted, _) => Some(StopReason::Aborted),
-            (ReadEnd::Network(m), _) => Some(StopReason::Error(ProviderError {
-                kind: ErrorKind::Network,
-                message: m,
-            })),
+            (ReadEnd::Network(m), _) => {
+                Some(StopReason::Error(ProviderError::new(ErrorKind::Network, m)))
+            }
             (ReadEnd::Eof | ReadEnd::Stopped, _) => None,
         };
         http::finish(&tx, acc.finish(end)).await;

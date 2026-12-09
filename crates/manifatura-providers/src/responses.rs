@@ -355,7 +355,7 @@ impl Responses {
             let token = match &self.credentials {
                 Some(c) => match c.bearer(refused).await {
                     Ok(t) => Some(t),
-                    Err(e) => return http::finish(&tx, Response::error(e.kind, e.message)).await,
+                    Err(e) => return http::finish(&tx, Response::failed(e)).await,
                 },
                 None => None,
             };
@@ -394,7 +394,7 @@ impl Responses {
                         .await;
                 }
                 Err(SendError::Failed(e)) => {
-                    return http::finish(&tx, Response::error(e.kind, e.message)).await;
+                    return http::finish(&tx, Response::failed(e)).await;
                 }
             }
         };
@@ -533,14 +533,14 @@ impl Responses {
                         .map(String::from)
                         .unwrap_or_else(|| err.to_string());
                     let code = err["code"].as_str().unwrap_or_default();
-                    failure = Some(ProviderError {
-                        kind: kind_of(code),
-                        message: if code.is_empty() {
+                    failure = Some(ProviderError::new(
+                        kind_of(code),
+                        if code.is_empty() {
                             message
                         } else {
                             format!("{code}: {message}")
                         },
-                    });
+                    ));
                     return false;
                 }
                 _ => {}
@@ -552,10 +552,9 @@ impl Responses {
             (ReadEnd::Closed, _) => return,
             (_, Some(e)) => Some(StopReason::Error(e)),
             (ReadEnd::Aborted, _) => Some(StopReason::Aborted),
-            (ReadEnd::Network(m), _) => Some(StopReason::Error(ProviderError {
-                kind: ErrorKind::Network,
-                message: m,
-            })),
+            (ReadEnd::Network(m), _) => {
+                Some(StopReason::Error(ProviderError::new(ErrorKind::Network, m)))
+            }
             (ReadEnd::Eof | ReadEnd::Stopped, _) => None,
         };
         http::finish(&tx, acc.finish(end)).await;

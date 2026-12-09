@@ -7,11 +7,27 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 ## Unreleased
 
+### manifatura-core
+
+#### Breaking
+
+- `ProviderError` is `#[non_exhaustive]`, built with `ProviderError::new(kind, message)`, and carries `retry_after`, the wait the provider asked for before another try.
+
+#### Added
+
+- `Response::failed(error)`: a failed call with its `ProviderError` as it is.
+
+### manifatura-providers
+
+#### Breaking
+
+- The providers send each request once and retry nothing; retrying is the app's, in a `ModelError` hook such as `kit::retry()`. A `retry-after` the API sent is reported as `ProviderError::retry_after`, and a 408 is a `Network` failure.
+
 ### manifatura-kit
 
 #### Added
 
-- `kit::retry()` and `kit::Retry`: a `ModelError` hook that retries rate limits, the provider failing on its side and network failures, with backoff (three retries from 2 s by default). It covers a stream that breaks after the reply has started, which the providers don't retry, and an abort during the wait ends the turn.
+- `kit::retry()` and `kit::Retry`: a `ModelError` hook that retries rate limits, the provider failing on its side and network failures, whether the request failed or the stream broke mid-reply (three retries from about 2 s by default). Waits are jittered, honour the provider's `retry_after` up to the longest wait, and an abort during one ends the turn.
 
 ### manifatura-tools
 

@@ -104,10 +104,7 @@ impl ModelInfo {
             ),
             _ => format!("{} takes no reasoning effort", self.id),
         };
-        Err(ProviderError {
-            kind: ErrorKind::InvalidRequest,
-            message,
-        })
+        Err(ProviderError::new(ErrorKind::InvalidRequest, message))
     }
 }
 

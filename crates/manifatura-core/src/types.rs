@@ -620,13 +620,35 @@ pub enum ErrorKind {
     Other,
 }
 
-/// A failed model call: its kind and the provider's message.
+/// A failed model call: its kind, the provider's message, and how long the provider asked to
+/// wait before trying again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ProviderError {
     /// What kind of failure it was.
     pub kind: ErrorKind,
     /// What the provider said, for people.
     pub message: String,
+    /// The wait the provider asked for before another try (`retry-after`), if it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after: Option<std::time::Duration>,
+}
+
+impl ProviderError {
+    /// A failure of `kind`, with the provider's `message`.
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            retry_after: None,
+        }
+    }
+
+    /// With the wait the provider asked for before another try.
+    pub fn retry_after(mut self, wait: std::time::Duration) -> Self {
+        self.retry_after = Some(wait);
+        self
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -660,12 +682,14 @@ pub struct Response {
 impl Response {
     /// A failed call: an empty message and [`StopReason::Error`].
     pub fn error(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self::failed(ProviderError::new(kind, message))
+    }
+
+    /// A failed call with `error` as it is, its `retry_after` included.
+    pub fn failed(error: ProviderError) -> Self {
         Self {
             message: Message::new(Role::Assistant, Vec::new()),
-            stop: StopReason::Error(ProviderError {
-                kind,
-                message: message.into(),
-            }),
+            stop: StopReason::Error(error),
             usage: Usage::default(),
         }
     }

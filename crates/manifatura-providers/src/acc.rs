@@ -76,10 +76,10 @@ impl Acc {
     /// stop reason at all, the stream ended early.
     pub fn finish(self, end: Option<StopReason>) -> Response {
         let stop = end.or(self.stop).unwrap_or_else(|| {
-            StopReason::Error(ProviderError {
-                kind: ErrorKind::Network,
-                message: "the stream ended before the response finished".into(),
-            })
+            StopReason::Error(ProviderError::new(
+                ErrorKind::Network,
+                "the stream ended before the response finished",
+            ))
         });
         let content = self
             .blocks

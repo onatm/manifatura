@@ -5,21 +5,25 @@ use std::time::Duration;
 use manifatura_core::{ErrorKind, Hooks, hook};
 
 /// A `ModelError` hook with the defaults of [`Retry`]: retries rate limits, the provider failing
-/// on its side, and network failures, three times, waiting 2 s, then 4 s, then 8 s.
+/// on its side, and network failures, three times, waiting about 2 s, then 4 s, then 8 s.
 pub fn retry() -> Hooks {
     Retry::default().hooks()
 }
 
 /// Which failed model calls [`retry`] retries, how often, and how long it waits first.
 ///
-/// The providers already retry a request a few times before a reply starts. This covers what
-/// they can't: a stream that breaks after the reply has started, and an outage that outlasts
-/// their attempts. It retries [`ErrorKind::RateLimited`], [`ErrorKind::Server`] and
-/// [`ErrorKind::Network`]; other failures reach the next hook, such as
+/// The providers send each request once and retry nothing: retrying is the app's, with this
+/// hook or one of its own. It retries [`ErrorKind::RateLimited`], [`ErrorKind::Server`] and
+/// [`ErrorKind::Network`], whether the request failed or the stream broke after the reply had
+/// started; other failures reach the next hook, such as
 /// [`compaction::on_overflow`](crate::compaction::on_overflow) for a context overflow.
 ///
-/// The wait doubles from `first` up to `max`. Aborting the turn during the wait ends it at once,
-/// as aborted. Each retry is a model call, which the loop bounds as it does any other.
+/// The wait doubles from `first` up to `max`, and is jittered: each is between half and all of
+/// that, so clients that failed together don't retry together. When the provider asked for a
+/// wait ([`ProviderError::retry_after`](manifatura_core::ProviderError::retry_after)), it waits
+/// that long instead, and gives up if that is longer than `max`. Aborting the turn during the
+/// wait ends it at once, as aborted. Each retry is a model call, which the loop bounds as it
+/// does any other.
 ///
 /// ```
 /// use std::time::Duration;
@@ -63,12 +67,18 @@ impl Retry {
         self
     }
 
-    /// The wait before retry `attempt`, counting from 1.
-    fn wait(&self, attempt: usize) -> Duration {
+    /// The longest wait before retry `attempt`, counting from 1.
+    fn ceiling(&self, attempt: usize) -> Duration {
         let doublings = u32::try_from(attempt.saturating_sub(1)).unwrap_or(u32::MAX);
         self.first
             .checked_mul(2u32.saturating_pow(doublings))
             .map_or(self.max, |d| d.min(self.max))
+    }
+
+    /// The wait before retry `attempt`: between half and all of its ceiling, at random.
+    fn wait(&self, attempt: usize) -> Duration {
+        let ceiling = self.ceiling(attempt);
+        ceiling / 2 + ceiling.mul_f64(random() / 2.0)
     }
 
     /// The `ModelError` hook.
@@ -84,10 +94,15 @@ impl Retry {
                 if !passing || e.attempt > policy.attempts {
                     return hook::Recover::Fail;
                 }
+                let wait = match e.error.retry_after {
+                    Some(asked) if asked > policy.max => return hook::Recover::Fail,
+                    Some(asked) => asked,
+                    None => policy.wait(e.attempt),
+                };
                 // On an abort, stop waiting: the loop sees the abort before calling again, so
                 // the turn ends as aborted, not failed.
                 tokio::select! {
-                    _ = tokio::time::sleep(policy.wait(e.attempt)) => {}
+                    _ = tokio::time::sleep(wait) => {}
                     _ = cx.abort().aborted() => {}
                 }
                 hook::Recover::Retry
@@ -96,15 +111,40 @@ impl Retry {
     }
 }
 
+/// A number in `[0, 1)`, different each call: enough to spread retries, with no dependency.
+fn random() -> f64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
+    (h.finish() >> 11) as f64 / (1u64 << 53) as f64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn the_wait_doubles_up_to_max() {
+    fn the_ceiling_doubles_up_to_max() {
         let r = Retry::default().backoff(Duration::from_secs(2), Duration::from_secs(10));
-        let waits: Vec<u64> = (1..=5).map(|a| r.wait(a).as_secs()).collect();
-        assert_eq!(waits, [2, 4, 8, 10, 10]);
-        assert_eq!(r.wait(500), Duration::from_secs(10));
+        let ceilings: Vec<u64> = (1..=5).map(|a| r.ceiling(a).as_secs()).collect();
+        assert_eq!(ceilings, [2, 4, 8, 10, 10]);
+        assert_eq!(r.ceiling(500), Duration::from_secs(10));
+    }
+
+    #[test]
+    fn the_wait_is_between_half_and_all_of_the_ceiling() {
+        let r = Retry::default().backoff(Duration::from_secs(8), Duration::from_secs(8));
+        let waits: Vec<Duration> = (0..200).map(|_| r.wait(1)).collect();
+        assert!(
+            waits
+                .iter()
+                .all(|w| *w >= Duration::from_secs(4) && *w <= Duration::from_secs(8))
+        );
+        // Spread out, not one value.
+        assert!(waits.iter().any(|w| *w != waits[0]));
     }
 }

@@ -143,18 +143,19 @@ impl Anthropic {
         for (k, v) in &self.headers {
             r = r.header(k, v);
         }
-        let resp = r.send().await.map_err(|e| ProviderError {
-            kind: ErrorKind::Network,
-            message: format!("could not reach {url}: {}", http::error_chain(&e)),
+        let resp = r.send().await.map_err(|e| {
+            ProviderError::new(
+                ErrorKind::Network,
+                format!("could not reach {url}: {}", http::error_chain(&e)),
+            )
         })?;
         let status = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
         if !(200..300).contains(&status) {
             return Err(http::classify(status, &body));
         }
-        let v: Value = serde_json::from_str(&body).map_err(|e| ProviderError {
-            kind: ErrorKind::Other,
-            message: format!("{url} did not answer JSON: {e}"),
+        let v: Value = serde_json::from_str(&body).map_err(|e| {
+            ProviderError::new(ErrorKind::Other, format!("{url} did not answer JSON: {e}"))
         })?;
         Ok(v["data"]
             .as_array()
@@ -497,10 +498,7 @@ fn stop_of(reason: &str, details: &Value) -> StopReason {
                 message.push_str(": ");
                 message.push_str(why);
             }
-            StopReason::Error(ProviderError {
-                kind: ErrorKind::Other,
-                message,
-            })
+            StopReason::Error(ProviderError::new(ErrorKind::Other, message))
         }
         _ => StopReason::Stop,
     }
@@ -554,7 +552,7 @@ impl Anthropic {
                 return http::finish(&tx, Acc::default().finish(Some(StopReason::Aborted))).await;
             }
             Err(SendError::Failed(e)) => {
-                return http::finish(&tx, Response::error(e.kind, e.message)).await;
+                return http::finish(&tx, Response::failed(e)).await;
             }
         };
 
@@ -662,14 +660,14 @@ impl Anthropic {
                         .as_str()
                         .map(String::from)
                         .unwrap_or_else(|| err.to_string());
-                    failure = Some(ProviderError {
-                        kind: kind_of(ty, &message),
-                        message: if ty.is_empty() {
+                    failure = Some(ProviderError::new(
+                        kind_of(ty, &message),
+                        if ty.is_empty() {
                             message
                         } else {
                             format!("{ty}: {message}")
                         },
-                    });
+                    ));
                     return false;
                 }
                 // `ping`, and event types added later.
@@ -682,10 +680,9 @@ impl Anthropic {
             (ReadEnd::Closed, _) => return,
             (_, Some(e)) => Some(StopReason::Error(e)),
             (ReadEnd::Aborted, _) => Some(StopReason::Aborted),
-            (ReadEnd::Network(m), _) => Some(StopReason::Error(ProviderError {
-                kind: ErrorKind::Network,
-                message: m,
-            })),
+            (ReadEnd::Network(m), _) => {
+                Some(StopReason::Error(ProviderError::new(ErrorKind::Network, m)))
+            }
             (ReadEnd::Eof | ReadEnd::Stopped, _) => None,
         };
         http::finish(&tx, acc.finish(end)).await;

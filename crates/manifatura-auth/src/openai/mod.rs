@@ -401,10 +401,7 @@ impl SignIn {
 
     /// A valid access token, refreshed first when it is about to expire or was refused.
     async fn access(&self, refused: bool) -> Result<String, ProviderError> {
-        let auth = |m: String| ProviderError {
-            kind: ErrorKind::Auth,
-            message: m,
-        };
+        let auth = |m: String| ProviderError::new(ErrorKind::Auth, m);
         let session = |saved: Option<Saved>| -> Result<(Saved, Session), ProviderError> {
             let saved = saved.ok_or_else(|| auth("not signed in to ChatGPT".into()))?;
             let s = saved
@@ -459,10 +456,10 @@ impl SignIn {
         .await
         .map_err(|(status, code, desc)| {
             if status == 0 {
-                ProviderError {
-                    kind: ErrorKind::Network,
-                    message: format!("refreshing the ChatGPT sign-in: {desc}"),
-                }
+                ProviderError::new(
+                    ErrorKind::Network,
+                    format!("refreshing the ChatGPT sign-in: {desc}"),
+                )
             } else {
                 auth(format!(
                     "the ChatGPT sign-in has ended ({code}); sign in again{}",

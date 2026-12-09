@@ -141,20 +141,21 @@ An effort changed mid-session goes as a per-message effort, a `role: "system"` m
 
 ## Errors
 
-A failed model call reaches a `ModelError` hook, then, if no hook retries it, fails the turn with `Error::Model`. Its `kind` says what happened: `ContextOverflow`, `Auth`, `RateLimited`, `Server`, `Network`, `InvalidRequest` or `Other`. The providers retry network errors, 429s and 5xx responses a few times before a reply starts, honouring `retry-after`; past that, a hook decides:
+A failed model call reaches a `ModelError` hook, then, if no hook retries it, fails the turn with `Error::Model`. Its `kind` says what happened: `ContextOverflow`, `Auth`, `RateLimited`, `Server`, `Network`, `InvalidRequest` or `Other`. The providers send each request once and retry nothing: whether to try again is the app's, in a hook. When the provider asked for a wait (`retry-after`), the error carries it as `retry_after`:
 
 ```rust
 let agent = Agent::new("…").on(|e: hook::ModelError, _cx| async move {
     let transient = matches!(e.error.kind, ErrorKind::RateLimited | ErrorKind::Server | ErrorKind::Network);
     if transient && e.attempt < 3 {
-        tokio::time::sleep(std::time::Duration::from_secs(2u64.pow(e.attempt as u32))).await;
+        let wait = e.error.retry_after.unwrap_or(std::time::Duration::from_secs(2u64.pow(e.attempt as u32)));
+        tokio::time::sleep(wait).await;
         return hook::Recover::Retry;
     }
     hook::Recover::Fail
 });
 ```
 
-`kit::retry()` is this hook, ready made: it retries `RateLimited`, `Server` and `Network` failures three times, waiting 2, 4, then 8 seconds, and an abort during the wait ends the turn. It also covers a stream that breaks after the reply has started, which the providers don't retry. `kit::Retry` sets the attempts and the backoff:
+`kit::retry()` is this hook, ready made: it retries `RateLimited`, `Server` and `Network` failures three times, whether the request failed or the stream broke after the reply had started. It waits about 2, 4, then 8 seconds, jittered so clients that failed together don't retry together, or the wait the provider asked for, giving up when that is longer than its longest wait. An abort during the wait ends the turn. `kit::Retry` sets the attempts and the backoff:
 
 ```rust
 let agent = Agent::new("…").hooks(kit::Retry::default().attempts(5).hooks());
@@ -202,6 +203,7 @@ impl Provider for Echo {
 - **Usage** should count what the model processed. When it reports nothing, the loop estimates the context at about 3.5 characters per token.
 - **Abort**: when `abort` fires, end the stream soon with `StopReason::Aborted`, keeping what was generated.
 - **A full context** is `Response::error(ErrorKind::ContextOverflow, message)`, so `kit::compaction::on_overflow` can compact and retry.
+- **Failures** are reported once, never retried inside the provider: retrying is the app's. A wait the API asked for goes in `ProviderError::retry_after`, and `Response::failed(error)` reports it.
 
 A provider can run its model anywhere, including in the same process. [rustling](https://github.com/onatm/rustling) does that: its `chat` command's provider sends requests to an inference engine thread and maps the engine's events to `StreamEvent`s, with no HTTP in between.
 

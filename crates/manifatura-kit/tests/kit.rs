@@ -668,7 +668,7 @@ async fn a_session_is_named_by_a_model_or_by_its_first_line() {
 fn quick_retry() -> kit::Retry {
     kit::Retry::default().backoff(
         std::time::Duration::from_millis(1),
-        std::time::Duration::from_millis(1),
+        std::time::Duration::from_millis(50),
     )
 }
 
@@ -731,5 +731,28 @@ async fn an_abort_during_the_wait_ends_the_turn_as_aborted() {
     .await
     .expect("the abort ended the wait");
     assert!(matches!(r, Err(Error::Aborted)), "{r:?}");
+    assert_eq!(p.requests().len(), 1);
+}
+
+fn failed_asking(wait: std::time::Duration) -> Response {
+    Response::failed(ProviderError::new(ErrorKind::RateLimited, "slow down").retry_after(wait))
+}
+
+#[tokio::test]
+async fn retry_honours_the_wait_the_provider_asked_for_up_to_max() {
+    let p = ScriptedProvider::new()
+        .respond(failed_asking(std::time::Duration::from_millis(5)))
+        .respond(text("ok"));
+    let agent = Agent::new("x").hooks(quick_retry().hooks());
+    let s = runtime(&p).session(&agent, SessionId::new());
+    assert_eq!(
+        s.prompt("go").await.unwrap().wait().await.unwrap().text,
+        "ok"
+    );
+
+    // A wait longer than `max` is not waited for: the turn fails.
+    let p = ScriptedProvider::new().respond(failed_asking(std::time::Duration::from_secs(3600)));
+    let s = runtime(&p).session(&agent, SessionId::new());
+    assert!(s.prompt("go").await.unwrap().wait().await.is_err());
     assert_eq!(p.requests().len(), 1);
 }
