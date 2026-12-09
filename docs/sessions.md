@@ -15,7 +15,7 @@ let agent = Agent::new("You are a support agent for an online shop.")
     .model("llamacpp/qwen3.5-9b")
     .reasoning(Effort::Low)
     .max_tokens(4_096)            // per reply
-    .max_steps(30)                // model calls since the last prompt; unset, no limit
+    .hooks(kit::max_steps(30))    // model calls since the last prompt; without it, no limit
     .estimator(kit::tokens::Chars) // counts what the provider hasn't reported yet
     .tools([&lookup, &refund]);
 ```
@@ -32,9 +32,9 @@ Context use (`context_tokens` in events, hooks and `SessionStatus`) is what the 
 | `StepStarted` | A model call is about to be made, with the context size. |
 | `ReasoningDelta`, `TextDelta` | Reasoning and answer text as they stream. |
 | `MessageAppended` | A reply (with its model call: model, usage, timing) or a batch of tool results was recorded. |
-| `ActionStarted`, `ActionLog`, `ActionResult` | A tool call started, logged a line, finished (with how long it ran). |
+| `ActionStarted`, `ActionLog`, `ActionResult` | A tool call started, logged a line, finished: what the tool did (`outcome`, its result or a `ToolFailure`), what the model got (`sent`), and how long it ran. |
 | `Compacted` | A compaction was written. |
-| `TurnCompleted` | The turn ended: completed, failed (with the reason) or aborted. |
+| `TurnCompleted` | The turn ended, with its `result`: `Ok(())`, or the same `Error` `turn.wait()` gives. |
 
 `turn.next_event()` yields only that turn's events. `session.subscribe()` gives every event of the session, for a UI that outlives single turns. `turn.abort()` stops a turn at the next safe point: a streaming reply is cut off, running tools see their abort signal, and what finished is kept. The turn waits for running tools to return; with `Agent::abort_grace(wait)` set, a tool still running after `wait` is recorded as interrupted, and the turn ends without it.
 
@@ -43,9 +43,16 @@ Context use (`context_tokens` in events, hooks and `SessionStatus`) is what the 
 | Error | Meaning |
 | --- | --- |
 | `Error::Model(e)` | The model call failed and no hook retried it; `e.kind` says why (`ContextOverflow`, `Auth`, `RateLimited`, …). |
-| `Error::Failed(reason)` | A hook failed the turn, it ran out of steps, or no model was configured. |
+| `Error::Stopped(s)` | A hook ended the turn (`HookCx::stop`); `s.kind` and `s.data` are the hook's own, such as `"max_steps"` and `{"limit": 30}`. |
+| `Error::Panicked(p)` | Something the turn ran panicked; `p.hook` names the hook when it was one. |
+| `Error::Compaction(e)` | A compaction failed: the compactor's own error, or a plan that names a message the context lacks. |
+| `Error::NoModel` | Neither the agent nor the runtime names a model. |
+| `Error::NoEntry(id)` | `branch` named an entry the session doesn't have. |
 | `Error::Aborted` | The turn was aborted. |
 | `Error::Store(e)` | The store failed. |
+| `Error::Closed(why)` | The session takes no more work: its worker is gone, or something panicked outside a turn (`why`). |
+
+Each variant carries its facts; `Display` gives a line for logs. An app words an error for its users itself.
 
 ## Steering
 
@@ -60,7 +67,7 @@ match session.steer("use the staging database") {
 
 `steer` returns `None`, and drops the text, when no turn is running. `steer_turn(turn, text)` steers only the turn it names, and returns `None` when another turn runs: a client that steers what it saw running can't reach a later turn by mistake.
 
-Every steer passes through the session's `Input` hooks, as a prompt does. A person's steer also starts the count toward `max_steps` again, so a turn someone keeps steering doesn't run out of steps; a hook's (`HookCx::steer`, `Next::Continue`) doesn't.
+Every steer passes through the session's `Input` hooks, as a prompt does, and `hook::Input::kind` says where it came from: `Prompt`, `Steer`, `HookSteer` (`HookCx::steer`) or `Continuation` (`Next::Continue`). `kit::max_steps` starts its count again at a prompt or a person's steer, so a turn someone keeps steering doesn't run out of steps, and leaves it at a hook's, so a hook can't keep a turn going past the limit.
 
 ## State
 

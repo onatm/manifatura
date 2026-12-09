@@ -82,7 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::io::stdout().flush()?;
             }
             Event::ActionStarted { name, input, .. } => eprintln!("→ {name} {input}"),
-            Event::ActionResult { output, .. } => eprintln!("← {output}"),
+            Event::ActionResult { sent, .. } => eprintln!("← {}", sent.output),
             _ => {}
         }
     }

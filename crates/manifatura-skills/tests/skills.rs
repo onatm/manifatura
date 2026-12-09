@@ -341,8 +341,14 @@ async fn a_loaded_skill_is_not_loaded_again_until_a_compaction() {
         fn keep_recent_tokens(&self) -> u64 {
             0
         }
-        async fn summarize(&self, _: &CompactPlan, _: &CompactCx) -> Result<String, String> {
-            Err("not called".into())
+        async fn summarize(
+            &self,
+            _: &CompactPlan,
+            _: &CompactCx,
+        ) -> Result<String, manifatura_core::CompactionError> {
+            Err(manifatura_core::CompactionError::Compactor(
+                "not called".into(),
+            ))
         }
     }
     s.compact(std::sync::Arc::new(Never), None).await.unwrap();

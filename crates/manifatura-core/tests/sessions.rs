@@ -91,7 +91,7 @@ async fn a_provider_that_hangs_panics_or_fails_for_one_session_holds_up_no_other
     .expect("a healthy session answers while the others misbehave");
     assert_eq!(r.unwrap().text, "ok");
 
-    assert!(matches!(panicked.wait().await, Err(Error::Failed(m)) if m.contains("panicked")));
+    assert!(matches!(panicked.wait().await, Err(Error::Panicked(p)) if p.hook.is_none()));
     assert!(matches!(failed.wait().await, Err(Error::Model(e)) if e.kind == ErrorKind::Server));
     // The hanging session is still running, and stops when asked.
     assert!(hanging.is_running());

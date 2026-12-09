@@ -21,7 +21,7 @@ The event comes by value and the hook returns what the loop uses next, so a hook
 | Event | Gets | Returns | With several hooks |
 | --- | --- | --- | --- |
 | `SessionStart` | whether the session existed | `()` | all run |
-| `Input` | the prompt's text | `Option<Input>`: `None` drops it, and the turn ends without a model call | chained; `None` stops |
+| `Input` | a user message's text and `kind` (`Prompt`, `Steer`, `HookSteer`, `Continuation`) | `Option<Input>`: `None` drops it; a dropped prompt ends the turn without a model call | chained; `None` stops |
 | `TurnStart` | | `()` | all run |
 | `Step` | the instructions and tools for the next model call | `Step` | chained |
 | `Context` | the messages for this call | `Context`: changes apply to this call only | chained |
@@ -96,7 +96,7 @@ The second argument, `HookCx`, reads the session and asks the loop for changes:
 | `steer(text)` | A user message at the turn's next safe point. To keep a turn going from `TurnEnd`, return `Next::Continue`. |
 | `compact(compactor, focus)` | Compacts before the next model call. |
 | `custom(kind, data)` | Records data of the app's own, never sent to the model. |
-| `fail(reason)` | Fails the turn at the next safe point. With `abort()` too, it stops what is running now, and the turn still fails with the reason. |
+| `stop(kind, data)` | Ends the turn at the next safe point, as `Error::Stopped` with the hook's own `kind` and `data`. With `abort()` too, it stops what is running now, and the turn still ends as stopped. The first stop of a turn wins. |
 | `child(agent)` | Starts another agent in a child session ([Agents that start agents](child-agents.md)). |
 | `agent()`, `lineage()`, `root()` | The session's agent, and where the session comes from when another one started it. |
 | `env()`, `abort()`, `status()`, `entries()` | The env, the abort signal, the model and context use, the session's entries. |
@@ -133,7 +133,7 @@ let agent = Agent::new("…").on(|mut e: hook::ToolResult, _cx| async move {
 
 A failure that no hook answers reaches the model as an error result with no text. A tool's own error (`Err` from its closure) is its words, and arrives as `Ok` with `is_error` set. `ToolFailure`'s `Display` is for logs; the model reads it only if the hook passes it on.
 
-A hook that panics in a turn fails it, with a reason that names the hook (`a Step hook panicked: …`), and the session goes on. One that panics outside a turn (`SessionStart`, or while compacting) closes the session: every call after fails with the same reason.
+A hook that panics in a turn fails it with `Error::Panicked`, whose `hook` names it (`Some("Step")`), and the session goes on. One that panics outside a turn (`SessionStart`, or while compacting) closes the session: every call after fails with `Error::Closed(Some(p))`, the same panic.
 
 ## Bundles
 
@@ -167,6 +167,7 @@ fn audit() -> Hooks {
 | `kit::catalog()` | Deferred tools behind `find_tools` and `run_tool` (see [tools](tools.md)). |
 | `kit::repair()` | Fixes inputs small models get wrong: `"30"` for a number, objects sent as JSON strings, a bare value for a one-field tool. |
 | `kit::retry()`, `kit::Retry` | Retries model calls that failed on a rate limit, the provider's side or the network, with backoff (see [models](models.md)). |
+| `kit::max_steps(n)`, `kit::MaxSteps` | Ends a turn that makes more than `n` model calls since the last prompt or steer, as `Error::Stopped` with kind `"max_steps"`. Core has no limit of its own. |
 | `kit::compaction::on_overflow(c)`, `auto(t, c)`, `drop_old_results()`, `trim_results(n, chars)` | Compaction on overflow, past a threshold, older turns' tool results left out, and shorter old tool results (see [sessions](sessions.md)). |
 | `kit::system_delta()` | Keeps the first system prompt and sends later changes as notes (see [system prompts](system-prompts.md)). |
 

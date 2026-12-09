@@ -93,7 +93,11 @@ impl Compactor for Fixed {
     fn keep_recent_tokens(&self) -> u64 {
         1
     }
-    async fn summarize(&self, plan: &CompactPlan, _cx: &CompactCx) -> Result<String, String> {
+    async fn summarize(
+        &self,
+        plan: &CompactPlan,
+        _cx: &CompactCx,
+    ) -> Result<String, CompactionError> {
         self.plans.lock().unwrap().push(plan.clone());
         Ok(self.summary.clone())
     }
@@ -417,11 +421,11 @@ async fn abort_ends_the_turn_and_keeps_what_finished() {
         if matches!(e, Event::ActionStarted { .. }) {
             turn.abort();
         }
-        if let Event::TurnCompleted { outcome: o, .. } = e {
-            outcome = Some(o);
+        if let Event::TurnCompleted { result, .. } = e {
+            outcome = Some(result);
         }
     }
-    assert_eq!(outcome, Some(Outcome::Aborted));
+    assert_eq!(outcome, Some(Err(Error::Aborted)));
     assert!(matches!(turn.wait().await, Err(Error::Aborted)));
     assert_eq!(p.requests().len(), 1);
     let entries = store.load(&SessionId::from("a")).await.unwrap();
@@ -559,9 +563,9 @@ async fn a_message_sent_as_the_turn_ends_is_refused_not_lost() {
 fn shouting() -> impl Fn(hook::Input, HookCx) -> std::future::Ready<Option<hook::Input>> + Clone {
     |e: hook::Input, cx: HookCx| {
         cx.custom("seen", json!({ "text": e.text }));
-        std::future::ready((!e.text.starts_with("drop")).then(|| hook::Input {
-            text: e.text.to_uppercase(),
-        }))
+        let mut e = e;
+        e.text = e.text.to_uppercase();
+        std::future::ready((!e.text.starts_with("DROP")).then_some(e))
     }
 }
 
@@ -615,54 +619,6 @@ async fn a_continuation_passes_through_input_hooks_and_none_ends_the_turn() {
     assert_eq!(r.text, "second");
     assert_eq!(p.requests().len(), 2);
     assert_eq!(p.requests()[1].messages.last().unwrap().text(), "AGAIN");
-}
-
-#[tokio::test]
-async fn a_persons_steer_starts_the_step_count_again_and_a_hooks_does_not() {
-    // max_steps 2: the prompt's turn makes two calls, a steer after the second lets it go on.
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let p = ScriptedProvider::new()
-        .call("wait", json!({}))
-        .call("wait", json!({}))
-        .text("done");
-    let rt = runtime(&p, mem());
-    let agent = Agent::new("x").tool(gated(gate.clone())).max_steps(2);
-    let s = rt.session(&agent, SessionId::new());
-    let mut turn = s.prompt("go").await.unwrap();
-    let mut started = 0;
-    while let Some(e) = turn.next_event().await {
-        if matches!(e, Event::ActionStarted { .. }) {
-            started += 1;
-            if started == 2 {
-                s.steer("keep going").unwrap();
-            }
-            gate.notify_one();
-        }
-    }
-    assert_eq!(turn.wait().await.unwrap().text, "done");
-
-    // The same through `HookCx::steer`: the turn fails at the limit.
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let p = ScriptedProvider::new()
-        .call("wait", json!({}))
-        .call("wait", json!({}))
-        .text("done");
-    let rt = runtime(&p, mem());
-    let agent = Agent::new("x").tool(gated(gate.clone())).max_steps(2).on(
-        |_: hook::StepEnd, cx: HookCx| async move {
-            if cx.step() == Some(2) {
-                cx.steer("keep going");
-            }
-        },
-    );
-    let s = rt.session(&agent, SessionId::new());
-    let mut turn = s.prompt("go").await.unwrap();
-    while let Some(e) = turn.next_event().await {
-        if matches!(e, Event::ActionStarted { .. }) {
-            gate.notify_one();
-        }
-    }
-    assert!(turn.wait().await.is_err());
 }
 
 #[tokio::test]
@@ -986,7 +942,10 @@ async fn a_panicking_provider_fails_the_turn_instead_of_hanging() {
     })
     .await
     .expect("turn hung after a panic");
-    assert!(matches!(r, Err(Error::Failed(m)) if m.contains("panicked")));
+    assert!(
+        matches!(&r, Err(Error::Panicked(p)) if p.hook.is_none()),
+        "{r:?}"
+    );
 }
 
 // --- Hooks: one test per event and its composition rule ------------------------------------
@@ -1013,15 +972,15 @@ async fn session_start_says_whether_the_session_existed() {
 async fn input_hooks_chain_and_none_drops_the_prompt() {
     let p = ScriptedProvider::new().text("ok");
     let agent = Agent::new("x")
-        .on(|e: hook::Input, _cx| async move {
-            (e.text != "/ignore").then(|| hook::Input {
-                text: e.text.to_uppercase(),
+        .on(|mut e: hook::Input, _cx| async move {
+            (e.text != "/ignore").then(|| {
+                e.text = e.text.to_uppercase();
+                e
             })
         })
-        .on(|e: hook::Input, _cx| async move {
-            Some(hook::Input {
-                text: format!("{}!", e.text),
-            })
+        .on(|mut e: hook::Input, _cx| async move {
+            e.text = format!("{}!", e.text);
+            Some(e)
         });
     let rt = runtime(&p, mem());
     let s = rt.session(&agent, SessionId::new());
@@ -1115,15 +1074,15 @@ async fn model_error_fails_without_a_hook_and_the_first_retry_wins() {
     let overflow = || Response::error(ErrorKind::ContextOverflow, "prompt is too long");
 
     // No hook: the turn fails with the provider's error, its kind intact, and
-    // `turn.completed` carries the bare message.
+    // `turn.completed` carries the same error.
     let p = ScriptedProvider::new().respond(overflow());
     let rt = runtime(&p, mem());
     let s = rt.session(&Agent::new("x"), SessionId::new());
     let mut turn = s.prompt("go").await.unwrap();
     let mut reported = None;
     while let Some(e) = turn.next_event().await {
-        if let Event::TurnCompleted { error, .. } = e {
-            reported = error;
+        if let Event::TurnCompleted { result, .. } = e {
+            reported = Some(result);
         }
     }
     let r = turn.wait().await;
@@ -1131,7 +1090,7 @@ async fn model_error_fails_without_a_hook_and_the_first_retry_wins() {
         matches!(&r, Err(Error::Model(e)) if e.kind == ErrorKind::ContextOverflow && e.message == "prompt is too long"),
         "{r:?}"
     );
-    assert_eq!(reported.as_deref(), Some("prompt is too long"));
+    assert_eq!(reported, Some(r.map(|_| ())));
 
     // Two hooks: the first passes, the second retries.
     let attempts = Arc::new(Mutex::new(Vec::new()));
@@ -1153,28 +1112,6 @@ async fn model_error_fails_without_a_hook_and_the_first_retry_wins() {
         "fine"
     );
     assert_eq!(*attempts.lock().unwrap(), [(ErrorKind::ContextOverflow, 1)]);
-}
-
-#[tokio::test]
-async fn a_hook_that_always_retries_stops_at_max_steps_with_the_models_error() {
-    // Each attempt streams some text before it fails; none of it is recorded.
-    let p = ScriptedProvider::new().fallback(|_| {
-        let mut r = Response::error(ErrorKind::Server, "down");
-        r.message = Message::new(Role::Assistant, vec![Content::text("partial")]);
-        r
-    });
-    let agent = Agent::new("x")
-        .max_steps(9)
-        .on(|_: hook::ModelError, _cx| async { hook::Recover::Retry });
-    let rt = runtime(&p, mem());
-    let s = rt.session(&agent, SessionId::new());
-    let r = s.prompt("go").await.unwrap().wait().await;
-    assert!(
-        matches!(&r, Err(Error::Model(e)) if e.kind == ErrorKind::Server),
-        "{r:?}"
-    );
-    assert_eq!(p.requests().len(), 9);
-    assert_eq!(texts(&s.history().await.unwrap()), ["go"]);
 }
 
 #[tokio::test]
@@ -1652,17 +1589,27 @@ async fn turn_end_first_continue_wins() {
                 hook::Next::Done
             }
         })
-        .on(|_: hook::TurnEnd, _cx| async { hook::Next::Continue("never".into()) });
+        .on(|_: hook::TurnEnd, _cx| async { hook::Next::Continue("never".into()) })
+        // The third hook would continue forever: a Step hook stops the turn at the fourth call.
+        .on(|e: hook::Step, cx| async move {
+            if cx.step() > Some(3) {
+                cx.stop("enough", json!({ "at": 4 }));
+            }
+            e
+        });
     let p = ScriptedProvider::new()
         .text("first")
         .text("second")
         .text("x");
     let rt = runtime(&p, mem());
-    let s = rt.session(&agent.max_steps(3), SessionId::new());
-    // The third hook would continue forever; max_steps stops it, as a continuation doesn't
-    // start the count again. The second hook's Continue won the first round.
+    let s = rt.session(&agent, SessionId::new());
+    // The second hook's Continue won the first round.
     let r = s.prompt("go").await.unwrap().wait().await;
-    assert!(r.is_err());
+    assert!(
+        matches!(&r, Err(Error::Stopped(s)) if s.kind == "enough" && s.data == json!({ "at": 4 })),
+        "{r:?}"
+    );
+    assert_eq!(p.requests().len(), 3);
     assert_eq!(
         p.requests()[1].messages.last().unwrap().text(),
         "say second"
@@ -2034,11 +1981,13 @@ async fn compacting_a_short_session_does_nothing() {
 }
 
 #[tokio::test]
-async fn a_hook_can_fail_the_turn_before_the_model_is_called() {
+async fn a_hook_can_stop_the_turn_before_the_model_is_called() {
     let p = ScriptedProvider::new().text("never");
     let agent = Agent::new("x").on(|e: hook::Step, cx| async move {
         assert!(cx.state_map().is_empty());
-        cx.fail("agent.lua: syntax error");
+        cx.stop("script_error", json!({ "file": "agent.lua" }));
+        // The first stop wins.
+        cx.stop("later", json!(null));
         e
     });
     let rt = runtime(&p, mem());
@@ -2049,7 +1998,10 @@ async fn a_hook_can_fail_the_turn_before_the_model_is_called() {
         .unwrap()
         .wait()
         .await;
-    assert!(matches!(r, Err(Error::Failed(m)) if m == "agent.lua: syntax error"));
+    assert!(
+        matches!(&r, Err(Error::Stopped(s)) if s.kind == "script_error" && s.data == json!({ "file": "agent.lua" })),
+        "{r:?}"
+    );
     assert!(p.requests().is_empty());
 }
 
@@ -2475,12 +2427,12 @@ async fn an_abort_stops_a_model_call_that_never_answers() {
 }
 
 #[tokio::test]
-async fn a_hook_that_fails_and_aborts_the_turn_keeps_its_reason() {
-    // A hook stops a call that is running: it fails the turn and aborts it, and the abort
+async fn a_hook_that_stops_and_aborts_the_turn_ends_it_as_stopped() {
+    // A hook cuts a running call short: it stops the turn and aborts it, and the abort
     // reaches the loop first.
     let agent = Agent::new("x").on(|e: Event, cx: HookCx| async move {
         if matches!(e, Event::StepStarted { .. }) {
-            cx.fail("access revoked");
+            cx.stop("access_revoked", json!(null));
             cx.abort().abort();
         }
     });
@@ -2493,7 +2445,7 @@ async fn a_hook_that_fails_and_aborts_the_turn_keeps_its_reason() {
     .await
     .unwrap();
     assert!(
-        matches!(&r, Err(Error::Failed(reason)) if reason == "access revoked"),
+        matches!(&r, Err(Error::Stopped(s)) if s.kind == "access_revoked"),
         "{r:?}"
     );
 }
@@ -2673,7 +2625,7 @@ async fn a_hook_that_panics_in_a_turn_fails_it_and_the_session_goes_on() {
     let s = rt.session(&agent, SessionId::new());
     let r = s.prompt("go").await.unwrap().wait().await;
     assert!(
-        matches!(&r, Err(Error::Failed(m)) if m == "a Step hook panicked: step hook broke"),
+        matches!(&r, Err(Error::Panicked(p)) if p.hook.as_deref() == Some("Step") && p.message == "step hook broke"),
         "{r:?}"
     );
     // The next job runs.
@@ -2699,7 +2651,7 @@ async fn a_tool_result_hook_that_panics_fails_the_turn() {
     let s = rt.session(&agent, SessionId::new());
     let r = s.prompt("go").await.unwrap().wait().await;
     assert!(
-        matches!(&r, Err(Error::Failed(m)) if m.starts_with("a ToolResult hook panicked")),
+        matches!(&r, Err(Error::Panicked(p)) if p.hook.as_deref() == Some("ToolResult")),
         "{r:?}"
     );
     assert_eq!(p.requests().len(), 1);
@@ -2713,18 +2665,19 @@ async fn a_hook_that_panics_outside_a_turn_closes_the_session_with_why() {
     let p = ScriptedProvider::new().text("never");
     let rt = runtime(&p, mem());
     let s = rt.session(&agent, SessionId::new());
-    let expected = "the session closed: a SessionStart hook panicked: start hook broke";
+    fn closed<T>(r: &Result<T, Error>) -> bool {
+        matches!(r, Err(Error::Closed(Some(p)))
+            if p.hook.as_deref() == Some("SessionStart") && p.message == "start hook broke")
+    }
     for _ in 0..2 {
         let r = tokio::time::timeout(Duration::from_secs(5), async {
             s.prompt("go").await.unwrap().wait().await
         })
         .await
         .expect("no hang");
-        assert!(
-            matches!(&r, Err(Error::Failed(m)) if m == expected),
-            "{r:?}"
-        );
+        assert!(closed(&r), "{r:?}");
     }
-    assert!(matches!(s.set_label("x").await, Err(Error::Failed(m)) if m == expected));
+    let r = s.set_label("x").await;
+    assert!(closed(&r), "{r:?}");
     assert!(p.requests().is_empty());
 }

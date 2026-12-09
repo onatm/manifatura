@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use crate::error::CompactionError;
 use crate::model::ModelInfo;
 use crate::provider::{Abort, Provider};
 use crate::types::Message;
@@ -75,8 +76,13 @@ pub trait Compactor: Send + Sync {
         20_000
     }
 
-    /// The summary of `plan.messages`, or why there is none.
-    async fn summarize(&self, plan: &CompactPlan, cx: &CompactCx) -> Result<String, String>;
+    /// The summary of `plan.messages`, or why there is none: a compactor's own failure is
+    /// [`CompactionError::Compactor`].
+    async fn summarize(
+        &self,
+        plan: &CompactPlan,
+        cx: &CompactCx,
+    ) -> Result<String, CompactionError>;
 }
 
 /// What a compaction did.

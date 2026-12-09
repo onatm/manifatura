@@ -11,7 +11,7 @@ Core reports what happened and leaves what to do about it to the app:
 - tokens are estimated by the agent's `Estimator`, or not at all;
 - a compactor's summary reaches the model as the compactor wrote it.
 
-Core has no defaults, no fixed caps and no retries. A limit is a decision, so it is a hook: a hook counts what it likes and ends the turn with its reason. Core keeps only what nothing outside the loop can do, and only when the app asks: `abort_grace`, because only the loop can drop a tool that won't stop.
+Core has no defaults, no fixed caps and no retries. A limit is a decision, so it is a hook: a hook counts what it likes and ends the turn with `HookCx::stop`, as `kit::max_steps` does. Core keeps only what nothing outside the loop can do, and only when the app asks: `abort_grace`, because only the loop can drop a tool that won't stop.
 
 ## Core speaks to no one
 
@@ -37,6 +37,10 @@ Each trait's docs are its contract, and `manifatura-testing` checks them: `EnvCh
 
 Behaviour comes from putting pieces together, not from settings: `Sandbox<Local>` wraps an env, a policy is a set of hooks, a subagent is a session started by a tool, and `Hooks` bundles merge.
 
+## Rust's own shapes
+
+An outcome is a `Result`: a turn ends in `Ok` or in why not, and a tool call in its result or a `ToolFailure`. A cause is an enum variant with typed fields, such as `Error::Stopped { kind, data }`, so a caller matches on it instead of reading a string. Absence is an `Option`, never a flag beside the details it would explain. `Display` is a line for logs; what a person or the model reads is the app's to word.
+
 ## Testing a change against this
 
 Every change answers these, and so does every earlier decision: one that fails them is reopened, not kept because it was made.
@@ -46,3 +50,4 @@ Every change answers these, and so does every earlier decision: one that fails t
 3. Would an app that doesn't use it notice it? Then it goes behind a feature or into a custom record.
 4. Does a trait make a new promise? Then the conformance checks get a new check.
 5. Does it put words in front of the model or a person? Then it doesn't go in core.
+6. Does it report an outcome as a string, or as a flag beside an `Option`? Then it gets a type.

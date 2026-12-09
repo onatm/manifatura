@@ -177,7 +177,7 @@ impl Subagent {
     }
 
     /// The most model calls the child makes (default [`DEFAULT_MAX_STEPS`], or
-    /// [`Task::default_max_steps`]; see [`Agent::max_steps`]), the last of them for its
+    /// [`Task::default_max_steps`]; applied with [`MaxSteps`](crate::MaxSteps)), the last of them for its
     /// report: from halfway on, each request tells the child which step it is on, and on the
     /// last one it may not call tools ([`ToolChoice::Off`]) and is asked to write its reply
     /// from what it has found.
@@ -554,8 +554,8 @@ impl Task {
         if let Some(effort) = sub.effort {
             agent = agent.reasoning(effort);
         }
-        let n = sub.max_steps.unwrap_or(self.default_max_steps);
-        agent = agent.max_steps(n).hooks(budget(n));
+        let steps = crate::MaxSteps::new(sub.max_steps.unwrap_or(self.default_max_steps));
+        agent = agent.hooks(steps.hooks()).hooks(budget(steps));
         let parent = origin.session;
         let child = match origin.spawn {
             Spawn::Call(cx) => cx.child(&agent),
@@ -668,25 +668,33 @@ impl Task {
 const LAST_STEP: &str = "This is your last step, and tools are off for it. Write your final reply now \
                          from what you have found, and say what you did not get to.";
 
-/// Tells the child which step it is on from halfway through `n`, and makes the last one a reply
-/// without tool calls. Only this request carries the note; the session keeps none.
-fn budget(n: usize) -> Hooks {
+/// Tells the child which step it is on from halfway through its limit, and makes the last one
+/// a reply without tool calls. Only this request carries the note; the session keeps none.
+fn budget(steps: crate::MaxSteps) -> Hooks {
+    let n = steps.limit();
+    let at_request = steps.clone();
     Hooks::new()
-        .on(move |mut e: hook::Context, cx| async move {
-            match cx.step() {
-                Some(step) if step >= n => e.messages.push(Message::system_note(LAST_STEP)),
-                Some(step) if step * 2 > n => e.messages.push(Message::system_note(format!(
-                    "Step {step} of {n}. Keep the last step for your reply."
-                ))),
-                _ => {}
+        .on(move |mut e: hook::Context, cx| {
+            let step = steps.count(cx.session_id());
+            async move {
+                if step >= n {
+                    e.messages.push(Message::system_note(LAST_STEP));
+                } else if step * 2 > n {
+                    e.messages.push(Message::system_note(format!(
+                        "Step {step} of {n}. Keep the last step for your reply."
+                    )));
+                }
+                e
             }
-            e
         })
-        .on(move |mut e: hook::Request, cx| async move {
-            if cx.step().is_some_and(|step| step >= n) {
-                e.request.tool_choice = ToolChoice::Off;
+        .on(move |mut e: hook::Request, cx| {
+            let last = at_request.count(cx.session_id()) >= n;
+            async move {
+                if last {
+                    e.request.tool_choice = ToolChoice::Off;
+                }
+                e
             }
-            e
         })
 }
 

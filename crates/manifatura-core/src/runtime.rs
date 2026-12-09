@@ -15,9 +15,10 @@ use crate::agent::Agent;
 use crate::compact::{CompactReport, Compactor};
 use crate::context::Live;
 use crate::env::{Env, no_env_arc};
+use crate::error::{Error, Panicked};
 use crate::event::Event;
-use crate::hook::{self, HookEvent};
-use crate::hooks::{HookCx, HookPanicked, Hooks, Ops, panic_message};
+use crate::hook::{self, HookEvent, InputKind};
+use crate::hooks::{HookCx, Hooks, Ops, panicked};
 use crate::provider::{Abort, Provider};
 use crate::record::{
     Entry, Lineage, MemoryStore, Origin, RECORD_VERSION, Record, SessionId, Store, StoreError,
@@ -25,64 +26,8 @@ use crate::record::{
 };
 use crate::turn::{self, TurnJob};
 use crate::types::{
-    Effort, ErrorKind, Message, ModelRequest, ProviderError, Response, StreamEvent, ToolSpec, Usage,
+    Effort, ErrorKind, Message, ModelRequest, Response, StreamEvent, ToolSpec, Usage,
 };
-
-/// Why a turn or a session operation failed.
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum Error {
-    /// The store failed to read or write the session.
-    Store(StoreError),
-    /// The model call failed, and no [`ModelError`](crate::hook::ModelError) hook retried it.
-    /// Its [`kind`](ProviderError::kind) tells a context overflow or a bad key from the rest.
-    Model(ProviderError),
-    /// The turn failed for another reason: a hook failed it, it ran out of steps, no model
-    /// was configured.
-    Failed(String),
-    /// The turn was aborted.
-    Aborted,
-    /// The session worker is gone.
-    Closed,
-}
-
-impl Error {
-    /// The failure without a prefix, as `turn.completed` reports it.
-    pub(crate) fn reason(&self) -> String {
-        match self {
-            Error::Model(e) => e.message.clone(),
-            Error::Failed(m) => m.clone(),
-            e => e.to_string(),
-        }
-    }
-}
-
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Error::Store(e) => e.fmt(f),
-            Error::Model(e) => write!(f, "model call failed: {}", e.message),
-            Error::Failed(m) => write!(f, "turn failed: {m}"),
-            Error::Aborted => f.write_str("turn aborted"),
-            Error::Closed => f.write_str("session closed"),
-        }
-    }
-}
-
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Error::Store(e) => Some(e),
-            _ => None,
-        }
-    }
-}
-
-impl From<StoreError> for Error {
-    fn from(e: StoreError) -> Self {
-        Error::Store(e)
-    }
-}
 
 /// The final result of a completed turn.
 #[derive(Clone, Debug)]
@@ -415,28 +360,7 @@ pub(crate) struct Queued {
     #[expect(dead_code, reason = "read once events report placed input")]
     pub(crate) id: String,
     pub(crate) text: String,
-    pub(crate) source: Source,
-}
-
-/// Where a user message comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Source {
-    /// [`Session::prompt`]: starts a turn.
-    Prompt,
-    /// [`Session::steer`] or [`Session::steer_turn`].
-    Steer,
-    /// [`HookCx::steer`](crate::HookCx::steer).
-    HookSteer,
-    /// A `TurnEnd` hook's [`Next::Continue`](crate::hook::Next::Continue).
-    Continuation,
-}
-
-impl Source {
-    /// Whether placing it starts the count toward `max_steps` again: input from outside the
-    /// turn does; a hook's doesn't, so a hook can't keep a turn going forever.
-    pub(crate) fn resets_steps(self) -> bool {
-        matches!(self, Source::Prompt | Source::Steer)
-    }
+    pub(crate) kind: InputKind,
 }
 
 /// A steer the running turn took: what [`Session::steer`] returns.
@@ -739,7 +663,7 @@ impl Session {
                 link: self.link.clone(),
                 done,
             }))
-            .map_err(|_| Error::Closed)?;
+            .map_err(|_| Error::Closed(None))?;
         Ok(Turn {
             id,
             done: done_rx,
@@ -755,8 +679,8 @@ impl Session {
     /// last reply keeps the turn going. `None` (and the text dropped) when no turn is running;
     /// use [`prompt`](Self::prompt) then.
     ///
-    /// The session's [`Input`](crate::hook::Input) hooks run on it as it is placed, and it
-    /// starts the count toward [`Agent::max_steps`] again.
+    /// The session's [`Input`](crate::hook::Input) hooks run on it as it is placed, as
+    /// [`InputKind::Steer`](crate::hook::InputKind::Steer).
     pub fn steer(&self, text: impl Into<String>) -> Option<Steered> {
         self.steer_into(None, text.into())
     }
@@ -777,7 +701,7 @@ impl Session {
         queue.steer.push(Queued {
             id: input.clone(),
             text,
-            source: Source::Steer,
+            kind: InputKind::Steer,
         });
         Some(Steered { input, turn })
     }
@@ -798,8 +722,8 @@ impl Session {
                 focus,
                 done,
             })
-            .map_err(|_| Error::Closed)?;
-        rx.await.unwrap_or(Err(Error::Closed))
+            .map_err(|_| Error::Closed(None))?;
+        rx.await.unwrap_or(Err(Error::Closed(None)))
     }
 
     /// Continues from an earlier tree entry: the next message becomes its child, starting a
@@ -810,8 +734,8 @@ impl Session {
         let (done, rx) = oneshot::channel();
         self.tx
             .send(Job::Branch { leaf: entry, done })
-            .map_err(|_| Error::Closed)?;
-        rx.await.unwrap_or(Err(Error::Closed))
+            .map_err(|_| Error::Closed(None))?;
+        rx.await.unwrap_or(Err(Error::Closed(None)))
     }
 
     /// Opens a new session started from this one by the app, running `agent`: a child, whose
@@ -905,8 +829,8 @@ impl Session {
         let (done, rx) = oneshot::channel();
         self.tx
             .send(Job::Record { record, done })
-            .map_err(|_| Error::Closed)?;
-        rx.await.unwrap_or(Err(Error::Closed))
+            .map_err(|_| Error::Closed(None))?;
+        rx.await.unwrap_or(Err(Error::Closed(None)))
     }
 
     /// Whether a turn is running now. Reads of the context ([`history`](Self::history),
@@ -987,8 +911,8 @@ impl Session {
         let (done, rx) = oneshot::channel();
         self.tx
             .send(Job::Snapshot { done })
-            .map_err(|_| Error::Closed)?;
-        rx.await.unwrap_or(Err(Error::Closed))
+            .map_err(|_| Error::Closed(None))?;
+        rx.await.unwrap_or(Err(Error::Closed(None)))
     }
 }
 
@@ -1049,7 +973,7 @@ impl Turn {
                     e = self.events.recv() => e,
                     r = &mut self.done => {
                         // The worker finished (or died) without us seeing turn.completed yet.
-                        self.result = Some(r.unwrap_or(Err(Error::Closed)));
+                        self.result = Some(r.unwrap_or(Err(Error::Closed(None))));
                         continue;
                     }
                 }
@@ -1072,19 +996,19 @@ impl Turn {
     pub async fn wait(self) -> Result<Reply, Error> {
         match self.result {
             Some(r) => r,
-            None => self.done.await.unwrap_or(Err(Error::Closed)),
+            None => self.done.await.unwrap_or(Err(Error::Closed(None))),
         }
     }
 }
 
 async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
     let mut live: Option<Live> = None;
-    // Set when a hook panicked outside a turn: the session is closed, and every job after
-    // fails with this reason.
-    let mut closed: Option<String> = None;
+    // Set when something panicked outside a turn: the session is closed, and every job after
+    // fails with what panicked.
+    let mut closed: Option<Panicked> = None;
     while let Some(job) = rx.recv().await {
-        if let Some(reason) = &closed {
-            job.fail(Error::Failed(reason.clone()));
+        if let Some(why) = &closed {
+            job.fail(Error::Closed(Some(why.clone())));
             continue;
         }
         if let Err(e) = shared.init().await {
@@ -1105,9 +1029,9 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
             .catch_unwind()
             .await;
             if let Err(payload) = started {
-                let reason = closing(payload.as_ref());
-                job.fail(Error::Failed(reason.clone()));
-                closed = Some(reason);
+                let why = panicked(payload.as_ref());
+                job.fail(Error::Closed(Some(why.clone())));
+                closed = Some(why);
                 continue;
             }
             live = Some(l);
@@ -1131,15 +1055,7 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
                 let result = AssertUnwindSafe(turn::run(&shared, live, &job))
                     .catch_unwind()
                     .await
-                    .unwrap_or_else(|payload| {
-                        let why = panic_message(payload.as_ref());
-                        // A hook's panic says which hook; anything else is the loop's own.
-                        Err(Error::Failed(if payload.is::<HookPanicked>() {
-                            why
-                        } else {
-                            format!("internal error: the turn panicked: {why}")
-                        }))
-                    });
+                    .unwrap_or_else(|payload| Err(Error::Panicked(panicked(payload.as_ref()))));
                 if let Some(linked) = linked {
                     linked.abort();
                 }
@@ -1170,9 +1086,9 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
                         let _ = done.send(r);
                     }
                     Err(payload) => {
-                        let reason = closing(payload.as_ref());
-                        let _ = done.send(Err(Error::Failed(reason.clone())));
-                        closed = Some(reason);
+                        let why = panicked(payload.as_ref());
+                        let _ = done.send(Err(Error::Closed(Some(why.clone()))));
+                        closed = Some(why);
                     }
                 }
             }
@@ -1202,10 +1118,6 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
 }
 
 /// The reason a session closes after a panic outside a turn.
-fn closing(payload: &(dyn std::any::Any + Send)) -> String {
-    format!("the session closed: {}", panic_message(payload))
-}
-
 /// Moves the session to `leaf`, recorded so that reopening it goes on from there too.
 async fn branch(shared: &Shared, live: &mut Live, leaf: Option<String>) -> Result<(), Error> {
     let mut entries = shared.rt.store.load(&shared.id).await?;
@@ -1213,10 +1125,7 @@ async fn branch(shared: &Shared, live: &mut Live, leaf: Option<String>) -> Resul
         .as_deref()
         .is_none_or(|l| entries.iter().any(|e| e.id == l && !e.record.is_meta()));
     if !known {
-        return Err(Error::Failed(format!(
-            "no entry {}",
-            leaf.unwrap_or_default()
-        )));
+        return Err(Error::NoEntry(leaf.unwrap_or_default()));
     }
     let e = Entry::new(None, Record::Branch { leaf: leaf.clone() });
     if let Err(err) = shared.store(std::slice::from_ref(&e)).await {

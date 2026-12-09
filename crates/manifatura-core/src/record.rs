@@ -324,6 +324,24 @@ impl StoreError {
     }
 }
 
+/// Two store errors are equal when they say the same: the source is left out.
+impl PartialEq for StoreError {
+    fn eq(&self, other: &Self) -> bool {
+        self.message == other.message && self.conflict == other.conflict
+    }
+}
+
+/// A store error goes out as its message and whether it is a conflict; the source stays.
+impl Serialize for StoreError {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("StoreError", 2)?;
+        st.serialize_field("message", &self.message)?;
+        st.serialize_field("conflict", &self.conflict)?;
+        st.end()
+    }
+}
+
 impl std::fmt::Display for StoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "store: {}", self.message)

@@ -16,10 +16,12 @@ use serde_json::Value;
 use crate::agent::Agent;
 use crate::compact::Compactor;
 use crate::env::Env;
+use crate::error::{Error, Panicked, Stopped};
 use crate::hook::HookEvent;
+use crate::hook::InputKind;
 use crate::provider::Abort;
 use crate::record::{Entry, Lineage, Origin, SessionId, new_id};
-use crate::runtime::{Error, Queued, Session, SessionStatus, Shared, Source};
+use crate::runtime::{Queued, Session, SessionStatus, Shared};
 use crate::tool::Tool;
 
 type HookFn<E> = Arc<dyn Fn(E, HookCx) -> BoxFuture<'static, <E as HookEvent>::Out> + Send + Sync>;
@@ -109,7 +111,7 @@ impl Hooks {
             let out = match AssertUnwindSafe(f(e, cx.clone())).catch_unwind().await {
                 Ok(out) => out,
                 Err(payload) => {
-                    std::panic::resume_unwind(Box::new(HookPanicked::new::<E>(payload.as_ref())))
+                    std::panic::resume_unwind(Box::new(hook_panicked::<E>(payload.as_ref())))
                 }
             };
             match E::next(out, kept) {
@@ -121,27 +123,36 @@ impl Hooks {
     }
 }
 
-/// A hook panicked: carried as the panic's payload, so whoever catches it can say which hook.
-#[derive(Debug)]
-pub(crate) struct HookPanicked(pub(crate) String);
-
-impl HookPanicked {
-    fn new<E>(payload: &(dyn Any + Send)) -> Self {
-        // `manifatura_core::hook::ToolResult` → `ToolResult`; generics keep their own path.
-        let full = std::any::type_name::<E>();
-        let (head, tail) = full.split_at(full.find('<').unwrap_or(full.len()));
-        let name = format!("{}{tail}", head.rsplit("::").next().unwrap_or(head));
-        Self(format!(
-            "a {name} hook panicked: {}",
-            panic_message(payload)
-        ))
+/// A hook for `E` panicked with `payload`: carried on as the panic's payload, so whoever
+/// catches it can say which hook.
+fn hook_panicked<E>(payload: &(dyn Any + Send)) -> Panicked {
+    // `manifatura_core::hook::ToolResult` → `ToolResult`; generics keep their own path.
+    let full = std::any::type_name::<E>();
+    let (head, tail) = full.split_at(full.find('<').unwrap_or(full.len()));
+    Panicked {
+        hook: Some(format!(
+            "{}{tail}",
+            head.rsplit("::").next().unwrap_or(head)
+        )),
+        message: panic_message(payload),
     }
 }
 
-/// Why something panicked, in words: the payload's message, or the reason of a hook's panic.
+/// What panicked: a hook's panic as it was carried, or other code's with its message.
+pub(crate) fn panicked(payload: &(dyn Any + Send)) -> Panicked {
+    match payload.downcast_ref::<Panicked>() {
+        Some(p) => p.clone(),
+        None => Panicked {
+            hook: None,
+            message: panic_message(payload),
+        },
+    }
+}
+
+/// Why something panicked, in words: the payload's message, or a hook's panic as a line.
 pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
-    if let Some(h) = payload.downcast_ref::<HookPanicked>() {
-        h.0.clone()
+    if let Some(p) = payload.downcast_ref::<Panicked>() {
+        p.to_string()
     } else if let Some(s) = payload.downcast_ref::<&str>() {
         (*s).to_string()
     } else if let Some(s) = payload.downcast_ref::<String>() {
@@ -166,7 +177,7 @@ pub(crate) struct Ops {
     pub custom: Vec<(String, Value)>,
     pub notes: Vec<String>,
     pub compact: Option<(Arc<dyn Compactor>, Option<String>)>,
-    pub fail: Option<String>,
+    pub stop: Option<Stopped>,
 }
 
 /// What a hook can see and do.
@@ -351,15 +362,15 @@ impl HookCx {
     }
 
     /// Adds a user message to the running turn at its next safe point, as
-    /// [`Session::steer`](crate::Session::steer) does. Unlike a person's steer, it doesn't start
-    /// the count toward [`Agent::max_steps`](crate::Agent::max_steps) again, so with a limit
-    /// set, a hook can't keep a turn going forever. To keep a turn going from a `TurnEnd` hook, return
+    /// [`Session::steer`](crate::Session::steer) does. The [`Input`](crate::hook::Input) hooks
+    /// see it as [`InputKind::HookSteer`], so a step limit can tell it from a person's steer.
+    /// To keep a turn going from a `TurnEnd` hook, return
     /// [`Next::Continue`](crate::hook::Next::Continue).
     pub fn steer(&self, text: impl Into<String>) {
         self.shared.queue.lock().unwrap().steer.push(Queued {
             id: new_id(),
             text: text.into(),
-            source: Source::HookSteer,
+            kind: InputKind::HookSteer,
         });
     }
 
@@ -370,17 +381,18 @@ impl HookCx {
         self.shared.ops.lock().unwrap().compact = Some((compactor, focus));
     }
 
-    /// Fails the running turn with `reason` at the next safe point (before the next model call
-    /// at the latest). To stop a model call or a tool that is running now, also abort the turn
-    /// ([`abort`](Self::abort)): it still ends as failed, with this reason. Outside turns it
-    /// does nothing.
-    pub fn fail(&self, reason: impl Into<String>) {
+    /// Ends the running turn at the next safe point (before the next model call at the
+    /// latest), as [`Error::Stopped`] with `kind` and `data`: what stopped it, in the hook's own
+    /// terms, such as `"max_steps"` and the limit. To stop a model call or a tool that is
+    /// running now, also abort the turn ([`abort`](Self::abort)): it still ends as stopped. The
+    /// first stop of a turn wins. Outside turns it does nothing.
+    pub fn stop(&self, kind: impl Into<String>, data: Value) {
         self.shared
             .ops
             .lock()
             .unwrap()
-            .fail
-            .get_or_insert(reason.into());
+            .stop
+            .get_or_insert_with(|| Stopped::new(kind, data));
     }
 
     /// Every record in the session.

@@ -10,8 +10,8 @@ use async_trait::async_trait;
 use crate::tokens::Chars;
 use futures_util::StreamExt;
 use manifatura_core::{
-    CompactCx, CompactPlan, Compactor, Content, ErrorKind, Estimator, Hooks, Message, ModelRequest,
-    Role, StopReason, StreamEvent, hook,
+    CompactCx, CompactPlan, CompactionError, Compactor, Content, ErrorKind, Estimator, Hooks,
+    Message, ModelRequest, Role, StopReason, StreamEvent, hook,
 };
 
 /// Window assumed when neither the agent nor the provider knows one.
@@ -81,7 +81,11 @@ impl Compactor for Summarizer {
         self.keep_recent
     }
 
-    async fn summarize(&self, plan: &CompactPlan, cx: &CompactCx) -> Result<String, String> {
+    async fn summarize(
+        &self,
+        plan: &CompactPlan,
+        cx: &CompactCx,
+    ) -> Result<String, CompactionError> {
         let info = cx.model_info();
         let window = info
             .as_ref()
@@ -109,16 +113,18 @@ impl Compactor for Summarizer {
         while let Some(ev) = stream.next().await {
             if let StreamEvent::Done(r) = ev {
                 return match r.stop {
-                    StopReason::Error(e) => Err(e.message),
-                    StopReason::Aborted => Err("aborted".into()),
-                    _ if r.message.text().trim().is_empty() => {
-                        Err("the model returned an empty summary".into())
-                    }
+                    StopReason::Error(e) => Err(CompactionError::Compactor(e.message)),
+                    StopReason::Aborted => Err(CompactionError::Compactor("aborted".into())),
+                    _ if r.message.text().trim().is_empty() => Err(CompactionError::Compactor(
+                        "the model returned an empty summary".into(),
+                    )),
                     _ => Ok(format!("{SUMMARY_PREFIX}{}", r.message.text().trim())),
                 };
             }
         }
-        Err("the provider stream ended without a response".into())
+        Err(CompactionError::Compactor(
+            "the provider stream ended without a response".into(),
+        ))
     }
 }
 

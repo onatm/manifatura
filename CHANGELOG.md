@@ -16,14 +16,20 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `Session::follow_up` and `HookCx::follow_up` are removed. A message for after the current work is a `prompt`, which queues the next turn; a hook that keeps the turn going returns `Next::Continue`.
 - `hook::Next::FollowUp` is renamed `Next::Continue`.
 - `Session::steer` returns `Option<Steered>`, naming the steer's id and the turn that took it, in place of `bool`.
-- `Agent::max_steps` is unset by default, with no limit, instead of 50. An agent that wants one sets it.
+- `Agent::max_steps` is removed, and core has no step limit: a turn runs until the model finishes, a hook stops it, or it is aborted. `kit::max_steps(n)` is the limit as a hook, counting model calls since the last prompt or steer.
+- `Error::Failed(String)` is split by cause: `Error::Stopped(Stopped { kind, data })` for a hook that ended the turn, `Error::Panicked(Panicked { hook, message })`, `Error::Compaction(CompactionError)`, `Error::NoModel` and `Error::NoEntry(id)`. `Error::Closed` carries what panicked when a panic outside a turn closed the session. `Error` is `Clone`, `PartialEq` and `Serialize`.
+- `HookCx::fail(reason)` is now `HookCx::stop(kind, data)`: the turn ends as `Error::Stopped`, with the hook's own kind and data. The first stop of a turn wins.
+- `Outcome` is removed: `Event::TurnCompleted` carries `result: Result<(), Error>`, the same error `Turn::wait` gives.
+- `Event::ActionResult` carries `outcome`, what the tool did (a `ToolOutcome`), and `sent`, the `ToolResult` the model got, in place of `output` and `is_error`. `ToolResult` and `ToolFailure` are `Serialize`.
+- `Compactor::summarize` returns `Result<String, CompactionError>`; a compactor's own failure is `CompactionError::Compactor(message)`.
+- `hook::Input` is `#[non_exhaustive]` and carries `kind`, an `InputKind`: `Prompt`, `Steer`, `HookSteer` or `Continuation`. Build one with `Input::new`.
+- `StoreError` is `PartialEq` and `Serialize`, as its message and whether it is a conflict.
 - Core no longer estimates tokens by itself. Context use (`context_tokens` in events, hooks and `SessionStatus`, and compaction's token counts and cut) is what the provider last reported, plus the count of an `Estimator` the agent supplies with `Agent::estimator`; without one, nothing is added. `estimate_tokens` is gone; `kit::tokens::Chars` is the 3.5-characters-a-token estimate it made.
 - Core writes nothing the model reads. A call that ends without its tool's own result is a `ToolFailure` (`Unknown`, `InvalidInput`, `Denied`, `Panicked`, `Output`, `Interrupted`): `hook::ToolResult.result` is a `ToolOutcome`, `Result<ToolResult, ToolFailure>`, and the agent's `ToolResult` hooks decide what the model reads. A failure no hook answers is an error result with no text. Gone: "unknown tool …", "the arguments were not a JSON object …", "denied: …", "the tool panicked", "invalid input: …", "could not serialise tool output", and "ok" for a tool that returns `()`, which is now empty.
 - `Tool::call`, `ToolHandler::call` and `IntoToolResult::into_tool_result` return `ToolOutcome`. Tools built with `run`, `run_json` and `run_text` don't change.
 - Tool calls a stopped process left without results are no longer given one each time the session is read. The next turn first gives each `ToolFailure::Interrupted` through the `ToolResult` hooks and records the results.
 - A compaction's summary goes in front of the model as the compactor wrote it, with no prefix; `Record::Compaction.summary` is that message.
-- `Agent::max_steps` counts model calls since the last prompt or `Session::steer`, not per turn: a turn a person keeps steering no longer runs out of steps. `HookCx::steer` and `Next::Continue` don't start the count again, so a hook that keeps a turn going still ends at the limit.
-- A model call a `ModelError` hook retries counts toward `max_steps`, which now bounds a hook that always retries; the fixed cap of 8 retries is gone. At the limit, the turn fails with the model's error.
+- The fixed cap of 8 retries of a model call is gone. A retried call goes through the `Step` hooks again, so `kit::max_steps` bounds a hook that always retries.
 - A reply cut off at the output token limit in the middle of a tool call is a failed model call, `ErrorKind::OutputLimit`, which reaches `ModelError` hooks; with none, the turn fails. Before, its calls were answered with a fixed message asking the model to retry with a smaller call. Nothing of the reply is recorded, so a retry, perhaps with a higher `max_tokens`, sends the same request.
 - `Input` hooks run on every user message, steers and continuations included, not only on prompts. A dropped steer is left out and the turn goes on; a dropped continuation ends the turn unless a steer is waiting.
 - The `Env` contract says that dropping a `Process` stops the command and everything it started, as `kill` does, and how links behave: `list` reports one as `FileKind::Symlink`, `stat` and `read` follow it, and `remove` takes the link. An `Env` outside this repository may need to change; `manifatura-testing`'s `EnvChecks` finds out.
@@ -39,9 +45,9 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 #### Fixed
 
-- A turn a hook failed with `HookCx::fail` and then aborted, to stop a running call, ended as aborted and lost the reason. It now fails with the reason.
-- A hook that panicked outside a turn (`SessionStart`, or while compacting) stopped the session's worker, and every call after failed with `Error::Closed`, saying nothing of why. The session now closes with `Error::Failed` naming the hook and its message, for every call after.
-- A hook that panicked in a turn failed it with "internal error: the turn panicked". The reason now names the hook and its message.
+- A turn a hook ended and then aborted, to stop a running call, ended as aborted and lost why. It now ends as `Error::Stopped`.
+- A hook that panicked outside a turn (`SessionStart`, or while compacting) stopped the session's worker, and every call after failed with `Error::Closed`, saying nothing of why. The session now closes with `Error::Closed(Some(panicked))`, naming the hook and its message, for every call after.
+- A hook that panicked in a turn failed it with "internal error: the turn panicked". It now fails with `Error::Panicked`, naming the hook.
 
 ### manifatura-testing
 
@@ -77,6 +83,7 @@ New: the test helpers, moved out of `manifatura-core`.
 - `kit::retry()` and `kit::Retry`: a `ModelError` hook that retries rate limits, the provider failing on its side and network failures, whether the request failed or the stream broke mid-reply (three retries from about 2 s by default). Waits are jittered, honour the provider's `retry_after` up to the longest wait, and an abort during one ends the turn.
 - `compaction::SUMMARY_PREFIX`: `Summarizer` starts its summaries with it, the framing core used to add.
 - `tokens::Chars`: a token `Estimator` that counts about 3.5 characters a token, for `Agent::estimator`. `compaction` counts with it.
+- `kit::max_steps(n)` and `kit::MaxSteps`: ends a turn that makes more than `n` model calls since the last prompt or a person's steer, as `Error::Stopped` with kind `"max_steps"` and data `{"limit": n}`. A hook's steer or continuation doesn't start the count again, and a retried call counts. `MaxSteps::count` gives a session's count to other hooks. `Task` applies it to each child, and its last-step note reads the same count.
 
 ### manifatura-policy
 
