@@ -90,8 +90,9 @@ impl Fixed {
 
 #[async_trait]
 impl Compactor for Fixed {
-    fn keep_recent_tokens(&self) -> u64 {
-        1
+    // Keeps only the last message: these tests count no tokens.
+    fn keep_recent_tokens(&self, _context: u64) -> u64 {
+        0
     }
     async fn summarize(
         &self,

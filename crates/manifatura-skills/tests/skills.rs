@@ -338,7 +338,7 @@ async fn a_loaded_skill_is_not_loaded_again_until_a_compaction() {
     struct Never;
     #[async_trait]
     impl Compactor for Never {
-        fn keep_recent_tokens(&self) -> u64 {
+        fn keep_recent_tokens(&self, _context: u64) -> u64 {
             0
         }
         async fn summarize(

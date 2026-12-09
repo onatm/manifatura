@@ -56,7 +56,8 @@ impl Summarizer {
         Self::default().keep_recent(6_000)
     }
 
-    /// Recent context kept verbatim (default 20k tokens).
+    /// Recent context kept verbatim (default 20k tokens), and never more than the last quarter
+    /// of the context, so a compaction acts on short sessions too.
     pub fn keep_recent(mut self, tokens: u64) -> Self {
         self.keep_recent = tokens;
         self
@@ -77,8 +78,8 @@ impl Summarizer {
 
 #[async_trait]
 impl Compactor for Summarizer {
-    fn keep_recent_tokens(&self) -> u64 {
-        self.keep_recent
+    fn keep_recent_tokens(&self, context: u64) -> u64 {
+        self.keep_recent.min(context / 4)
     }
 
     async fn summarize(

@@ -928,9 +928,7 @@ pub(crate) async fn compact(
         tokens_before,
         tokens_after: tokens_before,
     };
-    let keep = compactor
-        .keep_recent_tokens()
-        .min(live.messages_tokens(shared.estimator()) / 4);
+    let keep = compactor.keep_recent_tokens(live.messages_tokens(shared.estimator()));
     let Some(cut) = live.cut_point(shared.estimator(), keep) else {
         return Ok(report);
     };
