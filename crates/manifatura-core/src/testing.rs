@@ -228,7 +228,12 @@ struct Plan {
     next_append: Option<(usize, usize)>,
     /// Sessions whose appends and loads fail.
     broken: Vec<crate::SessionId>,
+    /// Tests on a session's id: one that holds breaks the session.
+    broken_where: Vec<IdTest>,
 }
+
+/// A test on a session's id.
+type IdTest = Arc<dyn Fn(&crate::SessionId) -> bool + Send + Sync>;
 
 impl std::fmt::Debug for FailingStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -256,13 +261,20 @@ impl FailingStore {
         self.plan.lock().unwrap().broken.push(session.clone());
     }
 
+    /// Every append and load of a session whose id passes `test` fails, until
+    /// [`heal`](Self::heal): for sessions whose ids aren't known in advance, such as a child's.
+    pub fn break_where(&self, test: impl Fn(&crate::SessionId) -> bool + Send + Sync + 'static) {
+        self.plan.lock().unwrap().broken_where.push(Arc::new(test));
+    }
+
     /// Fails nothing more.
     pub fn heal(&self) {
         *self.plan.lock().unwrap() = Plan::default();
     }
 
     fn broken(&self, session: &crate::SessionId) -> Result<(), crate::StoreError> {
-        if self.plan.lock().unwrap().broken.contains(session) {
+        let plan = self.plan.lock().unwrap();
+        if plan.broken.contains(session) || plan.broken_where.iter().any(|test| test(session)) {
             return Err(crate::StoreError::new(format!("{session} is unreadable")));
         }
         Ok(())
