@@ -13,11 +13,11 @@ use tokio::sync::{OnceCell, broadcast, mpsc, oneshot};
 
 use crate::agent::Agent;
 use crate::compact::{CompactReport, Compactor};
-use crate::context::{Live, prompt_tokens};
+use crate::context::Live;
 use crate::env::{Env, no_env_arc};
 use crate::event::Event;
 use crate::hook::{self, HookEvent};
-use crate::hooks::{HookCx, Hooks, Ops};
+use crate::hooks::{HookCx, HookPanicked, Hooks, Ops, panic_message};
 use crate::provider::{Abort, Provider};
 use crate::record::{
     Entry, Lineage, MemoryStore, Origin, RECORD_VERSION, Record, SessionId, Store, StoreError,
@@ -360,8 +360,10 @@ pub struct SessionStatus {
     pub session_reasoning: Option<Option<Effort>>,
     /// The session's label, if it has one.
     pub label: Option<String>,
-    /// Input tokens of the current context, as the next request would send it: measured by the
-    /// provider up to the last reply, estimated for what came after. The same number
+    /// Input tokens of the current context, as the next request would send it: what the
+    /// provider reported up to the last reply, and the agent's
+    /// [estimator](crate::Agent::estimator)'s count of what came after (nothing without one).
+    /// The same number
     /// [`Event::StepStarted`](crate::Event::StepStarted) gives.
     pub context_tokens: u64,
     /// The model's context window, when known.
@@ -593,6 +595,16 @@ impl Shared {
             .or_else(|| self.rt.provider.default_model())
     }
 
+    /// The agent's estimator, if it has one.
+    pub(crate) fn estimator(&self) -> Option<&dyn crate::Estimator> {
+        self.agent.estimator.as_deref()
+    }
+
+    /// The estimator's count of a system prompt and its tools; 0 without one.
+    pub(crate) fn prompt_tokens(&self, system: &str, tools: &[ToolSpec]) -> u64 {
+        self.estimator().map_or(0, |e| e.prompt(system, tools))
+    }
+
     pub(crate) fn window(&self, model: &str) -> Option<u32> {
         self.agent
             .context_window
@@ -618,9 +630,9 @@ impl Shared {
                 .filter(|t| !t.is_deferred())
                 .map(|t| t.spec().clone())
                 .collect();
-            prompt_tokens(&self.agent.instructions, &specs)
+            self.prompt_tokens(&self.agent.instructions, &specs)
         });
-        s.context_tokens = live.estimate(prompt);
+        s.context_tokens = live.estimate(self.estimator(), prompt);
     }
 
     pub(crate) fn cx(
@@ -1067,7 +1079,14 @@ impl Turn {
 
 async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
     let mut live: Option<Live> = None;
+    // Set when a hook panicked outside a turn: the session is closed, and every job after
+    // fails with this reason.
+    let mut closed: Option<String> = None;
     while let Some(job) = rx.recv().await {
+        if let Some(reason) = &closed {
+            job.fail(Error::Failed(reason.clone()));
+            continue;
+        }
         if let Err(e) = shared.init().await {
             job.fail(e);
             continue;
@@ -1078,9 +1097,19 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
             shared.publish_status(&l);
             let abort = Abort::new();
             let cx = shared.cx(&l, None, None, &abort);
-            shared.hooks.run(hook::SessionStart { resumed }, &cx).await;
-            // A failure here surfaces with the job's own store access.
-            let _ = turn::flush(&shared, &mut l, None, &abort).await;
+            let started = AssertUnwindSafe(async {
+                shared.hooks.run(hook::SessionStart { resumed }, &cx).await;
+                // A failure here surfaces with the job's own store access.
+                let _ = turn::flush(&shared, &mut l, None, &abort).await;
+            })
+            .catch_unwind()
+            .await;
+            if let Err(payload) = started {
+                let reason = closing(payload.as_ref());
+                job.fail(Error::Failed(reason.clone()));
+                closed = Some(reason);
+                continue;
+            }
             live = Some(l);
         }
         let live = live.as_mut().unwrap();
@@ -1102,8 +1131,14 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
                 let result = AssertUnwindSafe(turn::run(&shared, live, &job))
                     .catch_unwind()
                     .await
-                    .unwrap_or_else(|_| {
-                        Err(Error::Failed("internal error: the turn panicked".into()))
+                    .unwrap_or_else(|payload| {
+                        let why = panic_message(payload.as_ref());
+                        // A hook's panic says which hook; anything else is the loop's own.
+                        Err(Error::Failed(if payload.is::<HookPanicked>() {
+                            why
+                        } else {
+                            format!("internal error: the turn panicked: {why}")
+                        }))
                     });
                 if let Some(linked) = linked {
                     linked.abort();
@@ -1119,13 +1154,27 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
                 done,
             } => {
                 let abort = Abort::new();
-                let mut r = turn::compact(&shared, live, compactor, focus, None, &abort).await;
-                if let Err(e) = turn::flush(&shared, live, None, &abort).await
-                    && r.is_ok()
-                {
-                    r = Err(e);
+                let compacted = AssertUnwindSafe(async {
+                    let mut r = turn::compact(&shared, live, compactor, focus, None, &abort).await;
+                    if let Err(e) = turn::flush(&shared, live, None, &abort).await
+                        && r.is_ok()
+                    {
+                        r = Err(e);
+                    }
+                    r
+                })
+                .catch_unwind()
+                .await;
+                match compacted {
+                    Ok(r) => {
+                        let _ = done.send(r);
+                    }
+                    Err(payload) => {
+                        let reason = closing(payload.as_ref());
+                        let _ = done.send(Err(Error::Failed(reason.clone())));
+                        closed = Some(reason);
+                    }
                 }
-                let _ = done.send(r);
             }
             Job::Branch { leaf, done } => {
                 let _ = done.send(branch(&shared, live, leaf).await);
@@ -1150,6 +1199,11 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
     if shared.claimed.swap(false, Ordering::SeqCst) {
         shared.rt.store.release(&shared.id).await;
     }
+}
+
+/// The reason a session closes after a panic outside a turn.
+fn closing(payload: &(dyn std::any::Any + Send)) -> String {
+    format!("the session closed: {}", panic_message(payload))
 }
 
 /// Moves the session to `leaf`, recorded so that reopening it goes on from there too.

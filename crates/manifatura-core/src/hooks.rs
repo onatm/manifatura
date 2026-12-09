@@ -4,8 +4,10 @@ use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::ops::ControlFlow;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
+use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -104,12 +106,48 @@ impl Hooks {
         for (i, f) in hooks.into_iter().enumerate() {
             // The last hook's answer is final: no copy is needed for a next one.
             let kept = if i < last { e.keep() } else { None };
-            match E::next(f(e, cx.clone()).await, kept) {
+            let out = match AssertUnwindSafe(f(e, cx.clone())).catch_unwind().await {
+                Ok(out) => out,
+                Err(payload) => {
+                    std::panic::resume_unwind(Box::new(HookPanicked::new::<E>(payload.as_ref())))
+                }
+            };
+            match E::next(out, kept) {
                 ControlFlow::Continue(next) => e = next,
                 ControlFlow::Break(out) => return out,
             }
         }
         e.finish()
+    }
+}
+
+/// A hook panicked: carried as the panic's payload, so whoever catches it can say which hook.
+#[derive(Debug)]
+pub(crate) struct HookPanicked(pub(crate) String);
+
+impl HookPanicked {
+    fn new<E>(payload: &(dyn Any + Send)) -> Self {
+        // `manifatura_core::hook::ToolResult` → `ToolResult`; generics keep their own path.
+        let full = std::any::type_name::<E>();
+        let (head, tail) = full.split_at(full.find('<').unwrap_or(full.len()));
+        let name = format!("{}{tail}", head.rsplit("::").next().unwrap_or(head));
+        Self(format!(
+            "a {name} hook panicked: {}",
+            panic_message(payload)
+        ))
+    }
+}
+
+/// Why something panicked, in words: the payload's message, or the reason of a hook's panic.
+pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
+    if let Some(h) = payload.downcast_ref::<HookPanicked>() {
+        h.0.clone()
+    } else if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "no message".into()
     }
 }
 
@@ -314,8 +352,8 @@ impl HookCx {
 
     /// Adds a user message to the running turn at its next safe point, as
     /// [`Session::steer`](crate::Session::steer) does. Unlike a person's steer, it doesn't start
-    /// the count toward [`Agent::max_steps`](crate::Agent::max_steps) again, so a hook can't keep
-    /// a turn going forever. To keep a turn going from a `TurnEnd` hook, return
+    /// the count toward [`Agent::max_steps`](crate::Agent::max_steps) again, so with a limit
+    /// set, a hook can't keep a turn going forever. To keep a turn going from a `TurnEnd` hook, return
     /// [`Next::Continue`](crate::hook::Next::Continue).
     pub fn steer(&self, text: impl Into<String>) {
         self.shared.queue.lock().unwrap().steer.push(Queued {

@@ -36,9 +36,8 @@ mod tool;
 mod turn;
 mod types;
 
-pub use agent::Agent;
+pub use agent::{Agent, Estimator};
 pub use compact::{CompactCx, CompactPlan, CompactReport, Compactor};
-pub use context::estimate_tokens;
 pub use env::{
     DirEntry, Env, ExecSpec, FileKind, Process, ProcessInput, SpawnSpec, Spawned, Stat, TtySize,
 };

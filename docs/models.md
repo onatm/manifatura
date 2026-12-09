@@ -200,11 +200,11 @@ impl Provider for Echo {
 - **Provider state** that the API needs back on later requests (a thinking block's signature, encrypted reasoning) goes in the block's `native`, built with `Native::new(data)`. The runtime records which model wrote it and sends it back only to that model: in a request, a `Native` is always yours. Another model gets the block's readable text, and a block with neither is left out, so a session can move between models and providers.
 - **A mid-session effort change** reaches the request as a `Content::EffortChange { from, to }`, in a `Role::System` message right after the message it followed, in the same place on every request. An API that can change effort mid-conversation without losing its prompt cache asks for the first `from` at the top of the request and sends each change where it sits. Any other provider skips these messages: `ModelRequest::reasoning` is the effort in force.
 - **Models**: answer `model_info` from what the provider knows, and `models` from the API's list where it has one, filled in from that.
-- **Usage** should count what the model processed. When it reports nothing, the loop estimates the context at about 3.5 characters per token.
+- **Usage** should count what the model processed: it is the context use apps see. When it reports nothing, context use comes only from the agent's estimator (`Agent::estimator`), if it has one.
 - **Abort**: when `abort` fires, end the stream soon with `StopReason::Aborted`, keeping what was generated.
 - **A full context** is `Response::error(ErrorKind::ContextOverflow, message)`, so `kit::compaction::on_overflow` can compact and retry.
 - **Failures** are reported once, never retried inside the provider: retrying is the app's. A wait the API asked for goes in `ProviderError::retry_after`, and `Response::failed(error)` reports it.
 
 A provider can run its model anywhere, including in the same process. [rustling](https://github.com/onatm/rustling) does that: its `chat` command's provider sends requests to an inference engine thread and maps the engine's events to `StreamEvent`s, with no HTTP in between.
 
-Tests use `manifatura::testing::ScriptedProvider` (`testing` feature), which replies from a script and records every request.
+Tests use `manifatura::testing::ScriptedProvider` (`testing` feature), which replies from a script and records every request. It fails on purpose too: `breaks_after(text, error)` streams some text and then breaks, `ends_after(text)` ends without a final response, and `hangs()` answers only when aborted. `testing::FailingStore` fails a store's writes, and `testing::tools` has tools that panic or ignore an abort.

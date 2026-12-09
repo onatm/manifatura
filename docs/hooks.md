@@ -28,7 +28,7 @@ The event comes by value and the hook returns what the loop uses next, so a hook
 | `Request` | the request as it will be sent | `Request` | chained |
 | `ModelError` | the provider's error and the attempt | `Recover::Retry` or `Recover::Fail` | the first `Retry` wins |
 | `Response` | the reply, its usage and stop reason | `Response`, then recorded | chained |
-| `StepEnd` | usage, estimated context tokens, the window | `()` | all run |
+| `StepEnd` | usage, context tokens, the window | `()` | all run |
 | `ToolCall` | the call and the tool it names | `ToolDecision`: `Run(call)`, `Deny(reason)` or `Result(result)` | chained; `Deny` and `Result` stop |
 | `ToolResult` | the call and its result | `ToolResult`, then recorded | chained |
 | `TurnEnd` | the final reply and the turn's usage | `Next::Done` or `Next::Continue(text)` | the first `Continue` wins |
@@ -103,6 +103,8 @@ The second argument, `HookCx`, reads the session and asks the loop for changes:
 | `authorize(what)`, `run(event)` | Asks the hooks whether `what` may happen, or runs the hooks for a hook event of your own ([Asking hooks from a tool](#asking-hooks-from-a-tool)). |
 
 Changes are applied at the loop's next safe point: before a model call or at the end of the turn, never between a tool call and its result.
+
+A hook that panics in a turn fails it, with a reason that names the hook (`a Step hook panicked: …`), and the session goes on. One that panics outside a turn (`SessionStart`, or while compacting) closes the session: every call after fails with the same reason.
 
 ## Bundles
 

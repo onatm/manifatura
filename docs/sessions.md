@@ -15,9 +15,12 @@ let agent = Agent::new("You are a support agent for an online shop.")
     .model("llamacpp/qwen3.5-9b")
     .reasoning(Effort::Low)
     .max_tokens(4_096)            // per reply
-    .max_steps(30)                // model calls per turn
+    .max_steps(30)                // model calls since the last prompt; unset, no limit
+    .estimator(kit::tokens::Chars) // counts what the provider hasn't reported yet
     .tools([&lookup, &refund]);
 ```
+
+Context use (`context_tokens` in events, hooks and `SessionStatus`) is what the provider last reported. An agent's estimator adds the messages since, and the prompt before the first reply; without one, nothing is added. `kit::tokens::Chars` counts about 3.5 characters a token; an app can bring its own `Estimator`, such as the model's tokenizer.
 
 ## Turns and events
 
@@ -26,14 +29,14 @@ let agent = Agent::new("You are a support agent for an online shop.")
 | Event | When |
 | --- | --- |
 | `TurnStarted` | The turn began. |
-| `StepStarted` | A model call is about to be made, with the estimated context size. |
+| `StepStarted` | A model call is about to be made, with the context size. |
 | `ReasoningDelta`, `TextDelta` | Reasoning and answer text as they stream. |
 | `MessageAppended` | A reply (with its model call: model, usage, timing) or a batch of tool results was recorded. |
 | `ActionStarted`, `ActionLog`, `ActionResult` | A tool call started, logged a line, finished (with how long it ran). |
 | `Compacted` | A compaction was written. |
 | `TurnCompleted` | The turn ended: completed, failed (with the reason) or aborted. |
 
-`turn.next_event()` yields only that turn's events. `session.subscribe()` gives every event of the session, for a UI that outlives single turns. `turn.abort()` stops a turn at the next safe point: a streaming reply is cut off, running tools see their abort signal, and what finished is kept.
+`turn.next_event()` yields only that turn's events. `session.subscribe()` gives every event of the session, for a UI that outlives single turns. `turn.abort()` stops a turn at the next safe point: a streaming reply is cut off, running tools see their abort signal, and what finished is kept. The turn waits for running tools to return; with `Agent::abort_grace(wait)` set, a tool still running after `wait` is recorded as interrupted, and the turn ends without it.
 
 `turn.wait()` returns a `Reply` (the final text, message and usage) or an `Error`:
 
@@ -146,7 +149,7 @@ let report = session.compact(summarizer, Some("the refund decision".into())).awa
 println!("{} → {} tokens", report.tokens_before, report.tokens_after);
 ```
 
-The cut never separates a tool result from its call, and the previous summary is handed to the next one. The session keeps every message; the summary only changes what the model sees.
+The cut never separates a tool result from its call, and the previous summary is handed to the next one. Where it falls, and the report's token counts, follow the agent's estimator; without one, everything but the last message is summarised. The session keeps every message; the summary only changes what the model sees.
 
 Hooks in `kit::compaction` decide when, if you would rather not, or keep the requests small without summarising:
 

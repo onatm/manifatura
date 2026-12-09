@@ -81,10 +81,12 @@ The closure's second argument is a `ToolCx`:
 | `env()` | The environment to act in (below). |
 | `state(key)`, `set_state(key, value)`, `clear_state(key)` | The session's state. |
 | `log(text)` | A line shown live as `action.log`, not sent to the model. |
-| `abort()` | Fires when the turn is aborted: long work should stop. |
+| `abort()` | Fires when the turn is aborted: long work should stop. With `Agent::abort_grace` set, a call still running after it is recorded as interrupted and dropped. |
 | `call_id()`, `session_id()`, `runtime()` | Where the call comes from. |
 
 A tool that needs a person (a confirmation, a choice) gets a handle to the app's UI in its closure, as any Rust closure would.
+
+A tool that panics gives the model an error result, "the tool panicked", and the turn goes on.
 
 ### Flags
 

@@ -22,7 +22,8 @@ pub struct CompactPlan {
     /// The entry the kept context starts at. The cut never separates a tool result from its
     /// call.
     pub first_kept: String,
-    /// Estimated input tokens before compacting.
+    /// Input tokens before compacting, as
+    /// [`SessionStatus::context_tokens`](crate::SessionStatus::context_tokens) counts them.
     pub tokens_before: u64,
     /// What the summary should pay attention to.
     pub focus: Option<String>,
@@ -83,8 +84,10 @@ pub trait Compactor: Send + Sync {
 pub struct CompactReport {
     /// False when there was nothing worth summarising, or a hook cancelled it.
     pub summarized: bool,
-    /// Estimated input tokens before compacting.
+    /// Input tokens before compacting, as
+    /// [`SessionStatus::context_tokens`](crate::SessionStatus::context_tokens) counts them.
     pub tokens_before: u64,
-    /// Estimated input tokens after; the same as `tokens_before` when nothing was summarised.
+    /// Input tokens after, by the agent's [estimator](crate::Agent::estimator) (0 without one);
+    /// the same as `tokens_before` when nothing was summarised.
     pub tokens_after: u64,
 }

@@ -35,7 +35,8 @@ pub enum Event {
         turn: String,
         /// The model call's number in the turn, from 1.
         step: usize,
-        /// Estimated input tokens for this step's request.
+        /// Input tokens for this step's request, as
+        /// [`SessionStatus::context_tokens`](crate::SessionStatus::context_tokens) counts them.
         context_tokens: u64,
         /// The model's context window in tokens; `None` when it is not known.
         context_window: Option<u32>,

@@ -9,7 +9,7 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 use crate::compact::{CompactCx, CompactPlan, CompactReport, Compactor};
-use crate::context::{Live, prompt_tokens};
+use crate::context::{INTERRUPTED, Live};
 use crate::event::{Event, Outcome};
 use crate::hook::{self, CompactDecision, Next, Recover, ToolDecision};
 use crate::hooks::HookCx;
@@ -142,10 +142,11 @@ async fn body(
                 "no model configured: use Agent::model or RuntimeBuilder::model",
             ));
         };
-        if since_input >= agent.max_steps {
+        if let Some(max) = agent.max_steps
+            && since_input >= max
+        {
             return Err(Stop::failed(format!(
-                "stopped after {} model calls without finishing",
-                agent.max_steps
+                "stopped after {max} model calls without finishing"
             )));
         }
         step += 1;
@@ -196,7 +197,7 @@ async fn body(
         let window = shared.window(&request.model);
         // Measured once: the estimate after the response needs it only if the provider
         // reports no usage.
-        let prompt = prompt_tokens(&request.system, &request.tools);
+        let prompt = shared.prompt_tokens(&request.system, &request.tools);
         live.prompt = Some(prompt);
         shared
             .emit(
@@ -204,7 +205,7 @@ async fn body(
                 Event::StepStarted {
                     turn: turn.into(),
                     step,
-                    context_tokens: live.estimate(prompt),
+                    context_tokens: live.estimate(shared.estimator(), prompt),
                     context_window: window,
                 },
             )
@@ -244,9 +245,9 @@ async fn body(
                         &cx,
                     )
                     .await;
-                // A retry is a model call like any other, so `max_steps` bounds a hook that
-                // always retries; at the limit the turn fails with the model's own error.
-                if r == Recover::Retry && since_input < agent.max_steps {
+                // A retry is a model call like any other, so `max_steps`, when set, bounds a
+                // hook that always retries; at the limit the turn fails with the model's error.
+                if r == Recover::Retry && agent.max_steps.is_none_or(|max| since_input < max) {
                     // Hooks see the retried step's number again; compaction a hook asked for
                     // runs first.
                     step -= 1;
@@ -324,7 +325,7 @@ async fn body(
             .run(
                 hook::StepEnd {
                     usage: resp.usage,
-                    context_tokens: live.estimate(prompt),
+                    context_tokens: live.estimate(shared.estimator(), prompt),
                     context_window: window,
                 },
                 &cx,
@@ -624,8 +625,7 @@ async fn run_tools(
 /// The tool a call names (deferred tools included), and a JSON object input.
 fn resolve(call: ToolCall, tools: &[Tool]) -> Plan {
     let Some(tool) = tools.iter().find(|t| t.name() == call.name) else {
-        let mut known: Vec<&str> = tools.iter().map(|t| t.name()).collect();
-        known.truncate(30);
+        let known: Vec<&str> = tools.iter().map(|t| t.name()).collect();
         let msg = format!(
             "unknown tool `{}`; the tools are: {}",
             call.name,
@@ -694,10 +694,24 @@ async fn run_one(
         )
         .await;
     let started = std::time::Instant::now();
-    let r = AssertUnwindSafe(tool.call(call.input.clone(), tcx))
-        .catch_unwind()
-        .await
-        .unwrap_or_else(|_| ToolResult::error("the tool panicked"));
+    let abort = cx.abort.clone();
+    let grace = shared.agent.abort_grace;
+    let r = tokio::select! {
+        r = AssertUnwindSafe(tool.call(call.input.clone(), tcx)).catch_unwind() => {
+            r.unwrap_or_else(|_| ToolResult::error("the tool panicked"))
+        }
+        // With a grace period set, a tool that doesn't stop when the turn is aborted doesn't
+        // hold the turn.
+        _ = async {
+            match grace {
+                Some(grace) => {
+                    abort.aborted().await;
+                    tokio::time::sleep(grace).await;
+                }
+                None => std::future::pending().await,
+            }
+        } => ToolResult::error(INTERRUPTED),
+    };
     // How long it ran: not the time its hooks took to answer, such as a person approving.
     let ran_ms = (started.elapsed().as_millis() as u64)
         .saturating_sub(waited.load(std::sync::atomic::Ordering::Relaxed));
@@ -902,8 +916,8 @@ pub(crate) async fn compact(
         return Err(Error::Failed("no model configured".into()));
     };
     let system = shared.agent.instructions.clone();
-    let prompt = prompt_tokens(&system, &[]);
-    let tokens_before = live.estimate(prompt);
+    let prompt = shared.prompt_tokens(&system, &[]);
+    let tokens_before = live.estimate(shared.estimator(), prompt);
     let mut report = CompactReport {
         summarized: false,
         tokens_before,
@@ -911,8 +925,8 @@ pub(crate) async fn compact(
     };
     let keep = compactor
         .keep_recent_tokens()
-        .min(live.messages_tokens() / 4);
-    let Some(cut) = live.cut_point(keep) else {
+        .min(live.messages_tokens(shared.estimator()) / 4);
+    let Some(cut) = live.cut_point(shared.estimator(), keep) else {
         return Ok(report);
     };
     let plan = CompactPlan {
@@ -963,7 +977,7 @@ pub(crate) async fn compact(
     )
     .await?;
     report.summarized = true;
-    report.tokens_after = live.estimate(prompt);
+    report.tokens_after = live.estimate(shared.estimator(), prompt);
     let cx = shared.cx(live, turn, None, abort);
     shared
         .hooks
