@@ -16,8 +16,8 @@ use crate::compact::Compactor;
 use crate::env::Env;
 use crate::hook::HookEvent;
 use crate::provider::Abort;
-use crate::record::{Entry, Lineage, Origin, SessionId};
-use crate::runtime::{Error, Session, SessionStatus, Shared};
+use crate::record::{Entry, Lineage, Origin, SessionId, new_id};
+use crate::runtime::{Error, Queued, Session, SessionStatus, Shared, Source};
 use crate::tool::Tool;
 
 type HookFn<E> = Arc<dyn Fn(E, HookCx) -> BoxFuture<'static, <E as HookEvent>::Out> + Send + Sync>;
@@ -312,14 +312,17 @@ impl HookCx {
         self.shared.ops.lock().unwrap().notes.push(text.into());
     }
 
-    /// Adds a user message to the running turn at its next step.
+    /// Adds a user message to the running turn at its next safe point, as
+    /// [`Session::steer`](crate::Session::steer) does. Unlike a person's steer, it doesn't start
+    /// the count toward [`Agent::max_steps`](crate::Agent::max_steps) again, so a hook can't keep
+    /// a turn going forever. To keep a turn going from a `TurnEnd` hook, return
+    /// [`Next::Continue`](crate::hook::Next::Continue).
     pub fn steer(&self, text: impl Into<String>) {
-        self.shared.queue.lock().unwrap().steer.push(text.into());
-    }
-
-    /// Adds a user message for when the model would otherwise finish the turn.
-    pub fn follow_up(&self, text: impl Into<String>) {
-        self.shared.queue.lock().unwrap().follow.push(text.into());
+        self.shared.queue.lock().unwrap().steer.push(Queued {
+            id: new_id(),
+            text: text.into(),
+            source: Source::HookSteer,
+        });
     }
 
     /// Compacts at the next safe point: before the next model call (so a

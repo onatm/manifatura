@@ -32,7 +32,7 @@ From a hook, a child can review a turn, map a repository before the first prompt
 
 The core decides nothing about children beyond the above:
 
-- **The parent waits for what it awaits.** A tool or hook that waits for a child's reply holds the parent's turn at that point: a review at `TurnEnd` is meant to, a child started at every `Step` slows each one. To let the turn go on, start the child with `tokio::spawn` and report back through state, a note or a follow-up, or not at all.
+- **The parent waits for what it awaits.** A tool or hook that waits for a child's reply holds the parent's turn at that point: a review at `TurnEnd` is meant to, a child started at every `Step` slows each one. To let the turn go on, start the child with `tokio::spawn` and report back through state, a note or a steer, or not at all.
 - **Every child is stored.** Children are sessions in the store like any other. Lineage tells them apart: `SessionMeta::lineage` is `None` for a top-level session, so a session picker can leave children out or show them under their parent.
 - **Events stay with each session.** A child's events go to its own subscribers, not its parent's: subscribe to the child to show what it does.
 - **Depth is yours to limit.** A child runs its agent's hooks. A hook that starts children, on an agent its children run too, starts them in its children as well: check `cx.lineage()` (whether there is one, or its `depth`) before starting another. The `task` tool has its own limit, `max_depth`.

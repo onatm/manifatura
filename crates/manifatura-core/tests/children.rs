@@ -153,7 +153,7 @@ async fn a_hook_starts_a_child_and_stops_at_a_depth() {
                 if review.text == "none" {
                     hook::Next::Done
                 } else {
-                    hook::Next::FollowUp(review.text)
+                    hook::Next::Continue(review.text)
                 }
             }
         })

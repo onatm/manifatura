@@ -44,9 +44,20 @@ let agent = Agent::new("You are a support agent for an online shop.")
 | `Error::Aborted` | The turn was aborted. |
 | `Error::Store(e)` | The store failed. |
 
-## Steering and follow-ups
+## Steering
 
-While a turn runs, `session.steer(text)` adds a user message before the next model call, and `session.follow_up(text)` adds one for when the model would otherwise finish. Both return `false`, and drop the text, when no turn is running; start a new turn with `prompt` then.
+While a turn runs, `session.steer(text)` adds a user message at the turn's next safe point: after the tool calls running now, before the next model call. A steer that arrives while the model writes what would be its last reply keeps the turn going. A message for after the current work is a `prompt`, which queues the next turn.
+
+```rust
+match session.steer("use the staging database") {
+    Some(steered) => println!("taken by turn {}", steered.turn),
+    None => { session.prompt("use the staging database").await?; } // no turn running
+}
+```
+
+`steer` returns `None`, and drops the text, when no turn is running. `steer_turn(turn, text)` steers only the turn it names, and returns `None` when another turn runs: a client that steers what it saw running can't reach a later turn by mistake.
+
+Every steer passes through the session's `Input` hooks, as a prompt does. A person's steer also starts the count toward `max_steps` again, so a turn someone keeps steering doesn't run out of steps; a hook's (`HookCx::steer`, `Next::Continue`) doesn't.
 
 ## State
 

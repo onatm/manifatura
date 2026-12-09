@@ -381,8 +381,8 @@ pub(crate) struct Shared {
     init: OnceCell<Result<(), StoreError>>,
     /// The entries loaded at init, and whether the session existed before.
     initial: Mutex<Option<(Vec<Entry>, bool)>>,
-    /// Steering and follow-up messages, under one lock with whether a turn is running, so a
-    /// message is either taken by the turn or refused, never accepted and then lost.
+    /// Steers, under one lock with the running turn, so a steer is either taken by the turn
+    /// or refused, never accepted and then lost.
     pub(crate) queue: Mutex<Queue>,
     pub(crate) ops: Mutex<Ops>,
     /// Set when an append failed: the store may hold part of the batch, so the context is
@@ -399,12 +399,52 @@ pub(crate) struct Shared {
     header: Mutex<Option<Entry>>,
 }
 
-/// Messages for the running turn.
+/// Steers for the running turn.
 #[derive(Default)]
 pub(crate) struct Queue {
-    pub(crate) running: bool,
-    pub(crate) steer: Vec<String>,
-    pub(crate) follow: Vec<String>,
+    /// The running turn's id.
+    pub(crate) running: Option<String>,
+    pub(crate) steer: Vec<Queued>,
+}
+
+/// A user message waiting for the running turn's next safe point.
+pub(crate) struct Queued {
+    /// The id [`Session::steer`] returned. The input events will carry it.
+    #[expect(dead_code, reason = "read once events report placed input")]
+    pub(crate) id: String,
+    pub(crate) text: String,
+    pub(crate) source: Source,
+}
+
+/// Where a user message comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// [`Session::prompt`]: starts a turn.
+    Prompt,
+    /// [`Session::steer`] or [`Session::steer_turn`].
+    Steer,
+    /// [`HookCx::steer`](crate::HookCx::steer).
+    HookSteer,
+    /// A `TurnEnd` hook's [`Next::Continue`](crate::hook::Next::Continue).
+    Continuation,
+}
+
+impl Source {
+    /// Whether placing it starts the count toward `max_steps` again: input from outside the
+    /// turn does; a hook's doesn't, so a hook can't keep a turn going forever.
+    pub(crate) fn resets_steps(self) -> bool {
+        matches!(self, Source::Prompt | Source::Steer)
+    }
+}
+
+/// A steer the running turn took: what [`Session::steer`] returns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Steered {
+    /// The steer's own id.
+    pub input: String,
+    /// The turn that took it.
+    pub turn: String,
 }
 
 impl Shared {
@@ -698,24 +738,36 @@ impl Session {
         })
     }
 
-    /// Adds a user message to the running turn at its next step. Returns `false` (and drops the
-    /// text) when no turn is running; use [`prompt`](Self::prompt) then.
-    pub fn steer(&self, text: impl Into<String>) -> bool {
-        let mut queue = self.shared.queue.lock().unwrap();
-        if queue.running {
-            queue.steer.push(text.into());
-        }
-        queue.running
+    /// Adds a user message to the running turn at its next safe point: after the tool calls
+    /// running now, before the next model call. A steer that arrives as the model writes its
+    /// last reply keeps the turn going. `None` (and the text dropped) when no turn is running;
+    /// use [`prompt`](Self::prompt) then.
+    ///
+    /// The session's [`Input`](crate::hook::Input) hooks run on it as it is placed, and it
+    /// starts the count toward [`Agent::max_steps`] again.
+    pub fn steer(&self, text: impl Into<String>) -> Option<Steered> {
+        self.steer_into(None, text.into())
     }
 
-    /// Adds a user message for when the running turn would otherwise finish. Returns `false`
-    /// (and drops the text) when no turn is running.
-    pub fn follow_up(&self, text: impl Into<String>) -> bool {
+    /// As [`steer`](Self::steer), but only into the turn `turn`: `None` when another turn, or
+    /// none, is running. A client that steers what it saw running can't reach a later turn.
+    pub fn steer_turn(&self, turn: &str, text: impl Into<String>) -> Option<Steered> {
+        self.steer_into(Some(turn), text.into())
+    }
+
+    fn steer_into(&self, only: Option<&str>, text: String) -> Option<Steered> {
         let mut queue = self.shared.queue.lock().unwrap();
-        if queue.running {
-            queue.follow.push(text.into());
+        let turn = queue.running.clone()?;
+        if only.is_some_and(|t| t != turn) {
+            return None;
         }
-        queue.running
+        let input = new_id();
+        queue.steer.push(Queued {
+            id: input.clone(),
+            text,
+            source: Source::Steer,
+        });
+        Some(Steered { input, turn })
     }
 
     /// Summarises older context with `compactor` (after any queued turns), optionally focused
@@ -848,7 +900,7 @@ impl Session {
     /// Whether a turn is running now. Reads of the context ([`history`](Self::history),
     /// [`state`](Self::state)) wait for it to finish.
     pub fn is_running(&self) -> bool {
-        self.shared.queue.lock().unwrap().running
+        self.shared.queue.lock().unwrap().running.is_some()
     }
 
     /// Model, context use and label, as of the last change.
@@ -1038,7 +1090,7 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
         }
         match job {
             Job::Turn(job) => {
-                shared.queue.lock().unwrap().running = true;
+                shared.queue.lock().unwrap().running = Some(job.id.clone());
                 // A child's turn is aborted with what started it.
                 let linked = job.link.clone().map(|link| {
                     let abort = job.abort.clone();

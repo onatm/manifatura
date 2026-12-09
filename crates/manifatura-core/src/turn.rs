@@ -14,17 +14,13 @@ use crate::event::{Event, Outcome};
 use crate::hook::{self, CompactDecision, Next, Recover, ToolDecision};
 use crate::hooks::HookCx;
 use crate::provider::Abort;
-use crate::record::{Entry, Record, StoreError};
-use crate::runtime::{Error, Reply, Runtime, Shared};
+use crate::record::{Entry, Record, StoreError, new_id};
+use crate::runtime::{Error, Queued, Reply, Runtime, Shared, Source};
 use crate::tool::{Tool, ToolCx, ToolResult, Writes};
 use crate::types::{
     Content, Message, ModelCall, ModelRequest, Response, Role, StopReason, StreamEvent, Timing,
     ToolCall, ToolSpec, Usage,
 };
-
-/// Failed model calls a turn may retry, however often hooks ask: a guard against a hook that
-/// always says `Retry`.
-const MAX_RETRIES: usize = 8;
 
 const CUT_OFF: &str = "Not run: the output token limit cut this message off, so the call may be \
 incomplete. Retry with a smaller call.";
@@ -115,25 +111,24 @@ async fn body(
     let abort = &job.abort;
     let agent = &shared.agent;
 
-    let cx = shared.cx(live, Some(turn), None, abort);
-    let input = shared
-        .hooks
-        .run(
-            hook::Input {
-                text: job.input.clone(),
-            },
-            &cx,
-        )
-        .await;
-    flush(shared, live, Some(turn), abort).await?;
-    let Some(input) = input else {
-        return Ok(None);
+    let prompt = Queued {
+        id: job.id.clone(),
+        text: job.input.clone(),
+        source: Source::Prompt,
     };
-    push_user(shared, live, vec![input.text]).await?;
+    if record_input(shared, live, turn, abort, vec![prompt])
+        .await?
+        .is_empty()
+    {
+        return Ok(None);
+    }
     let cx = shared.cx(live, Some(turn), None, abort);
     shared.hooks.run(hook::TurnStart, &cx).await;
 
+    // `step` numbers the turn's model calls for hooks; `since_input` counts them toward
+    // `max_steps`, since the last message that resets it (`Source::resets_steps`).
     let mut step = 0;
+    let mut since_input = 0;
     let mut failures = 0;
     loop {
         flush(shared, live, Some(turn), abort).await?;
@@ -145,13 +140,14 @@ async fn body(
                 "no model configured: use Agent::model or RuntimeBuilder::model",
             ));
         };
-        if step >= agent.max_steps {
+        if since_input >= agent.max_steps {
             return Err(Stop::failed(format!(
                 "stopped after {} model calls without finishing",
                 agent.max_steps
             )));
         }
         step += 1;
+        since_input += 1;
 
         let cx = shared.cx(live, Some(turn), Some(step), abort);
         let s = shared
@@ -230,8 +226,11 @@ async fn body(
                         &cx,
                     )
                     .await;
-                if r == Recover::Retry && failures <= MAX_RETRIES {
-                    // The retried step does not count; compaction a hook asked for runs first.
+                // A retry is a model call like any other, so `max_steps` bounds a hook that
+                // always retries; at the limit the turn fails with the model's own error.
+                if r == Recover::Retry && since_input < agent.max_steps {
+                    // Hooks see the retried step's number again; compaction a hook asked for
+                    // runs first.
                     step -= 1;
                     continue;
                 }
@@ -326,7 +325,10 @@ async fn body(
         };
         if !finished {
             let steered = std::mem::take(&mut shared.queue.lock().unwrap().steer);
-            push_user(shared, live, steered).await?;
+            let recorded = record_input(shared, live, turn, abort, steered).await?;
+            if recorded.iter().any(|s| s.resets_steps()) {
+                since_input = 0;
+            }
             continue;
         }
 
@@ -344,25 +346,63 @@ async fn body(
             )
             .await;
         let mut more = match next {
-            Next::FollowUp(t) => vec![t],
+            Next::Continue(text) => vec![Queued {
+                id: new_id(),
+                text,
+                source: Source::Continuation,
+            }],
             Next::Done => Vec::new(),
         };
-        {
-            let mut queue = shared.queue.lock().unwrap();
-            more.append(&mut queue.steer);
-            more.append(&mut queue.follow);
-            // Stop accepting messages in the same breath as finding none: one that arrives
-            // after this is refused, so its sender can start a new turn instead.
+        loop {
+            {
+                let mut queue = shared.queue.lock().unwrap();
+                more.append(&mut queue.steer);
+                // Stop accepting steers in the same breath as finding none: one that arrives
+                // after this is refused, so its sender can start a new turn instead.
+                if more.is_empty() {
+                    queue.running = None;
+                }
+            }
             if more.is_empty() {
-                queue.running = false;
+                flush(shared, live, Some(turn), abort).await?;
+                return Ok(Some(message));
+            }
+            let recorded =
+                record_input(shared, live, turn, abort, std::mem::take(&mut more)).await?;
+            if recorded.iter().any(|s| s.resets_steps()) {
+                since_input = 0;
+            }
+            // Every one dropped by an `Input` hook: end, unless a steer arrived meanwhile.
+            if !recorded.is_empty() {
+                break;
             }
         }
-        if more.is_empty() {
-            flush(shared, live, Some(turn), abort).await?;
-            return Ok(Some(message));
-        }
-        push_user(shared, live, more).await?;
     }
+}
+
+/// Runs the `Input` hooks on each message in order, and records each one they keep, after
+/// what its hooks wrote. Returns where each recorded message came from.
+async fn record_input(
+    shared: &Arc<Shared>,
+    live: &mut Live,
+    turn: &str,
+    abort: &Abort,
+    inputs: Vec<Queued>,
+) -> Result<Vec<Source>, Stop> {
+    let mut recorded = Vec::new();
+    for input in inputs {
+        let cx = shared.cx(live, Some(turn), None, abort);
+        let kept = shared
+            .hooks
+            .run(hook::Input { text: input.text }, &cx)
+            .await;
+        flush(shared, live, Some(turn), abort).await?;
+        if let Some(kept) = kept {
+            push_user(shared, live, vec![kept.text]).await?;
+            recorded.push(input.source);
+        }
+    }
+    Ok(recorded)
 }
 
 /// Streams one model call, forwarding deltas. `None` means the turn was aborted before the

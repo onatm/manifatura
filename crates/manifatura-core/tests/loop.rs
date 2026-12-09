@@ -357,29 +357,50 @@ async fn turns_run_in_order() {
     assert_eq!(texts(&p.requests()[2].messages), ["a", "1", "b", "2", "c"]);
 }
 
-#[tokio::test]
-async fn steering_reaches_the_next_step_and_follow_ups_the_end() {
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let g = gate.clone();
-    let wait = Tool::new("wait", "waits").run_json(json!({"type":"object"}), move |_, _| {
-        let g = g.clone();
+/// A tool that waits until `gate` is notified.
+fn gated(gate: Arc<tokio::sync::Notify>) -> Tool {
+    Tool::new("wait", "waits").run_json(json!({"type":"object"}), move |_, _| {
+        let g = gate.clone();
         async move {
             g.notified().await;
             Ok("waited")
         }
-    });
+    })
+}
+
+/// A session a hook can reach, set once it is opened.
+type Later = Arc<std::sync::OnceLock<Session>>;
+
+#[tokio::test]
+async fn a_steer_reaches_the_next_step_and_one_sent_as_the_turn_ends_continues_it() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let session: Later = Arc::default();
+    let s2 = session.clone();
+    // A steer sent while the model writes what would be its last reply.
+    let agent = Agent::new("x")
+        .tool(gated(gate.clone()))
+        .on(move |e: hook::Response, _cx| {
+            let s = s2.clone();
+            async move {
+                if e.message.text() == "first" {
+                    assert!(s.get().unwrap().steer("and then this").is_some());
+                }
+                e
+            }
+        });
     let p = ScriptedProvider::new()
         .call("wait", json!({}))
         .text("first")
         .text("second");
     let rt = runtime(&p, mem());
-    let s = rt.session(&Agent::new("x").tool(wait), SessionId::new());
-    assert!(!s.steer("too early"));
+    let s = session.get_or_init(|| rt.session(&agent, SessionId::new()));
+    assert!(s.steer("too early").is_none());
     let mut turn = s.prompt("go").await.unwrap();
+    let id = turn.id().to_string();
     while let Some(e) = turn.next_event().await {
         if matches!(e, Event::ActionStarted { .. }) {
-            assert!(s.steer("also this"));
-            assert!(s.follow_up("and then this"));
+            let steered = s.steer("also this").unwrap();
+            assert_eq!(steered.turn, id);
             gate.notify_one();
         }
     }
@@ -390,20 +411,48 @@ async fn steering_reaches_the_next_step_and_follow_ups_the_end() {
 }
 
 #[tokio::test]
+async fn steer_turn_reaches_only_the_turn_it_names() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let p = ScriptedProvider::new()
+        .text("one")
+        .call("wait", json!({}))
+        .text("two");
+    let rt = runtime(&p, mem());
+    let s = rt.session(&Agent::new("x").tool(gated(gate.clone())), SessionId::new());
+    let first = s.prompt("a").await.unwrap();
+    let old = first.id().to_string();
+    first.wait().await.unwrap();
+    let mut turn = s.prompt("b").await.unwrap();
+    let id = turn.id().to_string();
+    while let Some(e) = turn.next_event().await {
+        if matches!(e, Event::ActionStarted { .. }) {
+            // The ended turn's id is refused while another turn runs.
+            assert!(s.steer_turn(&old, "stale").is_none());
+            assert_eq!(s.steer_turn(&id, "fresh").unwrap().turn, id);
+            gate.notify_one();
+        }
+    }
+    turn.wait().await.unwrap();
+    assert!(s.steer_turn(&id, "after").is_none());
+    let reqs = p.requests();
+    assert_eq!(reqs[2].messages.last().unwrap().text(), "fresh");
+    assert!(!texts(&reqs[2].messages).contains(&"stale".to_string()));
+}
+
+#[tokio::test]
 async fn a_message_sent_as_the_turn_ends_is_refused_not_lost() {
     // `turn.completed` hooks run after the turn has taken its last messages: anything steered
     // from here on must be refused, so its sender knows to start a new turn.
-    let session: Arc<std::sync::OnceLock<Session>> = Arc::default();
+    let session: Later = Arc::default();
     let accepted: Arc<Mutex<Vec<bool>>> = Arc::default();
     let (s2, a2) = (session.clone(), accepted.clone());
     let agent = Agent::new("x").on(move |e: Event, _cx| {
         let (s, a) = (s2.clone(), a2.clone());
         async move {
             if matches!(e, Event::TurnCompleted { .. }) {
-                let s = s.get().unwrap();
                 a.lock()
                     .unwrap()
-                    .extend([s.steer("late"), s.follow_up("later")]);
+                    .push(s.get().unwrap().steer("late").is_some());
             }
         }
     });
@@ -411,9 +460,119 @@ async fn a_message_sent_as_the_turn_ends_is_refused_not_lost() {
     let rt = runtime(&p, mem());
     let s = session.get_or_init(|| rt.session(&agent, SessionId::new()));
     s.prompt("a").await.unwrap().wait().await.unwrap();
-    assert_eq!(*accepted.lock().unwrap(), [false, false]);
+    assert_eq!(*accepted.lock().unwrap(), [false]);
     s.prompt("b").await.unwrap().wait().await.unwrap();
     assert_eq!(texts(&p.requests()[1].messages), ["a", "one", "b"]);
+}
+
+/// An `Input` hook that shouts, drops "drop", and records what it saw just before it.
+fn shouting() -> impl Fn(hook::Input, HookCx) -> std::future::Ready<Option<hook::Input>> + Clone {
+    |e: hook::Input, cx: HookCx| {
+        cx.custom("seen", json!({ "text": e.text }));
+        std::future::ready((!e.text.starts_with("drop")).then(|| hook::Input {
+            text: e.text.to_uppercase(),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn input_hooks_run_on_each_steer_with_their_records_before_it() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let p = ScriptedProvider::new().call("wait", json!({})).text("done");
+    let rt = runtime(&p, mem());
+    let agent = Agent::new("x").tool(gated(gate.clone())).on(shouting());
+    let s = rt.session(&agent, SessionId::new());
+    let mut turn = s.prompt("go").await.unwrap();
+    while let Some(e) = turn.next_event().await {
+        if matches!(e, Event::ActionStarted { .. }) {
+            s.steer("one").unwrap();
+            s.steer("drop me").unwrap();
+            s.steer("two").unwrap();
+            gate.notify_one();
+        }
+    }
+    turn.wait().await.unwrap();
+    // The dropped steer is left out, and the turn goes on with the others.
+    let tail: Vec<String> = texts(&p.requests()[1].messages)
+        .into_iter()
+        .skip(3)
+        .collect();
+    assert_eq!(tail, ["ONE", "TWO"]);
+    let entries = s.entries().await.unwrap();
+    let k = kinds(&entries);
+    let after_result = k.iter().rposition(|k| *k == "tool").unwrap();
+    assert_eq!(
+        k[after_result + 1..after_result + 6],
+        ["custom", "user", "custom", "custom", "user"]
+    );
+}
+
+#[tokio::test]
+async fn a_continuation_passes_through_input_hooks_and_none_ends_the_turn() {
+    let agent = Agent::new("x")
+        .on(shouting())
+        .on(|e: hook::TurnEnd, _cx| async move {
+            match e.message.text().as_str() {
+                "first" => hook::Next::Continue("again".into()),
+                _ => hook::Next::Continue("drop it".into()),
+            }
+        });
+    let p = ScriptedProvider::new().text("first").text("second");
+    let rt = runtime(&p, mem());
+    let s = rt.session(&agent, SessionId::new());
+    let r = s.prompt("go").await.unwrap().wait().await.unwrap();
+    // "again" is shouted; "drop it" is dropped, which ends the turn.
+    assert_eq!(r.text, "second");
+    assert_eq!(p.requests().len(), 2);
+    assert_eq!(p.requests()[1].messages.last().unwrap().text(), "AGAIN");
+}
+
+#[tokio::test]
+async fn a_persons_steer_starts_the_step_count_again_and_a_hooks_does_not() {
+    // max_steps 2: the prompt's turn makes two calls, a steer after the second lets it go on.
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let p = ScriptedProvider::new()
+        .call("wait", json!({}))
+        .call("wait", json!({}))
+        .text("done");
+    let rt = runtime(&p, mem());
+    let agent = Agent::new("x").tool(gated(gate.clone())).max_steps(2);
+    let s = rt.session(&agent, SessionId::new());
+    let mut turn = s.prompt("go").await.unwrap();
+    let mut started = 0;
+    while let Some(e) = turn.next_event().await {
+        if matches!(e, Event::ActionStarted { .. }) {
+            started += 1;
+            if started == 2 {
+                s.steer("keep going").unwrap();
+            }
+            gate.notify_one();
+        }
+    }
+    assert_eq!(turn.wait().await.unwrap().text, "done");
+
+    // The same through `HookCx::steer`: the turn fails at the limit.
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let p = ScriptedProvider::new()
+        .call("wait", json!({}))
+        .call("wait", json!({}))
+        .text("done");
+    let rt = runtime(&p, mem());
+    let agent = Agent::new("x").tool(gated(gate.clone())).max_steps(2).on(
+        |_: hook::StepEnd, cx: HookCx| async move {
+            if cx.step() == Some(2) {
+                cx.steer("keep going");
+            }
+        },
+    );
+    let s = rt.session(&agent, SessionId::new());
+    let mut turn = s.prompt("go").await.unwrap();
+    while let Some(e) = turn.next_event().await {
+        if matches!(e, Event::ActionStarted { .. }) {
+            gate.notify_one();
+        }
+    }
+    assert!(turn.wait().await.is_err());
 }
 
 #[tokio::test]
@@ -941,9 +1100,11 @@ async fn model_error_fails_without_a_hook_and_the_first_retry_wins() {
 }
 
 #[tokio::test]
-async fn a_hook_that_always_retries_is_cut_off() {
+async fn a_hook_that_always_retries_stops_at_max_steps_with_the_models_error() {
     let p = ScriptedProvider::new().fallback(|_| Response::error(ErrorKind::Server, "down"));
-    let agent = Agent::new("x").on(|_: hook::ModelError, _cx| async { hook::Recover::Retry });
+    let agent = Agent::new("x")
+        .max_steps(9)
+        .on(|_: hook::ModelError, _cx| async { hook::Recover::Retry });
     let rt = runtime(&p, mem());
     let s = rt.session(&agent, SessionId::new());
     let r = s.prompt("go").await.unwrap().wait().await;
@@ -1416,25 +1577,25 @@ async fn tool_result_hooks_chain_for_every_result() {
 }
 
 #[tokio::test]
-async fn turn_end_first_follow_up_wins() {
+async fn turn_end_first_continue_wins() {
     let agent = Agent::new("x")
         .on(|_: hook::TurnEnd, _cx| async { hook::Next::Done })
         .on(|e: hook::TurnEnd, _cx| async move {
             if e.message.text() == "first" {
-                hook::Next::FollowUp("say second".into())
+                hook::Next::Continue("say second".into())
             } else {
                 hook::Next::Done
             }
         })
-        .on(|_: hook::TurnEnd, _cx| async { hook::Next::FollowUp("never".into()) });
+        .on(|_: hook::TurnEnd, _cx| async { hook::Next::Continue("never".into()) });
     let p = ScriptedProvider::new()
         .text("first")
         .text("second")
         .text("x");
     let rt = runtime(&p, mem());
     let s = rt.session(&agent.max_steps(3), SessionId::new());
-    // The third hook would follow up forever; max_steps stops it, which shows the second hook's
-    // FollowUp won the first round.
+    // The third hook would continue forever; max_steps stops it, as a continuation doesn't
+    // start the count again. The second hook's Continue won the first round.
     let r = s.prompt("go").await.unwrap().wait().await;
     assert!(r.is_err());
     assert_eq!(

@@ -1,5 +1,5 @@
 //! An agent that starts another: at the end of each turn, a hook hands the reply to a reviewer
-//! in a child session, and sends what it finds back as a follow-up, so the writer fixes it
+//! in a child session, and continues the turn with what it finds, so the writer fixes it
 //! before the turn ends.
 //!
 //! The reviewer is an ordinary session, stored like any other, with a lineage naming the
@@ -42,7 +42,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(review) if review.text.trim() != "none" => {
                     eprintln!("\n[review]\n{}\n", review.text.trim());
                     cx.set_state("review.rounds", rounds + 1);
-                    hook::Next::FollowUp(format!(
+                    hook::Next::Continue(format!(
                         "A reviewer read your answer. Revise it:\n{}",
                         review.text
                     ))
