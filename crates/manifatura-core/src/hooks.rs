@@ -333,7 +333,9 @@ impl HookCx {
     }
 
     /// Fails the running turn with `reason` at the next safe point (before the next model call
-    /// at the latest). Outside turns it does nothing.
+    /// at the latest). To stop a model call or a tool that is running now, also abort the turn
+    /// ([`abort`](Self::abort)): it still ends as failed, with this reason. Outside turns it
+    /// does nothing.
     pub fn fail(&self, reason: impl Into<String>) {
         self.shared
             .ops

@@ -26,6 +26,12 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `ErrorKind::OutputLimit`.
 - What a failed model call used is recorded as a `ModelCall`, as an aborted call's already was, so it counts toward the session's spend.
 - `Session::steer_turn(turn, text)`: steers only the turn it names, so a client that steers what it saw running can't reach a later turn.
+- `testing::ScriptedProvider` can fail on purpose: `breaks_after(text, error)` streams text and then breaks, `ends_after(text)` ends without a final response, and `hangs()` never answers until the call is aborted.
+- `testing::FailingStore` wraps a store and fails when told to: the next append of a batch, after keeping part of it (`fail_next_append`), or every append and load of one session (`break_session`).
+
+#### Fixed
+
+- A turn a hook failed with `HookCx::fail` and then aborted, to stop a running call, ended as aborted and lost the reason. It now fails with the reason.
 
 ### manifatura-providers
 

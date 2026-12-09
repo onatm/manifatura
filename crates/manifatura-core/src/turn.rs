@@ -72,7 +72,12 @@ pub(crate) async fn run(
     let (outcome, error, last) = match body(shared, live, job, &mut usage).await {
         Ok(last) => (Outcome::Completed, None, last),
         Err(Stop::Failed(e)) => (Outcome::Failed, Some(e), None),
-        Err(Stop::Aborted) => (Outcome::Aborted, None, None),
+        // A hook that failed the turn and aborted it, to stop a running call, gave a reason:
+        // the turn fails with it rather than ending as aborted.
+        Err(Stop::Aborted) => match shared.ops.lock().unwrap().fail.take() {
+            Some(reason) => (Outcome::Failed, Some(Error::Failed(reason)), None),
+            None => (Outcome::Aborted, None, None),
+        },
     };
     let cx = shared.cx(live, Some(turn), None, &job.abort);
     shared

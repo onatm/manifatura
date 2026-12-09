@@ -96,7 +96,7 @@ The second argument, `HookCx`, reads the session and asks the loop for changes:
 | `steer(text)` | A user message at the turn's next safe point. To keep a turn going from `TurnEnd`, return `Next::Continue`. |
 | `compact(compactor, focus)` | Compacts before the next model call. |
 | `custom(kind, data)` | Records data of the app's own, never sent to the model. |
-| `fail(reason)` | Fails the turn. |
+| `fail(reason)` | Fails the turn at the next safe point. With `abort()` too, it stops what is running now, and the turn still fails with the reason. |
 | `child(agent)` | Starts another agent in a child session ([Agents that start agents](child-agents.md)). |
 | `agent()`, `lineage()`, `root()` | The session's agent, and where the session comes from when another one started it. |
 | `env()`, `abort()`, `status()`, `entries()` | The env, the abort signal, the model and context use, the session's entries. |
