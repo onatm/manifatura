@@ -1,4 +1,5 @@
-//! A scripted provider for tests, examples and evals.
+//! A scripted provider for tests, examples and evals, which can also fail on purpose: break a
+//! stream, end it early, or never answer.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -13,7 +14,17 @@ use crate::types::{
     Content, ErrorKind, Message, ModelRequest, Response, Role, StopReason, StreamEvent, Usage,
 };
 
-type Script = Box<dyn FnMut(&ModelRequest) -> Response + Send>;
+type Script = Box<dyn FnMut(&ModelRequest) -> Answer + Send>;
+
+/// What one model call does.
+enum Answer {
+    /// Streams the response's text, then the response.
+    Respond(Response),
+    /// Streams these deltas, then ends without a final response.
+    Ends(Vec<String>),
+    /// Never answers; ends with `StopReason::Aborted` once the call is aborted.
+    Hangs,
+}
 
 /// Answers each model call with the next scripted response and records every request.
 #[derive(Clone, Default)]
@@ -76,14 +87,37 @@ impl ScriptedProvider {
     }
 
     /// A response computed from the request.
-    pub fn with(self, f: impl FnMut(&ModelRequest) -> Response + Send + 'static) -> Self {
+    pub fn with(self, mut f: impl FnMut(&ModelRequest) -> Response + Send + 'static) -> Self {
+        self.answer(move |r| Answer::Respond(f(r)))
+    }
+
+    /// Streams `text`, then fails as a broken stream does: a [`ErrorKind::Network`] error,
+    /// with what streamed so far as the message.
+    pub fn breaks_after(self, text: &str, error: &str) -> Self {
+        let mut r = Response::error(ErrorKind::Network, error);
+        r.message = Message::new(Role::Assistant, vec![Content::text(text)]);
+        self.respond(r)
+    }
+
+    /// Streams `text`, then ends without a final response.
+    pub fn ends_after(self, text: &str) -> Self {
+        let text = text.to_string();
+        self.answer(move |_| Answer::Ends(vec![text.clone()]))
+    }
+
+    /// Never answers: only aborting the call ends it, with [`StopReason::Aborted`].
+    pub fn hangs(self) -> Self {
+        self.answer(|_| Answer::Hangs)
+    }
+
+    fn answer(self, f: impl FnMut(&ModelRequest) -> Answer + Send + 'static) -> Self {
         self.inner.lock().unwrap().script.push_back(Box::new(f));
         self
     }
 
     /// Answers every request once the script is used up.
-    pub fn fallback(self, f: impl FnMut(&ModelRequest) -> Response + Send + 'static) -> Self {
-        self.inner.lock().unwrap().fallback = Some(Box::new(f));
+    pub fn fallback(self, mut f: impl FnMut(&ModelRequest) -> Response + Send + 'static) -> Self {
+        self.inner.lock().unwrap().fallback = Some(Box::new(move |r| Answer::Respond(f(r))));
         self
     }
 
@@ -111,14 +145,28 @@ pub fn reply(content: Vec<Content>, stop: StopReason) -> Response {
 }
 
 impl Provider for ScriptedProvider {
-    fn stream(&self, req: ModelRequest, _abort: Abort) -> BoxStream<'static, StreamEvent> {
+    fn stream(&self, req: ModelRequest, abort: Abort) -> BoxStream<'static, StreamEvent> {
         let mut inner = self.inner.lock().unwrap();
-        let resp = match (inner.script.pop_front(), &mut inner.fallback) {
+        let answer = match (inner.script.pop_front(), &mut inner.fallback) {
             (Some(mut f), _) => f(&req),
             (None, Some(f)) => f(&req),
-            (None, None) => Response::error(ErrorKind::Other, "script exhausted"),
+            (None, None) => Answer::Respond(Response::error(ErrorKind::Other, "script exhausted")),
         };
         inner.requests.push(req);
+        let resp = match answer {
+            Answer::Respond(resp) => resp,
+            Answer::Ends(deltas) => {
+                return futures_util::stream::iter(deltas.into_iter().map(StreamEvent::TextDelta))
+                    .boxed();
+            }
+            Answer::Hangs => {
+                return futures_util::stream::once(async move {
+                    abort.aborted().await;
+                    StreamEvent::Done(reply(Vec::new(), StopReason::Aborted))
+                })
+                .boxed();
+            }
+        };
         let mut events: Vec<StreamEvent> = resp
             .message
             .content
@@ -146,5 +194,114 @@ impl Provider for ScriptedProvider {
     ) -> futures_util::future::BoxFuture<'_, Result<Vec<ModelInfo>, crate::ProviderError>> {
         let models = self.inner.lock().unwrap().models.clone();
         Box::pin(async move { Ok(models) })
+    }
+}
+
+/// A store that fails when told to: the next append of a batch, or every write and read of one
+/// session. Everything else goes to the store it wraps.
+///
+/// ```
+/// use std::sync::Arc;
+/// use manifatura_core::MemoryStore;
+/// use manifatura_core::testing::FailingStore;
+///
+/// let store = Arc::new(FailingStore::new(MemoryStore::new()));
+/// // The next batch of two entries or more keeps its first entry, then fails.
+/// store.fail_next_append(2, 1);
+/// ```
+pub struct FailingStore {
+    inner: Arc<dyn crate::Store>,
+    plan: Mutex<Plan>,
+}
+
+#[derive(Default)]
+struct Plan {
+    /// The next append of at least `.0` entries keeps `.1` of them, then fails.
+    next_append: Option<(usize, usize)>,
+    /// Sessions whose appends and loads fail.
+    broken: Vec<crate::SessionId>,
+}
+
+impl std::fmt::Debug for FailingStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FailingStore").finish_non_exhaustive()
+    }
+}
+
+impl FailingStore {
+    /// Wraps `inner`, failing nothing yet.
+    pub fn new(inner: impl crate::Store + 'static) -> Self {
+        Self {
+            inner: Arc::new(inner),
+            plan: Mutex::default(),
+        }
+    }
+
+    /// The next append of at least `min` entries stores the first `kept` of them, then fails,
+    /// as a disk filling up halfway through a batch does.
+    pub fn fail_next_append(&self, min: usize, kept: usize) {
+        self.plan.lock().unwrap().next_append = Some((min, kept));
+    }
+
+    /// Every append and load of `session` fails, until [`heal`](Self::heal).
+    pub fn break_session(&self, session: &crate::SessionId) {
+        self.plan.lock().unwrap().broken.push(session.clone());
+    }
+
+    /// Fails nothing more.
+    pub fn heal(&self) {
+        *self.plan.lock().unwrap() = Plan::default();
+    }
+
+    fn broken(&self, session: &crate::SessionId) -> Result<(), crate::StoreError> {
+        if self.plan.lock().unwrap().broken.contains(session) {
+            return Err(crate::StoreError::new(format!("{session} is unreadable")));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::Store for FailingStore {
+    async fn append(
+        &self,
+        session: &crate::SessionId,
+        entries: &[crate::Entry],
+    ) -> Result<(), crate::StoreError> {
+        self.broken(session)?;
+        let cut = {
+            let mut plan = self.plan.lock().unwrap();
+            match plan.next_append {
+                Some((min, kept)) if entries.len() >= min => {
+                    plan.next_append = None;
+                    Some(kept.min(entries.len()))
+                }
+                _ => None,
+            }
+        };
+        if let Some(kept) = cut {
+            self.inner.append(session, &entries[..kept]).await?;
+            return Err(crate::StoreError::new("disk full"));
+        }
+        self.inner.append(session, entries).await
+    }
+    async fn load(
+        &self,
+        session: &crate::SessionId,
+    ) -> Result<Vec<crate::Entry>, crate::StoreError> {
+        self.broken(session)?;
+        self.inner.load(session).await
+    }
+    async fn list(&self) -> Result<Vec<crate::SessionMeta>, crate::StoreError> {
+        self.inner.list().await
+    }
+    async fn delete(&self, session: &crate::SessionId) -> Result<bool, crate::StoreError> {
+        self.inner.delete(session).await
+    }
+    async fn claim(&self, session: &crate::SessionId) -> Result<(), crate::StoreError> {
+        self.inner.claim(session).await
+    }
+    async fn release(&self, session: &crate::SessionId) {
+        self.inner.release(session).await;
     }
 }

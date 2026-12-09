@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use manifatura_core::testing::{ScriptedProvider, reply};
+use manifatura_core::testing::{FailingStore, ScriptedProvider, reply};
 use manifatura_core::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -661,43 +661,6 @@ async fn branch_continues_from_an_earlier_entry() {
     assert!(s.branch(Some("nope".into())).await.is_err());
 }
 
-/// A store that fails one append: the first batch of at least `min` entries, after keeping
-/// `keep` of them.
-struct Failing {
-    inner: MemoryStore,
-    min: usize,
-    keep: usize,
-    armed: AtomicBool,
-}
-
-impl Failing {
-    fn new(min: usize, keep: usize) -> Arc<Self> {
-        Arc::new(Self {
-            inner: MemoryStore::new(),
-            min,
-            keep,
-            armed: AtomicBool::new(false),
-        })
-    }
-}
-
-#[async_trait]
-impl Store for Failing {
-    async fn append(&self, session: &SessionId, entries: &[Entry]) -> Result<(), StoreError> {
-        if entries.len() >= self.min && self.armed.swap(false, Ordering::SeqCst) {
-            self.inner.append(session, &entries[..self.keep]).await?;
-            return Err(StoreError::new("disk full"));
-        }
-        self.inner.append(session, entries).await
-    }
-    async fn load(&self, session: &SessionId) -> Result<Vec<Entry>, StoreError> {
-        self.inner.load(session).await
-    }
-    async fn list(&self) -> Result<Vec<SessionMeta>, StoreError> {
-        self.inner.list().await
-    }
-}
-
 /// Every tree entry's parent is stored, and a new runtime over the store sees what `s` sees.
 async fn assert_consistent(s: &Session, store: Arc<dyn Store>, agent: &Agent) {
     let entries = store.load(s.id()).await.unwrap();
@@ -715,14 +678,14 @@ async fn assert_consistent(s: &Session, store: Arc<dyn Store>, agent: &Agent) {
 
 #[tokio::test]
 async fn a_failed_append_leaves_nothing_unsaved_in_the_context() {
-    let store = Failing::new(1, 0);
+    let store = Arc::new(FailingStore::new(MemoryStore::new()));
     let p = ScriptedProvider::new().text("r1").text("r2");
     let rt = runtime(&p, store.clone());
     let agent = Agent::new("x");
     let s = rt.session(&agent, SessionId::new());
     s.prompt("a").await.unwrap().wait().await.unwrap();
 
-    store.armed.store(true, Ordering::SeqCst);
+    store.fail_next_append(1, 0);
     assert!(s.prompt("lost").await.unwrap().wait().await.is_err());
     assert_eq!(texts(&s.history().await.unwrap()), ["a", "r1"]);
 
@@ -734,7 +697,7 @@ async fn a_failed_append_leaves_nothing_unsaved_in_the_context() {
 #[tokio::test]
 async fn a_partly_stored_batch_is_read_back_before_the_next_job() {
     // The tool's result and its state write go in one batch; only the result is kept.
-    let store = Failing::new(2, 1);
+    let store = Arc::new(FailingStore::new(MemoryStore::new()));
     let p = ScriptedProvider::new()
         .call("lookup_order", json!({"order_id": "9"}))
         .text("after")
@@ -744,7 +707,7 @@ async fn a_partly_stored_batch_is_read_back_before_the_next_job() {
     let s = rt.session(&agent, SessionId::new());
     // The session's first write, with its header, goes before the batch that fails.
     s.set_label("partly").await.unwrap();
-    store.armed.store(true, Ordering::SeqCst);
+    store.fail_next_append(2, 1);
     assert!(s.prompt("a").await.unwrap().wait().await.is_err());
 
     // The stored result is in the context; the state write that was not stored is not.
@@ -1166,7 +1129,12 @@ async fn model_error_fails_without_a_hook_and_the_first_retry_wins() {
 
 #[tokio::test]
 async fn a_hook_that_always_retries_stops_at_max_steps_with_the_models_error() {
-    let p = ScriptedProvider::new().fallback(|_| Response::error(ErrorKind::Server, "down"));
+    // Each attempt streams some text before it fails; none of it is recorded.
+    let p = ScriptedProvider::new().fallback(|_| {
+        let mut r = Response::error(ErrorKind::Server, "down");
+        r.message = Message::new(Role::Assistant, vec![Content::text("partial")]);
+        r
+    });
     let agent = Agent::new("x")
         .max_steps(9)
         .on(|_: hook::ModelError, _cx| async { hook::Recover::Retry });
@@ -1178,6 +1146,7 @@ async fn a_hook_that_always_retries_stops_at_max_steps_with_the_models_error() {
         "{r:?}"
     );
     assert_eq!(p.requests().len(), 9);
+    assert_eq!(texts(&s.history().await.unwrap()), ["go"]);
 }
 
 #[tokio::test]
@@ -2384,4 +2353,99 @@ fn an_agent_can_be_rebuilt_with_other_instructions_and_tools() {
         .map(|t| (t.name(), t.spec().description.as_str()))
         .collect();
     assert_eq!(tools, [("a", "Second."), ("c", "C.")]);
+}
+
+// Model calls that fail on purpose.
+
+fn retry_once() -> Agent {
+    Agent::new("x").on(|e: hook::ModelError, _cx| async move {
+        if e.attempt == 1 {
+            hook::Recover::Retry
+        } else {
+            hook::Recover::Fail
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_stream_that_breaks_and_is_retried_records_only_the_second_answer() {
+    let p = ScriptedProvider::new()
+        .breaks_after("Here is the pl", "connection reset")
+        .text("Here is the plan.");
+    let rt = runtime(&p, mem());
+    let s = rt.session(&retry_once(), SessionId::new());
+    let mut turn = s.prompt("plan it").await.unwrap();
+    let mut seen = Vec::new();
+    while let Some(e) = turn.next_event().await {
+        match e {
+            Event::StepStarted { step, .. } => seen.push(format!("step {step}")),
+            Event::TextDelta { text, .. } => seen.push(text),
+            _ => {}
+        }
+    }
+    assert_eq!(turn.wait().await.unwrap().text, "Here is the plan.");
+    assert_eq!(
+        texts(&s.history().await.unwrap()),
+        ["plan it", "Here is the plan."]
+    );
+    // Pinned until exact state adds `message.dropped`: the first attempt's text streams, and
+    // only the step starting again says it was dropped.
+    assert_eq!(
+        seen,
+        ["step 1", "Here is the pl", "step 1", "Here is the plan."]
+    );
+}
+
+#[tokio::test]
+async fn a_stream_that_ends_without_a_response_fails_the_turn() {
+    let p = ScriptedProvider::new().ends_after("Here is");
+    let rt = runtime(&p, mem());
+    let s = rt.session(&Agent::new("x"), SessionId::new());
+    let r = s.prompt("go").await.unwrap().wait().await;
+    assert!(
+        matches!(&r, Err(Error::Model(e)) if e.message.contains("ended without a final response")),
+        "{r:?}"
+    );
+    assert_eq!(texts(&s.history().await.unwrap()), ["go"]);
+}
+
+#[tokio::test]
+async fn an_abort_stops_a_model_call_that_never_answers() {
+    let p = ScriptedProvider::new().hangs();
+    let rt = runtime(&p, mem());
+    let s = rt.session(&Agent::new("x"), SessionId::new());
+    let mut turn = s.prompt("go").await.unwrap();
+    while let Some(e) = turn.next_event().await {
+        if matches!(e, Event::StepStarted { .. }) {
+            turn.abort();
+        }
+    }
+    let r = tokio::time::timeout(Duration::from_secs(5), turn.wait())
+        .await
+        .expect("the abort ended the call");
+    assert!(matches!(r, Err(Error::Aborted)), "{r:?}");
+}
+
+#[tokio::test]
+async fn a_hook_that_fails_and_aborts_the_turn_keeps_its_reason() {
+    // A hook stops a call that is running: it fails the turn and aborts it, and the abort
+    // reaches the loop first.
+    let agent = Agent::new("x").on(|e: Event, cx: HookCx| async move {
+        if matches!(e, Event::StepStarted { .. }) {
+            cx.fail("access revoked");
+            cx.abort().abort();
+        }
+    });
+    let p = ScriptedProvider::new().hangs();
+    let rt = runtime(&p, mem());
+    let s = rt.session(&agent, SessionId::new());
+    let r = tokio::time::timeout(Duration::from_secs(5), async {
+        s.prompt("go").await.unwrap().wait().await
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(&r, Err(Error::Failed(reason)) if reason == "access revoked"),
+        "{r:?}"
+    );
 }
