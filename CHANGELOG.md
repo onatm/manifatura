@@ -154,7 +154,7 @@ New: the test helpers, moved out of `manifatura-core`.
 
 - `catalog_with(describe)`: `catalog()` with a line about what each namespace of deferred tools reaches, such as an MCP server's systems and hosts, in what `find_tools` says the catalog holds. `describe` is asked at each step, so it can follow what is connected.
 
-- `ContextFiles::nested(paths)`: hooks that find `AGENTS.md` files in the directories the agent reaches after the session starts, below the working directory or in another repository, and send each new one to the model once, as a note. The app names the paths each tool call touched, as a `Touch::Read` or a `Touch::Change`; a session started inside a repository sends another repository's file only after a change there, and a one-line pointer to it after a read. Paths are compared without `.` and `..`. What was searched is kept in session state and forgotten after a compaction.
+- `ContextFiles::nested(paths)`: hooks that find `AGENTS.md` files in the directories the agent reaches after the session starts, below the working directory or in another repository, and send each new one to the model once, as a note. The app names the paths each tool call touched, as a `Touch::Read` or a `Touch::Change`; a session started inside a repository sends another repository's file only after a change there, and a one-line pointer to it after a read, unless the read is of that file. Paths are compared without `.` and `..`. What was searched is kept in session state and forgotten after a compaction.
 
 ### rho
 
