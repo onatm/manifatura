@@ -89,12 +89,48 @@ async fn a_slow_command_keeps_running_and_is_polled_to_its_end() {
 
     assert!(matches!(
         events.recv().await.unwrap(),
-        ExecEvent::Started { id: 1, .. }
+        ExecEvent::Started { info, .. } if info.id == 1 && !info.background
+    ));
+    assert!(matches!(
+        events.recv().await.unwrap(),
+        ExecEvent::Backgrounded { id: 1, .. }
     ));
     assert!(matches!(
         events.recv().await.unwrap(),
         ExecEvent::Exited { id: 1, code: 0, .. }
     ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn watch_gives_the_commands_kept_and_what_follows() {
+    let ws = Ws::new();
+    let r = ws
+        .exec(json!({"cmd": "sleep 0.5", "yield_time_ms": 250}))
+        .await;
+    assert!(r.contains("Process running with session ID 1\n"), "{r}");
+    ws.exec(json!({"cmd": "exit 0"})).await;
+    let (now, mut events) = ws.exec.watch();
+    // The quick one was read to its end and forgotten; the slow one runs in the background.
+    assert_eq!(now.len(), 1);
+    let (session, info) = &now[0];
+    assert_eq!((session, &info.root), (&ws.session, &ws.session));
+    assert_eq!((info.id, info.background, info.exit), (1, true, None));
+    assert!(matches!(
+        events.recv().await.unwrap(),
+        ExecEvent::Exited { id: 1, code: 0, .. }
+    ));
+    let (now, _) = ws.exec.watch();
+    assert_eq!(
+        now[0].1.exit,
+        Some(0),
+        "kept until the model reads its exit"
+    );
+    let json = serde_json::to_value(ExecEvent::Backgrounded {
+        session: ws.session.clone(),
+        id: 1,
+    })
+    .unwrap();
+    assert_eq!(json["type"], "backgrounded");
 }
 
 #[tokio::test(flavor = "multi_thread")]
