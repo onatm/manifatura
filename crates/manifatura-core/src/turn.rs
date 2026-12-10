@@ -16,7 +16,7 @@ use crate::hook::InputKind;
 use crate::hook::{self, CompactDecision, Next, Recover, ToolDecision};
 use crate::hooks::HookCx;
 use crate::provider::Abort;
-use crate::record::{Entry, Record, StoreError, new_id};
+use crate::record::{Entry, Record, StoreError, new_id, now_ms};
 use crate::runtime::{Queued, Reply, Runtime, Shared};
 use crate::tool::{Tool, ToolCx, ToolFailure, ToolOutcome, ToolResult, Writes};
 use crate::types::{
@@ -75,6 +75,7 @@ pub(crate) async fn run(
             None => Error::Aborted,
         }),
     };
+    drop_queued(shared, turn);
     let cx = shared.cx(live, Some(turn), None, &job.abort);
     shared
         .emit(
@@ -92,6 +93,18 @@ pub(crate) async fn run(
         message: last,
         usage,
     })
+}
+
+/// Stops taking steers, and tells watchers the ones still queued won't be placed.
+pub(crate) fn drop_queued(shared: &Shared, turn: &str) {
+    let left = {
+        let mut queue = shared.queue.lock().unwrap();
+        queue.running = None;
+        std::mem::take(&mut queue.steer)
+    };
+    for q in left {
+        shared.dropped(turn, &q.id);
+    }
 }
 
 async fn body(
@@ -215,6 +228,8 @@ async fn body(
                     };
                     append(shared, live, vec![Record::ModelCall { call }]).await?;
                 }
+                let dropped = Event::MessageDropped { turn: turn.into() };
+                shared.emit_at(&cx, dropped, live.leaf.clone()).await;
                 let r = shared
                     .hooks
                     .run(
@@ -257,8 +272,19 @@ async fn body(
                         },
                     });
                 }
-                if !records.is_empty() {
-                    append(shared, live, records).await?;
+                let text = records.first().and_then(|r| match r {
+                    Record::Message { message } => Some(message.clone()),
+                    _ => None,
+                });
+                let ids = append(shared, live, records).await?;
+                if let (Some(message), Some(entry)) = (text, ids.into_iter().next()) {
+                    let event = Event::MessageAppended {
+                        turn: turn.into(),
+                        entry,
+                        message,
+                        call: None,
+                    };
+                    shared.emit_at(&cx, event, live.leaf.clone()).await;
                 }
                 return Err(Stop::Aborted);
             }
@@ -289,15 +315,17 @@ async fn body(
             },
             Record::ModelCall { call: call.clone() },
         ];
-        append(shared, live, records).await?;
+        let entry = append(shared, live, records).await?.remove(0);
         shared
-            .emit(
+            .emit_at(
                 &cx,
                 Event::MessageAppended {
                     turn: turn.into(),
+                    entry,
                     message: message.clone(),
                     call: Some(call),
                 },
+                live.leaf.clone(),
             )
             .await;
         shared
@@ -387,9 +415,24 @@ async fn record_input(
             .run(hook::Input::new(input.text, input.kind), &cx)
             .await;
         flush(shared, live, Some(turn), abort).await?;
-        if let Some(kept) = kept {
-            push_user(shared, live, vec![kept.text]).await?;
-            recorded = true;
+        match kept {
+            Some(kept) => {
+                let message = Message::user(kept.text);
+                let record = Record::Message { message };
+                let entry = append(shared, live, vec![record]).await?.remove(0);
+                let cx = shared.cx(live, Some(turn), None, abort);
+                let placed = Event::InputPlaced {
+                    turn: turn.into(),
+                    id: input.id,
+                    kind: input.kind,
+                    entry,
+                };
+                shared.emit_at(&cx, placed, live.leaf.clone()).await;
+                recorded = true;
+            }
+            // A continuation was never queued.
+            None if input.kind == InputKind::Continuation => {}
+            None => shared.dropped(turn, &input.id),
         }
     }
     Ok(recorded)
@@ -498,18 +541,21 @@ async fn stream(
 
 type StateWrites = Vec<(String, Value)>;
 
+/// Custom records, each with the entry id it is stored under.
+type Customs = Vec<(String, String, Value)>;
+
 /// What one call wrote through its [`ToolCx`]: state, then custom records.
 #[derive(Default)]
 struct CallWrites {
     state: StateWrites,
-    custom: StateWrites,
+    custom: Customs,
 }
 
 struct Batch {
     /// One result per call, in call order.
     results: Vec<Content>,
     writes: StateWrites,
-    custom: StateWrites,
+    custom: Customs,
     terminate: bool,
 }
 
@@ -682,8 +728,11 @@ async fn run_one(
     let ran_ms = (started.elapsed().as_millis() as u64)
         .saturating_sub(waited.load(std::sync::atomic::Ordering::Relaxed));
     // Reported as the call ends, so a UI has them with its result; saved with the batch.
-    let custom = std::mem::take(&mut *custom.lock().unwrap());
-    emit_custom(shared, cx, turn, custom.clone()).await;
+    let custom: Customs = std::mem::take(&mut *custom.lock().unwrap())
+        .into_iter()
+        .map(|(kind, data)| (new_id(), kind, data))
+        .collect();
+    emit_custom(shared, cx, turn, Some(&call.id), custom.clone(), false).await;
     let r = finish(shared, cx, turn, call, r, ran_ms).await;
     let w = CallWrites {
         state: std::mem::take(&mut *writes.lock().unwrap()),
@@ -776,58 +825,57 @@ async fn commit(
         ..
     } = batch;
     let message = Message::new(Role::Tool, results);
-    let mut records = vec![Record::Message {
-        message: message.clone(),
-    }];
+    let mut records = vec![(
+        new_id(),
+        Record::Message {
+            message: message.clone(),
+        },
+    )];
     records.extend(
         writes
             .into_iter()
-            .map(|(key, value)| Record::State { key, value }),
+            .map(|(key, value)| (new_id(), Record::State { key, value })),
     );
     records.extend(
         custom
-            .iter()
-            .cloned()
-            .map(|(kind, data)| Record::Custom { kind, data }),
+            .into_iter()
+            .map(|(id, kind, data)| (id, Record::Custom { kind, data })),
     );
-    append(shared, live, records).await?;
-    shared
-        .emit(
-            cx,
-            Event::MessageAppended {
-                turn: turn.into(),
-                message,
-                call: None,
-            },
-        )
-        .await;
+    let entry = append_as(shared, live, records).await?.remove(0);
+    let event = Event::MessageAppended {
+        turn: turn.into(),
+        entry,
+        message,
+        call: None,
+    };
+    shared.emit_at(cx, event, live.leaf.clone()).await;
     Ok(())
 }
 
-/// Emits [`Event::Custom`] for custom records.
-async fn emit_custom(shared: &Shared, cx: &HookCx, turn: &str, custom: StateWrites) {
-    for (kind, data) in custom {
-        shared
-            .emit(
-                cx,
-                Event::Custom {
-                    turn: turn.into(),
-                    kind,
-                    data,
-                },
-            )
-            .await;
+/// Emits [`Event::Custom`] for custom records: a tool's (`call_id`) before they are stored,
+/// a hook's once they are (`stored`), moving the watched leaf to each as it is told.
+async fn emit_custom(
+    shared: &Shared,
+    cx: &HookCx,
+    turn: &str,
+    call_id: Option<&str>,
+    custom: Customs,
+    stored: bool,
+) {
+    for (entry, kind, data) in custom {
+        let leaf = stored.then(|| entry.clone());
+        let event = Event::Custom {
+            turn: turn.into(),
+            entry,
+            call_id: call_id.map(str::to_string),
+            kind,
+            data,
+        };
+        match leaf {
+            Some(leaf) => shared.emit_at(cx, event, Some(leaf)).await,
+            None => shared.emit(cx, event).await,
+        }
     }
-}
-
-async fn push_user(shared: &Shared, live: &mut Live, texts: Vec<String>) -> Result<(), StoreError> {
-    let records = texts
-        .into_iter()
-        .map(|t| Record::Message {
-            message: Message::user(t),
-        })
-        .collect();
-    append(shared, live, records).await
 }
 
 /// Appends records in order, chaining tree records onto the current leaf.
@@ -835,16 +883,36 @@ pub(crate) async fn append(
     shared: &Shared,
     live: &mut Live,
     records: Vec<Record>,
-) -> Result<(), StoreError> {
+) -> Result<Vec<String>, StoreError> {
+    append_as(
+        shared,
+        live,
+        records.into_iter().map(|r| (new_id(), r)).collect(),
+    )
+    .await
+}
+
+/// As [`append`], with each record's entry id chosen beforehand: a tool's custom records are
+/// reported before they are stored.
+async fn append_as(
+    shared: &Shared,
+    live: &mut Live,
+    records: Vec<(String, Record)>,
+) -> Result<Vec<String>, StoreError> {
     if records.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     // Chained here, applied only once stored: the context never holds an entry the store may not.
     let mut leaf = live.leaf.clone();
     let mut entries = Vec::with_capacity(records.len());
-    for r in records {
-        let meta = r.is_meta();
-        let e = Entry::new(if meta { None } else { leaf.clone() }, r);
+    for (id, record) in records {
+        let meta = record.is_meta();
+        let e = Entry {
+            id,
+            parent_id: if meta { None } else { leaf.clone() },
+            ts: now_ms(),
+            record,
+        };
         if !meta {
             leaf = Some(e.id.clone());
         }
@@ -859,7 +927,7 @@ pub(crate) async fn append(
         live.apply(e);
     }
     shared.publish_status(live);
-    Ok(())
+    Ok(entries.into_iter().map(|e| e.id).collect())
 }
 
 /// Applies what hooks asked for (state, custom records, notes) and runs a compaction one asked
@@ -873,24 +941,49 @@ pub(crate) async fn flush(
 ) -> Result<(), Error> {
     for pass in 0..2 {
         let ops = std::mem::take(&mut *shared.ops.lock().unwrap());
-        let mut records: Vec<Record> = ops
+        let mut records: Vec<(String, Record)> = ops
             .writes
             .into_iter()
-            .map(|(key, value)| Record::State { key, value })
+            .map(|(key, value)| (new_id(), Record::State { key, value }))
+            .collect();
+        let custom: Customs = ops
+            .custom
+            .into_iter()
+            .map(|(kind, data)| (new_id(), kind, data))
             .collect();
         records.extend(
-            ops.custom
+            custom
                 .iter()
                 .cloned()
-                .map(|(kind, data)| Record::Custom { kind, data }),
+                .map(|(id, kind, data)| (id, Record::Custom { kind, data })),
         );
-        records.extend(ops.notes.into_iter().map(|t| Record::Message {
-            message: Message::system_note(t),
-        }));
-        append(shared, live, records).await?;
-        if !ops.custom.is_empty() {
+        let notes: Vec<(String, Message)> = ops
+            .notes
+            .into_iter()
+            .map(|t| (new_id(), Message::system_note(t)))
+            .collect();
+        records.extend(
+            notes
+                .iter()
+                .cloned()
+                .map(|(id, message)| (id, Record::Message { message })),
+        );
+        append_as(shared, live, records).await?;
+        if !custom.is_empty() || !notes.is_empty() {
             let cx = shared.cx(live, turn, None, abort);
-            emit_custom(shared, &cx, turn.unwrap_or_default(), ops.custom).await;
+            let t = turn.unwrap_or_default();
+            // Each event moves the watched leaf to its own entry: the next one is not told yet.
+            emit_custom(shared, &cx, t, None, custom, true).await;
+            for (entry, message) in notes {
+                let leaf = Some(entry.clone());
+                let event = Event::MessageAppended {
+                    turn: t.into(),
+                    entry,
+                    message,
+                    call: None,
+                };
+                shared.emit_at(&cx, event, leaf).await;
+            }
         }
         if let Some(stopped) = ops.stop
             && turn.is_some()
@@ -967,7 +1060,7 @@ pub(crate) async fn compact(
             (plan.first_kept, summary)
         }
     };
-    append(
+    let entry = append(
         shared,
         live,
         vec![Record::Compaction {
@@ -977,7 +1070,8 @@ pub(crate) async fn compact(
             details: None,
         }],
     )
-    .await?;
+    .await?
+    .remove(0);
     report.summarized = true;
     report.tokens_after = live.estimate(shared.estimator(), prompt);
     let cx = shared.cx(live, turn, None, abort);
@@ -993,15 +1087,12 @@ pub(crate) async fn compact(
             &cx,
         )
         .await;
-    shared
-        .emit(
-            &cx,
-            Event::Compacted {
-                turn: turn.unwrap_or_default().into(),
-                tokens_before,
-                tokens_after: report.tokens_after,
-            },
-        )
-        .await;
+    let event = Event::Compacted {
+        turn: turn.unwrap_or_default().into(),
+        entry,
+        tokens_before,
+        tokens_after: report.tokens_after,
+    };
+    shared.emit_at(&cx, event, live.leaf.clone()).await;
     Ok(report)
 }
