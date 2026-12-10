@@ -334,20 +334,13 @@ fn push_message(out: &mut Vec<Value>, m: &Message, replay: ReasoningReplay) {
     match m.role {
         Role::Tool => {
             for c in &m.content {
+                // The API has no error mark on a tool result: the output goes as it is, and an
+                // app that wants the model to read a failure as one words it in a hook.
                 if let Content::ToolResult {
-                    call_id,
-                    output,
-                    is_error,
+                    call_id, output, ..
                 } = c
                 {
-                    let content = if *is_error {
-                        format!("Error: {output}")
-                    } else {
-                        output.clone()
-                    };
-                    out.push(
-                        json!({ "role": "tool", "tool_call_id": call_id, "content": content }),
-                    );
+                    out.push(json!({ "role": "tool", "tool_call_id": call_id, "content": output }));
                 }
             }
         }

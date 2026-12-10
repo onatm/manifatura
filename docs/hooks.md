@@ -133,6 +133,8 @@ let agent = Agent::new("…").on(|mut e: hook::ToolResult, _cx| async move {
 
 A failure that no hook answers reaches the model as an error result with no text. A tool's own error (`Err` from its closure) is its words, and arrives as `Ok` with `is_error` set. `ToolFailure`'s `Display` is for logs; the model reads it only if the hook passes it on.
 
+Anthropic's API marks an error result as one. Chat Completions and the Responses API have no such mark, so there the model reads only the text: an app on those that wants a failure read as one says so in the words, such as `Error: …`.
+
 A hook that panics in a turn fails it with `Error::Panicked`, whose `hook` names it (`Some("Step")`), and the session goes on. One that panics outside a turn (`SessionStart`, or while compacting) closes the session: every call after fails with `Error::Closed(Some(p))`, the same panic.
 
 ## Bundles

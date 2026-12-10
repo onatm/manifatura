@@ -229,17 +229,12 @@ impl Replay<'_> {
         match m.role {
             Role::Tool => {
                 for c in &m.content {
+                    // The API has no error mark on a tool result: the output goes as it is, and
+                    // an app that wants the model to read a failure as one words it in a hook.
                     if let Content::ToolResult {
-                        call_id,
-                        output,
-                        is_error,
+                        call_id, output, ..
                     } = c
                     {
-                        let output = if *is_error {
-                            format!("Error: {output}")
-                        } else {
-                            output.clone()
-                        };
                         let kind = if self.custom_calls.contains(call_id) {
                             "custom_tool_call_output"
                         } else {

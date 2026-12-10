@@ -216,7 +216,8 @@ async fn openai_streams_text_and_split_tool_calls() {
         body["messages"][2]["tool_calls"][0]["function"]["arguments"],
         "{\"id\":\"1\"}"
     );
-    assert_eq!(body["messages"][3]["content"], "Error: nothing");
+    // An error result goes as it is: the API has no mark for it, and wording is the app's.
+    assert_eq!(body["messages"][3]["content"], "nothing");
 }
 
 #[cfg(feature = "responses")]
