@@ -90,7 +90,7 @@ impl Compactor for Summarizer {
         let info = cx.model_info();
         let window = info
             .as_ref()
-            .map(|i| i.context_window)
+            .and_then(|i| i.context_window)
             .unwrap_or(DEFAULT_WINDOW);
         // Leave half the window for the summary prompt's own overhead and the reply.
         let text = transcript(&plan.messages, window as usize * 7 / 4);
@@ -102,7 +102,8 @@ impl Compactor for Summarizer {
         let model = self.model.clone().unwrap_or_else(|| cx.model().to_string());
         let max_tokens = info
             .as_ref()
-            .map(|i| i.max_output.min(self.max_tokens))
+            .and_then(|i| i.max_output)
+            .map(|out| out.min(self.max_tokens))
             .unwrap_or(self.max_tokens);
         let mut req = ModelRequest::new(model, vec![Message::user(ask)])
             .system(SUMMARY_PROMPT)

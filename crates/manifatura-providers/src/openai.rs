@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::acc::{Acc, Block};
+use crate::cache::CacheTtl;
 use crate::compat::{Compat, EffortParam, MaxTokensField, ReasoningReplay};
 use crate::http::{self, SendError};
 use crate::sse::{self, ReadEnd};
@@ -29,12 +30,6 @@ pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 /// OpenRouter's base URL.
 pub const OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
-/// The context window of a listed model whose server does not say.
-pub const DEFAULT_CONTEXT_WINDOW: u32 = 200_000;
-
-/// The most output assumed for a listed model whose server does not say.
-pub const DEFAULT_MAX_OUTPUT: u32 = 32_000;
-
 /// A provider for the OpenAI chat completions API, and servers compatible with it (OpenRouter,
 /// llama.cpp, vLLM, hosted APIs).
 #[derive(Clone)]
@@ -43,6 +38,7 @@ pub struct OpenAi {
     base: String,
     compat: Compat,
     headers: Vec<(String, String)>,
+    http: http::Http,
     /// What the last listing said, by model id.
     listed: Arc<RwLock<HashMap<String, ModelInfo>>>,
 }
@@ -81,6 +77,7 @@ impl OpenAi {
             base: base_url.into().trim_end_matches('/').to_string(),
             compat: Compat::default(),
             headers: Vec::new(),
+            http: http::Http::default(),
             listed: Arc::default(),
         }
     }
@@ -103,6 +100,20 @@ impl OpenAi {
         self
     }
 
+    /// How long to wait for a connection to the server. Unset, there is no limit.
+    pub fn connect_timeout(mut self, wait: std::time::Duration) -> Self {
+        self.http.connect_timeout(wait);
+        self
+    }
+
+    /// How long to wait for each read of a response, so a stream that stalls fails while a
+    /// long one that keeps arriving doesn't. Unset, there is no limit: a stalled call waits
+    /// until it is aborted.
+    pub fn read_timeout(mut self, wait: std::time::Duration) -> Self {
+        self.http.read_timeout(wait);
+        self
+    }
+
     /// Adds a header to every request.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
@@ -122,7 +133,7 @@ impl OpenAi {
 
     /// The server's `/models`, and llama.cpp's context size when it lists none.
     async fn list(&self) -> Result<Vec<ModelInfo>, ProviderError> {
-        let client = http::client();
+        let client = self.http.client();
         let get = |url: String| {
             let client = client.clone();
             async move {
@@ -177,23 +188,20 @@ fn context_of(m: &Value) -> Option<u32> {
 /// A model from a `/models` listing, with what it says of the model.
 fn listed(m: &Value, served_context: Option<u32>) -> Option<ModelInfo> {
     let id = m["id"].as_str().filter(|id| !id.is_empty())?;
-    let context = context_of(m)
-        .or(served_context)
-        .unwrap_or(DEFAULT_CONTEXT_WINDOW);
-    let output = m["top_provider"]["max_completion_tokens"]
-        .as_u64()
-        .map(|n| n as u32)
-        .unwrap_or_else(|| (context / 4).clamp(1_024, DEFAULT_MAX_OUTPUT));
     let name = m["name"].as_str().unwrap_or_else(|| file_name(id));
     let images = m["architecture"]["input_modalities"]
         .as_array()
         .is_some_and(|ms| ms.iter().any(|x| x == "image"));
-    Some(
-        ModelInfo::new(id, context, output)
-            .name(name)
-            .reasoning(reasoning_of(m))
-            .images(images),
-    )
+    let mut info = ModelInfo::new(id)
+        .name(name)
+        .reasoning(reasoning_of(m))
+        .images(images);
+    // What the server doesn't say stays unknown.
+    info.context_window = context_of(m).or(served_context);
+    info.max_output = m["top_provider"]["max_completion_tokens"]
+        .as_u64()
+        .map(|n| n as u32);
+    Some(info)
 }
 
 /// llama-server names a model by its file unless started with `--alias`: its name is the file's.
@@ -260,7 +268,7 @@ pub(crate) fn body(req: &ModelRequest, compat: &Compat) -> Value {
         push_message(&mut msgs, m, compat.replay);
     }
     if compat.cache.applies(&req.model) {
-        mark_cache(&mut msgs);
+        mark_cache(&mut msgs, CacheTtl::marker(compat.cache_ttl));
     }
     let mut b = json!({
         "model": req.model,
@@ -300,7 +308,7 @@ pub(crate) fn body(req: &ModelRequest, compat: &Compat) -> Value {
 
 /// Marks the system prompt and the latest message with a text part for the cache: the prompt
 /// stays the same, and the marker on the latest message moves forward each turn.
-fn mark_cache(msgs: &mut [Value]) {
+fn mark_cache(msgs: &mut [Value], marker: Value) {
     let mark = |m: &mut Value| {
         let parts = match m["content"].take() {
             Value::String(text) if !text.is_empty() => json!([{ "type": "text", "text": text }]),
@@ -313,7 +321,7 @@ fn mark_cache(msgs: &mut [Value]) {
         m["content"] = parts;
         match m["content"].as_array_mut().and_then(|p| p.last_mut()) {
             Some(last) => {
-                last["cache_control"] = json!({ "type": "ephemeral" });
+                last["cache_control"] = marker.clone();
                 true
             }
             None => false,
@@ -463,7 +471,7 @@ impl OpenAi {
     async fn run(self, req: ModelRequest, abort: Abort, tx: mpsc::Sender<StreamEvent>) {
         let body = body(&req, &self.compat).to_string();
         let url = format!("{}/chat/completions", self.base);
-        let client = http::client();
+        let client = self.http.client();
         let resp = http::send(
             || {
                 self.request(
@@ -712,6 +720,11 @@ mod tests {
             json!({ "type": "text", "text": "again", "cache_control": { "type": "ephemeral" } })
         );
         assert!(msgs[1]["content"].is_string());
+        let ttl = body(&req, &Compat::openrouter().cache_ttl(CacheTtl::OneHour));
+        assert_eq!(
+            ttl["messages"][0]["content"][0]["cache_control"],
+            json!({ "type": "ephemeral", "ttl": "1h" })
+        );
         // Other models cache by themselves.
         let mut other = req.clone();
         other.model = "openai/gpt-x".into();
@@ -746,7 +759,7 @@ mod tests {
     }
 
     #[test]
-    fn a_listing_says_what_it_knows_and_the_rest_is_filled_in() {
+    fn a_listing_says_what_it_knows_and_the_rest_stays_unknown() {
         let openrouter = json!({
             "id": "anthropic/claude-x", "name": "Claude X", "context_length": 1_000_000,
             "top_provider": { "max_completion_tokens": 128_000 },
@@ -757,7 +770,7 @@ mod tests {
         let m = listed(&openrouter, None).unwrap();
         assert_eq!(
             (m.context_window, m.max_output, m.images),
-            (1_000_000, 128_000, true)
+            (Some(1_000_000), Some(128_000), true)
         );
         assert_eq!(m.name, "Claude X");
         assert_eq!(
@@ -777,16 +790,13 @@ mod tests {
         let m = listed(&llama, Some(16_384)).unwrap();
         assert_eq!(
             (m.name.as_str(), m.context_window, m.max_output),
-            ("Qwen3.5-9B-Q4_K_M", 16_384, 4_096)
+            ("Qwen3.5-9B-Q4_K_M", Some(16_384), None)
         );
         assert_eq!(m.reasoning, Reasoning::Unknown);
         let vllm = json!({ "id": "qwen", "max_model_len": 32_768 });
-        assert_eq!(listed(&vllm, None).unwrap().context_window, 32_768);
+        assert_eq!(listed(&vllm, None).unwrap().context_window, Some(32_768));
         let bare = listed(&json!({ "id": "z" }), None).unwrap();
-        assert_eq!(
-            (bare.context_window, bare.max_output),
-            (DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT)
-        );
+        assert_eq!((bare.context_window, bare.max_output), (None, None));
         assert!(listed(&json!({ "name": "no id" }), None).is_none());
     }
 }

@@ -42,7 +42,7 @@ models.configure("vllm", &config)?;
 
 `api` is `openai` (Chat Completions), `openrouter`, or `anthropic` (with the `providers-anthropic` feature; it needs a key). A config sets `headers`, and `compat` for how a server differs from OpenAI's API (below). `models` says what is known of each model over what the server says, as `Models::set_override` does in code: `name`, `context_window`, `max_output`, `reasoning` (`"none"`, `"unknown"` or `{ efforts = [...] }`) and `images`.
 
-The context window is what the loop reports in events and what `kit::compaction::auto` measures against. A provider's model list gives it where the server says (below). The registry assumes 8,192 tokens for `llamacpp` until its listing is read: set a server's real window (llama.cpp's `-c`) with `context_window` or `Models::set_override`.
+The context window is what the loop reports in events and what `kit::compaction::auto` measures against. A provider's model list gives it where the server says (below). Nothing is assumed: a limit nobody gave is `None` in `ModelInfo`, and an override (`context_window`, `max_output`, or `Models::set_override`) gives it for a server that doesn't say. An override names a model the provider knows nothing of, too.
 
 ### OpenAI-compatible servers and `Compat`
 
@@ -54,10 +54,11 @@ Servers that speak Chat Completions differ in small ways. `compat::Compat` write
 | `effort` | `reasoning_effort` (default: `"reasoning_effort": "high"`), `object` (`"reasoning": {"effort": "high"}`), or `omit` |
 | `replay` | `none` (default), or `details`: the `reasoning_details` the server streamed go back unchanged on their assistant message, which OpenRouter needs to keep a model's reasoning across tool calls |
 | `cache` | `none` (default), `all`, or `{ for_models = ["anthropic/"] }`: `cache_control` markers on the system prompt and the latest message, for models that cache only with them |
+| `cache_ttl` | `"5m"` or `"1h"`: how long marked prompts stay cached; unset, the server's default |
 
 `OpenAi::new(key)` uses `Compat::openai()`, and `OpenAi::openrouter(key)` uses `Compat::openrouter()`: effort as an object, reasoning details sent back, and cache markers for `anthropic/` models.
 
-`Provider::models` on an `OpenAi` reads the server's `/models`. It takes what the listing says of each model: OpenRouter's name, context length, output limit, input modalities and reasoning levels (`none` is a level only where reasoning is not mandatory), vLLM's `max_model_len`, and llama.cpp's context size from its `/props`. A model named by its `.gguf` file is named by the file. What the server does not say is filled in: a 200,000-token window, a quarter of it (at most 32,000) for output, and reasoning levels unknown. The listing is kept, and `model_info` answers from it.
+`Provider::models` on an `OpenAi` reads the server's `/models`. It takes what the listing says of each model: OpenRouter's name, context length, output limit, input modalities and reasoning levels (`none` is a level only where reasoning is not mandatory), vLLM's `max_model_len`, and llama.cpp's context size from its `/props`. A model named by its `.gguf` file is named by the file. What the server does not say stays unknown: no window or output limit (`None`), and reasoning levels `Unknown`. The listing is kept, and `model_info` answers from it.
 
 ## What a model is and can do
 
@@ -101,6 +102,8 @@ use manifatura::providers::responses::Responses;
 let provider = Responses::new("https://api.openai.com/v1").key(openai_key);
 ```
 
+The request asks for what the app set, and nothing else. `Responses::reasoning_summary(ReasoningSummary::Auto)` (or `Concise`, `Detailed`) asks the model to summarise its reasoning, streamed as `ReasoningDelta`; unset, it writes none. Whether the model may call several tools at once is the API's default.
+
 The `auth` feature (the `manifatura-auth` crate) adds sign-ins that supply those credentials. `auth::openai::SignIn` is OpenAI's Sign in with ChatGPT, so an agent's requests run on the user's ChatGPT plan rather than an API key. The app registers itself on the first sign-in, the browser returns to a callback on `127.0.0.1`, and the tokens are kept in one owner-only file per app:
 
 ```rust
@@ -131,17 +134,17 @@ let models = Models::new()
     .with_default("anthropic/claude-opus-5-5");
 ```
 
-Prompt caching is on. Each request marks three cache breakpoints: the last tool, the system prompt and the last block of the latest message. The next request reads everything up to its previous last message from the cache, so a long session pays full price only for what is new. `Usage::cache_read` and `Usage::cache_write` say how many input tokens the cache served and stored. `Anthropic::cache(false)` turns the breakpoints off.
+Prompt caching is off until the app turns it on, and without it Anthropic's API caches nothing: an app that sends the same prompt again, as every multi-turn session does, wants `Anthropic::cache(true)` (`cache = true` in a config). Each request then marks three cache breakpoints: the last tool, the system prompt and the last block of the latest message. The next request reads everything up to its previous last message from the cache, so a long session pays full price only for what is new. `Anthropic::cache_ttl(CacheTtl::OneHour)` keeps them an hour rather than the API's five minutes, at a higher price to write. `Usage::cache_read` and `Usage::cache_write` say how many input tokens the cache served and stored.
 
 The request's `reasoning` sets the thinking. With none, the request asks for nothing and the model thinks at its default. An effort turns on adaptive thinking at that effort, with a summary of the reasoning streamed as `ReasoningDelta`. `anthropic::model_info` says which efforts each current model takes: Claude Opus 5.5 and the Fable and Mythos models cannot turn thinking off, so the registry refuses `Effort::Off` for them before sending; Claude Sonnet 5.5 takes it as thinking `between_tools`. Thinking blocks keep their signature, or a redacted block its data, and go back unchanged on later requests to the same model.
 
 An effort changed mid-session goes as a per-message effort, a `role: "system"` message with `output_config.effort`, on the models that take one (Claude Fable 5.1 and 5.2, Mythos 5.1 and 5.2, Opus 5 and 5.5, Sonnet 5.5 and Haiku 5.5), with the beta header it needs. The request keeps asking for the effort the conversation started at, so the prompt cache holds and the thinking already sent stays valid. A change to or from no effort, or `Off`, and a model without per-message effort, ask for the effort in force instead, which starts the cache again.
 
-`Provider::models` lists the API's `/v1/models`, with the efforts `model_info` knows of each. A request with no output limit asks for 32,000 tokens (`anthropic::DEFAULT_MAX_TOKENS`). `Anthropic::header` adds a header to every request, such as `anthropic-beta`, and `Anthropic::base_url` points it at a proxy. When the model declines to answer (`refusal`), the call ends with `StopReason::Error`, kind `Other`.
+`Provider::models` lists the API's `/v1/models`, with the efforts `model_info` knows of each. The API requires an output limit: a request with none asks for the most the model can write (its `max_output`), and when that is unknown too, the call fails before it is sent, with `ErrorKind::InvalidRequest`. `Anthropic::header` adds a header to every request, such as `anthropic-beta`, and `Anthropic::base_url` points it at a proxy. When the model declines to answer (`refusal`), the call ends with `StopReason::Error`, kind `Other`.
 
 ## Errors
 
-A failed model call reaches a `ModelError` hook, then, if no hook retries it, fails the turn with `Error::Model`. Its `kind` says what happened: `ContextOverflow`, `Auth`, `RateLimited`, `Server`, `Network`, `InvalidRequest`, `OutputLimit` or `Other`. `OutputLimit` is a reply that reached the output token limit in the middle of a tool call: the call is incomplete, so nothing of the reply runs or is recorded, and a hook may raise `max_tokens` in a `Request` hook and retry. A reply cut off in its text finishes the turn as it is. The providers send each request once and retry nothing: whether to try again is the app's, in a hook. A retry is a model call like any other: it goes through the `Step` hooks again, so `kit::max_steps` counts it, and a hook that always retries ends at that limit. When the provider asked for a wait (`retry-after`), the error carries it as `retry_after`:
+A failed model call reaches a `ModelError` hook, then, if no hook retries it, fails the turn with `Error::Model`. Its `kind` says what happened: `ContextOverflow`, `Auth`, `RateLimited`, `Server`, `Network`, `InvalidRequest`, `OutputLimit` or `Other`. `OutputLimit` is a reply that reached the output token limit in the middle of a tool call: the call is incomplete, so nothing of the reply runs or is recorded, and a hook may raise `max_tokens` in a `Request` hook and retry. A reply cut off in its text finishes the turn as it is. The providers send each request once and retry nothing: whether to try again is the app's, in a hook. They wait as long as it takes, too, unless the app sets a limit: `connect_timeout` and `read_timeout` on a provider (`connect_timeout_ms` and `read_timeout_ms` in its config), where a read timeout ends a stream that stalls but not one that keeps arriving. Without them, a stalled call waits until the turn is aborted. A retry is a model call like any other: it goes through the `Step` hooks again, so `kit::max_steps` counts it, and a hook that always retries ends at that limit. When the provider asked for a wait (`retry-after`), the error carries it as `retry_after`:
 
 ```rust
 let agent = Agent::new("…").on(|e: hook::ModelError, _cx| async move {
@@ -190,7 +193,7 @@ impl Provider for Echo {
     }
 
     fn model_info(&self, model: &str) -> Option<ModelInfo> {
-        Some(ModelInfo::new(model, 8_192, 1_024).name("Echo").reasoning(Reasoning::None))
+        Some(ModelInfo::new(model).context_window(8_192).max_output(1_024).name("Echo").reasoning(Reasoning::None))
     }
 }
 ```

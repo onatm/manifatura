@@ -118,9 +118,10 @@ pub struct TtySize {
     pub cols: u16,
 }
 
-impl Default for TtySize {
-    fn default() -> Self {
-        Self { rows: 24, cols: 80 }
+impl TtySize {
+    /// A terminal of `rows` by `cols`.
+    pub fn new(rows: u16, cols: u16) -> Self {
+        Self { rows, cols }
     }
 }
 

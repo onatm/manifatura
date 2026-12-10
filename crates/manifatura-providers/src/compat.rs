@@ -6,6 +6,8 @@
 
 use serde::Deserialize;
 
+pub use crate::cache::CacheTtl;
+
 /// How a server differs from OpenAI's Chat Completions.
 ///
 /// ```
@@ -30,6 +32,8 @@ pub struct Compat {
     pub replay: ReasoningReplay,
     /// Where prompt-cache markers go.
     pub cache: CacheMarkers,
+    /// How long marked prompts stay cached; the server's own default when `None`.
+    pub cache_ttl: Option<CacheTtl>,
 }
 
 impl Compat {
@@ -68,6 +72,12 @@ impl Compat {
     /// Where prompt-cache markers go.
     pub fn cache(mut self, cache: CacheMarkers) -> Self {
         self.cache = cache;
+        self
+    }
+
+    /// How long marked prompts stay cached.
+    pub fn cache_ttl(mut self, ttl: CacheTtl) -> Self {
+        self.cache_ttl = Some(ttl);
         self
     }
 }

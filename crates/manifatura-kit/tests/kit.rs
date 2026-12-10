@@ -61,7 +61,12 @@ async fn summarizer_sends_a_transcript_with_the_focus() {
     // A model that cannot stop reasoning summarises at its least.
     let efforts = Reasoning::Efforts(vec![Effort::Low, Effort::High]);
     let p = ScriptedProvider::new()
-        .model(ModelInfo::new("scripted", 100_000, 8_000).reasoning(efforts))
+        .model(
+            ModelInfo::new("scripted")
+                .context_window(100_000)
+                .max_output(8_000)
+                .reasoning(efforts),
+        )
         .text("1")
         .text("2")
         .with(|req| {

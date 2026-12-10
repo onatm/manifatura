@@ -11,6 +11,8 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 #### Breaking
 
+- `TtySize` has no `Default` (24 × 80) in core: `TtySize::new(rows, cols)` gives a size, and `manifatura-tools` starts its terminals at `exec::DEFAULT_TTY`.
+- `ModelInfo::context_window` and `max_output` are `Option<u32>`: `None` when nobody said. `ModelInfo::new(id)` takes the id alone; `.context_window(n)` and `.max_output(n)` set what is known.
 - The test helpers left core for their own crate, `manifatura-testing`, and core's `testing` feature is gone. `manifatura::testing`, with the umbrella's `testing` feature, works as before; a crate that used `manifatura-core`'s feature depends on `manifatura-testing` instead.
 - `ProviderError` is `#[non_exhaustive]`, built with `ProviderError::new(kind, message)`, and carries `retry_after`, the wait the provider asked for before another try.
 - `Session::follow_up` and `HookCx::follow_up` are removed. A message for after the current work is a `prompt`, which queues the next turn; a hook that keeps the turn going returns `Next::Continue`.
@@ -71,8 +73,19 @@ New: the test helpers, moved out of `manifatura-core`.
 
 #### Breaking
 
+- `Anthropic` marks no cache breakpoints unless `cache(true)` is set (`cache = true` in `ProviderConfig`). Without them Anthropic's API caches nothing.
+- The Responses API asks for no reasoning summary unless `Responses::reasoning_summary` is set, and no longer sends `parallel_tool_calls`; the API's default applies.
+- The providers set no HTTP timeouts of their own: 15 s to connect and 180 s between reads are gone. `connect_timeout` and `read_timeout` on `OpenAi`, `Responses` and `Anthropic` (`connect_timeout_ms` and `read_timeout_ms` in `ProviderConfig`) set them; unset, a stalled call waits until it is aborted.
+- The providers invent no model limits. A listed model whose server doesn't give its window or output limit has `None`, not a 200,000-token window and a quarter of it for output; `openai::DEFAULT_CONTEXT_WINDOW` and `DEFAULT_MAX_OUTPUT` are removed. An override or a `ProviderConfig` with a window and no output limit no longer gets a quarter of the window as its output.
+- `providers::catalog`, which assumed 8,192 tokens for any `llamacpp` model, is removed. A model the provider doesn't know and no override names is unknown (`model_info` gives `None`).
+- An Anthropic request with no `max_tokens` asks for the model's `max_output`, and fails before it is sent with `ErrorKind::InvalidRequest` when that is unknown too. `anthropic::DEFAULT_MAX_TOKENS` (32,000) is removed.
 - An error tool result goes to Chat Completions and the Responses API as it is, without the `Error: ` the providers put in front of it. Those APIs have no error mark, so an app that wants the model to read a failure as one words it in its `ToolResult` hook.
 - The providers send each request once and retry nothing; retrying is the app's, in a `ModelError` hook such as `kit::retry()`. A `retry-after` the API sent is reported as `ProviderError::retry_after`, and a 408 is a `Network` failure.
+
+#### Added
+
+- `CacheTtl` and `cache_ttl` on `Anthropic`, `Compat` and `ProviderConfig`: how long marked prompts stay cached, sent only when set.
+- `ReasoningSummary` and `Responses::reasoning_summary`.
 
 ### manifatura-kit
 

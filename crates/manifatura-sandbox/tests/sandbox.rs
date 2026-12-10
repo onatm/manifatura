@@ -257,7 +257,7 @@ async fn terminals_work_in_the_sandbox() {
             ],
             stdout: out.clone(),
             stderr: out.clone(),
-            tty: Some(TtySize::default()),
+            tty: Some(TtySize::new(24, 80)),
             ..Default::default()
         })
         .await

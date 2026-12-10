@@ -16,6 +16,7 @@
 mod acc;
 #[cfg(feature = "anthropic")]
 pub mod anthropic;
+pub mod cache;
 #[cfg(feature = "openai")]
 pub mod compat;
 mod http;
@@ -39,12 +40,13 @@ use serde::Deserialize;
 
 #[cfg(feature = "anthropic")]
 pub use anthropic::Anthropic;
+pub use cache::CacheTtl;
 #[cfg(feature = "openai")]
 pub use compat::Compat;
 #[cfg(feature = "openai")]
 pub use openai::OpenAi;
 #[cfg(feature = "responses")]
-pub use responses::Responses;
+pub use responses::{ReasoningSummary, Responses};
 
 /// A provider could not be set up: its key's variable is unset, its API is not compiled in, or
 /// `MANIFATURA_MODEL` names no registered provider.
@@ -70,8 +72,7 @@ pub struct ModelOverride {
     pub name: Option<String>,
     /// Input plus output tokens the model accepts.
     pub context_window: Option<u32>,
-    /// The largest output the model produces; a quarter of the window (at least 1,024) when
-    /// only the window is known.
+    /// The largest output the model produces.
     pub max_output: Option<u32>,
     /// The reasoning levels it takes.
     pub reasoning: Option<Reasoning>,
@@ -116,26 +117,21 @@ impl ModelOverride {
     }
 
     /// `known` with what is set here over it; a model known only from here when `known` is
-    /// `None` and a window is set.
-    fn apply(&self, id: &str, known: Option<ModelInfo>) -> Option<ModelInfo> {
-        let mut info = match known {
-            Some(info) => info,
-            None => {
-                let window = self.context_window?;
-                ModelInfo::new(id, window, (window / 4).max(1_024))
-            }
-        };
+    /// `None`.
+    fn apply(&self, id: &str, known: Option<ModelInfo>) -> ModelInfo {
+        let mut info = known.unwrap_or_else(|| ModelInfo::new(id));
         if let Some(name) = &self.name {
             info.name = name.clone();
         }
         if let Some(window) = self.context_window {
-            info.context_window = window;
+            info.context_window = Some(window);
+            // An output limit from elsewhere can't be larger than the window set here.
             if self.max_output.is_none() {
-                info.max_output = info.max_output.min(window);
+                info.max_output = info.max_output.map(|out| out.min(window));
             }
         }
-        if let Some(n) = self.max_output {
-            info.max_output = n;
+        if self.max_output.is_some() {
+            info.max_output = self.max_output;
         }
         if let Some(r) = &self.reasoning {
             info.reasoning = r.clone();
@@ -143,7 +139,7 @@ impl ModelOverride {
         if let Some(images) = self.images {
             info.images = images;
         }
-        Some(info)
+        info
     }
 }
 
@@ -276,7 +272,7 @@ impl Models {
         };
         let mut info = known;
         for o in [find(provider), find(spec)].into_iter().flatten() {
-            info = o.apply(spec, info);
+            info = Some(o.apply(spec, info));
         }
         let mut info = info?;
         info.id = spec.to_string();
@@ -326,8 +322,7 @@ impl Provider for Models {
     fn model_info(&self, spec: &str) -> Option<ModelInfo> {
         let known = self
             .resolve(spec)
-            .and_then(|(p, model)| p.model_info(&model))
-            .or_else(|| catalog(spec));
+            .and_then(|(p, model)| p.model_info(&model));
         self.overlay(spec, known)
     }
 
@@ -341,15 +336,6 @@ impl Provider for Models {
             }
             Ok(all)
         })
-    }
-}
-
-/// Default limits by provider: llama.cpp is assumed small (its `-c`), so set `context_window`
-/// for it explicitly. Anything else gets `None` and the runtime's default.
-pub fn catalog(spec: &str) -> Option<ModelInfo> {
-    match spec.split_once('/')?.0 {
-        "llamacpp" => Some(ModelInfo::new(spec, 8_192, 4_096)),
-        _ => None,
     }
 }
 
@@ -379,6 +365,8 @@ pub enum Api {
 /// base_url = "http://gpu-box:8000/v1"
 /// compat = { effort = "omit" }
 /// context_window = 32768
+/// connect_timeout_ms = 15000
+/// read_timeout_ms = 180000
 ///
 /// [gpu.models."qwen3.5-32b"]
 /// reasoning = { efforts = ["low", "medium", "high"] }
@@ -398,12 +386,22 @@ pub struct ProviderConfig {
     /// Headers sent with every request.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    /// How long to wait for a connection, in milliseconds; no limit when `None`.
+    pub connect_timeout_ms: Option<u64>,
+    /// How long to wait for each read of a response, in milliseconds; no limit when `None`.
+    pub read_timeout_ms: Option<u64>,
+    /// Anthropic: whether to mark prompts for its cache. Off by default; an OpenAI-compatible
+    /// server sets its markers in `compat`.
+    #[serde(default)]
+    pub cache: bool,
+    /// How long marked prompts stay cached (`"5m"`, `"1h"`); the API's default when `None`.
+    pub cache_ttl: Option<CacheTtl>,
     /// How the server differs from OpenAI's API; the API's own when `None`.
     #[cfg(feature = "openai")]
     pub compat: Option<Compat>,
     /// The context window of the provider's models, e.g. the `-c` of a llama.cpp server.
     pub context_window: Option<u32>,
-    /// The output limit of its models; a quarter of the window (at least 1,024) when `None`.
+    /// The output limit of its models.
     pub max_output: Option<u32>,
     /// What is known of its models, by model id, over what the provider says.
     #[serde(default)]
@@ -419,6 +417,10 @@ impl ProviderConfig {
             api_key: None,
             api_key_env: None,
             headers: BTreeMap::new(),
+            connect_timeout_ms: None,
+            read_timeout_ms: None,
+            cache: false,
+            cache_ttl: None,
             #[cfg(feature = "openai")]
             compat: None,
             context_window: None,
@@ -454,13 +456,23 @@ impl Models {
                     Api::OpenRouter => (openai::OPENROUTER_BASE_URL, Compat::openrouter()),
                     _ => (openai::DEFAULT_BASE_URL, Compat::default()),
                 };
-                let mut p = OpenAi::compatible(cfg.base_url.as_deref().unwrap_or(url))
-                    .compat(cfg.compat.clone().unwrap_or(compat));
+                let mut compat = cfg.compat.clone().unwrap_or(compat);
+                if let Some(ttl) = cfg.cache_ttl {
+                    compat = compat.cache_ttl(ttl);
+                }
+                let mut p =
+                    OpenAi::compatible(cfg.base_url.as_deref().unwrap_or(url)).compat(compat);
                 if let Some(k) = key {
                     p = p.key(k);
                 }
                 for (h, v) in &cfg.headers {
                     p = p.header(h, v);
+                }
+                if let Some(ms) = cfg.connect_timeout_ms {
+                    p = p.connect_timeout(std::time::Duration::from_millis(ms));
+                }
+                if let Some(ms) = cfg.read_timeout_ms {
+                    p = p.read_timeout(std::time::Duration::from_millis(ms));
                 }
                 self.set(name, p);
                 Ok(())
@@ -472,12 +484,21 @@ impl Models {
                         "provider `{name}`: Anthropic's API needs api_key or api_key_env"
                     ))
                 })?;
-                let mut p = Anthropic::new(key);
+                let mut p = Anthropic::new(key).cache(cfg.cache);
+                if let Some(ttl) = cfg.cache_ttl {
+                    p = p.cache_ttl(ttl);
+                }
                 if let Some(url) = &cfg.base_url {
                     p = p.base_url(url);
                 }
                 for (h, v) in &cfg.headers {
                     p = p.header(h, v);
+                }
+                if let Some(ms) = cfg.connect_timeout_ms {
+                    p = p.connect_timeout(std::time::Duration::from_millis(ms));
+                }
+                if let Some(ms) = cfg.read_timeout_ms {
+                    p = p.read_timeout(std::time::Duration::from_millis(ms));
                 }
                 self.set(name, p);
                 Ok(())
@@ -491,9 +512,7 @@ impl Models {
         if cfg.context_window.is_some() || cfg.max_output.is_some() {
             let mut o = ModelOverride::new();
             o.context_window = cfg.context_window;
-            o.max_output = cfg
-                .max_output
-                .or(cfg.context_window.map(|w| (w / 4).max(1_024)));
+            o.max_output = cfg.max_output;
             self.set_override(name, o);
         }
         for (model, o) in &cfg.models {
