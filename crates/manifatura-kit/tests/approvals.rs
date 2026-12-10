@@ -109,3 +109,86 @@ fn a_tool_call_is_an_action_named_by_its_tool() {
     assert_eq!(action.call_id.as_deref(), Some("c1"));
     assert!(action.is_call() && action.grants.is_empty());
 }
+
+fn ask_in(approvals: &Approvals, session: &str) -> tokio::task::JoinHandle<Answer> {
+    let (a, r) = (
+        approvals.clone(),
+        Request::new(SessionId::from(session), request().action),
+    );
+    tokio::spawn(async move { a.ask(r, &Abort::new()).await })
+}
+
+/// Waits until `n` requests are pending.
+async fn until_pending(approvals: &Approvals, n: usize) {
+    while approvals.pending().len() < n {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn watch_gives_the_requests_in_the_order_asked_and_what_follows() {
+    let approvals = Approvals::new();
+    let mut asks = Vec::new();
+    for s in ["a", "b", "c", "d", "e"] {
+        asks.push(ask_in(&approvals, s));
+        until_pending(&approvals, asks.len()).await;
+    }
+    let (now, mut events) = approvals.watch();
+    let sessions: Vec<&str> = now.iter().map(|r| r.session.as_str()).collect();
+    assert_eq!(sessions, ["a", "b", "c", "d", "e"]);
+    assert!(now.iter().all(|r| r.asked_ms > 0 && r.root == r.session));
+    assert!(approvals.answer(&now[2].id, Answer::Allow));
+    let ApprovalEvent::Answered { id, .. } = events.recv().await.unwrap() else {
+        panic!("expected an answer")
+    };
+    assert_eq!(id, now[2].id);
+    assert!(events.try_recv().is_err(), "nothing from before the watch");
+    for a in asks {
+        a.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_request_whose_asker_goes_away_is_cancelled() {
+    let approvals = Approvals::new();
+    let asking = ask_in(&approvals, "s");
+    until_pending(&approvals, 1).await;
+    let (now, mut events) = approvals.watch();
+    asking.abort();
+    let _ = asking.await;
+    assert!(matches!(
+        events.recv().await.unwrap(),
+        ApprovalEvent::Cancelled { id, .. } if id == now[0].id
+    ));
+    assert!(approvals.pending().is_empty());
+    assert!(!approvals.answer(&now[0].id, Answer::Allow));
+}
+
+#[tokio::test]
+async fn a_subagents_request_names_its_root() {
+    use manifatura_core::{Agent, Runtime};
+    use manifatura_testing::ScriptedProvider;
+
+    let approvals = Approvals::new();
+    let p = ScriptedProvider::new()
+        .call("exec_command", json!({}))
+        .text("done");
+    let rt = Runtime::builder().provider(p).build();
+    let parent = rt.session(&Agent::new("x"), SessionId::from("root"));
+    let tool = manifatura_core::Tool::new("exec_command", "runs")
+        .run_json(json!({"type":"object"}), |_, _| async { Ok("ran") });
+    let agent = Agent::new("child")
+        .name("child")
+        .tool(tool)
+        .hooks(approvals.approve_by(|_| true, manifatura_kit::call_scope));
+    let child = parent.child(&agent).await.unwrap();
+    let (_, mut events) = approvals.watch();
+    let turn = child.prompt("go").await.unwrap();
+    let ApprovalEvent::Requested(r) = events.recv().await.unwrap() else {
+        panic!("expected a request")
+    };
+    assert_eq!(&r.session, child.id());
+    assert_eq!(r.root.as_str(), "root");
+    approvals.answer(&r.id, Answer::Allow);
+    turn.wait().await.unwrap();
+}

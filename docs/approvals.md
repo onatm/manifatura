@@ -16,12 +16,13 @@ let agent = Agent::new("…")
     .hooks(exec.hooks())
     .hooks(approvals.approve_by(|_| true, kit::call_scope));
 
-// In a client:
-let mut events = approvals.subscribe();
-for r in approvals.pending() { show(&r); }   // what was asked before it connected
+// In a client: what waits now, and what happens from that moment, with nothing missed or
+// seen twice. After falling behind the events (`Lagged`), call `watch` again.
+let (pending, mut events) = approvals.watch();
+for r in pending { show(&r); }
 while let Ok(e) = events.recv().await {
     match e {
-        ApprovalEvent::Requested(r) => show(&r),
+        ApprovalEvent::Requested(r) => show(&r),   // replaces a request with the same id
         ApprovalEvent::Answered { id, .. } | ApprovalEvent::Cancelled { id, .. } => hide(&id),
         _ => {}
     }
@@ -29,7 +30,7 @@ while let Ok(e) = events.recv().await {
 approvals.answer(&id, Answer::Allow); // when the person chooses
 ```
 
-A `Request` carries the session, the `Action` asked about, its `scope` (what "always" allows for the rest of the session), an optional `reason` (why it asks), the `grants` it offers (what "allow and remember" keeps beyond the session) and its `places` (where it may be kept, to choose from; empty when there is one). An `Action` is a tool call (`Action::from(&call)`, with its `call_id`) or one the app names (`Action::new("connect", input)`), with an optional `summary` to show and the `grants` the code asking proposes, such as the host. The answers:
+A `Request` carries the session, its `root` (the top-level session, when a [subagent](child-agents.md) asks: a client showing a task filters on it), when it was `asked_ms`, the `Action` asked about, its `scope` (what "always" allows for the rest of the session), an optional `reason` (why it asks), the `grants` it offers (what "allow and remember" keeps beyond the session) and its `places` (where it may be kept, to choose from; empty when there is one). An `Action` is a tool call (`Action::from(&call)`, with its `call_id`) or one the app names (`Action::new("connect", input)`), with an optional `summary` to show and the `grants` the code asking proposes, such as the host. The answers:
 
 | Answer | Means |
 | --- | --- |
@@ -39,7 +40,7 @@ A `Request` carries the session, the `Action` asked about, its `scope` (what "al
 | `AllowAndRememberIn(place)` | As `AllowAndRemember`, kept in the named one of the request's places. |
 | `Deny(reason)` | Refuse it; the reason goes back to the model. |
 
-When the turn is aborted, the request is cancelled and the call denied. Requests live in memory: a process that stops leaves none, and the turns that waited are interrupted. Each answer is recorded in the session as a custom `approval` record, which the model never sees. "Always" answers live in session state under `approval.`, which [subagents](child-agents.md#approvals-and-state) share with their parent.
+When the turn is aborted, or whatever asked goes away unanswered (its session closed, its call was dropped), the request is cancelled; an aborted call is denied. Requests live in memory: a process that stops leaves none, and the turns that waited are interrupted. Each answer is recorded in the session as a custom `approval` record, which the model never sees. "Always" answers live in session state under `approval.`, which [subagents](child-agents.md#approvals-and-state) share with their parent.
 
 ## Policy
 
