@@ -11,6 +11,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 #### Breaking
 
+- `TtySize` has no `Default` (24 × 80) in core: `TtySize::new(rows, cols)` gives a size, and `manifatura-tools` starts its terminals at `exec::DEFAULT_TTY`.
 - `ModelInfo::context_window` and `max_output` are `Option<u32>`: `None` when nobody said. `ModelInfo::new(id)` takes the id alone; `.context_window(n)` and `.max_output(n)` set what is known.
 - The test helpers left core for their own crate, `manifatura-testing`, and core's `testing` feature is gone. `manifatura::testing`, with the umbrella's `testing` feature, works as before; a crate that used `manifatura-core`'s feature depends on `manifatura-testing` instead.
 - `ProviderError` is `#[non_exhaustive]`, built with `ProviderError::new(kind, message)`, and carries `retry_after`, the wait the provider asked for before another try.

@@ -591,7 +591,7 @@ async fn exec_is_refused(env: Arc<dyn Env>) -> Outcome {
 
 async fn a_terminal_takes_input_and_prints_to_stdout(env: Arc<dyn Env>) -> Outcome {
     let mut s = spec(&*env, &["sh", "-c", "read x; echo \"got $x\""]);
-    s.tty = Some(TtySize::default());
+    s.tty = Some(TtySize::new(24, 80));
     let out = s.stdout.clone();
     let mut p = env.exec(s).await?;
     let mut input = p
@@ -609,7 +609,7 @@ async fn a_terminal_takes_input_and_prints_to_stdout(env: Arc<dyn Env>) -> Outco
 
 async fn a_tty_spec_is_refused(env: Arc<dyn Env>) -> Outcome {
     let mut s = spec(&*env, &["true"]);
-    s.tty = Some(TtySize::default());
+    s.tty = Some(TtySize::new(24, 80));
     ensure!(
         env.exec(s).await.is_err(),
         "an env without terminals ran a command in one"

@@ -37,6 +37,8 @@ use tokio::sync::{broadcast, mpsc, watch};
 pub const EXEC_TOOL: &str = "exec_command";
 /// The tool that writes to, polls or interrupts a running command.
 pub const STDIN_TOOL: &str = "write_stdin";
+/// The size of the terminal `exec_command` starts a command in, when it asks for one.
+pub const DEFAULT_TTY: TtySize = TtySize { rows: 24, cols: 80 };
 
 const DEFAULT_YIELD_MS: u64 = 10_000;
 const MIN_YIELD_MS: u64 = 250;
@@ -425,7 +427,7 @@ impl Exec {
                 stdin: None,
                 stdout: output.clone(),
                 stderr: output.clone(),
-                tty: tty.then(TtySize::default),
+                tty: tty.then_some(DEFAULT_TTY),
                 unsandboxed: escalated,
             })
             .await?;
