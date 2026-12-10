@@ -148,6 +148,12 @@ New: the test helpers, moved out of `manifatura-core`.
 
 - `Local`: a dropped `Process` stops its command and everything it started. Before, a command run with `exec` kept running, and a program from `spawn` left what it started.
 
+### manifatura-kit
+
+#### Added
+
+- `ContextFiles::nested(paths)`: hooks that find `AGENTS.md` files in the directories the agent reaches after the session starts, below the working directory or in another repository, and send each new one to the model once, as a note. The app names the paths each tool call touched. What was searched is kept in session state and forgotten after a compaction.
+
 ### rho
 
 - rho builds on manifatura 0.11. The session format started again in 0.9: sessions saved by a rho before that no longer open.
