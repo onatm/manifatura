@@ -55,6 +55,7 @@ Servers that speak Chat Completions differ in small ways. `compat::Compat` write
 | `replay` | `none` (default), or `details`: the `reasoning_details` the server streamed go back unchanged on their assistant message, which OpenRouter needs to keep a model's reasoning across tool calls |
 | `cache` | `none` (default), `all`, or `{ for_models = ["anthropic/"] }`: `cache_control` markers on the system prompt and the latest message, for models that cache only with them |
 | `cache_ttl` | `"5m"` or `"1h"`: how long marked prompts stay cached; unset, the server's default |
+| `provider_name` | the provider's name in its responses (`ModelCall::provider`), for a server other than the API's own: `groq`, `vllm`. At OpenAI's and OpenRouter's own URLs it is `openai` and `openrouter` |
 
 `OpenAi::new(key)` uses `Compat::openai()`, and `OpenAi::openrouter(key)` uses `Compat::openrouter()`: effort as an object, reasoning details sent back, and cache markers for `anthropic/` models.
 

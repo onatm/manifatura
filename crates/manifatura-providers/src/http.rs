@@ -143,9 +143,12 @@ pub(crate) fn classify(status: u16, body: &str) -> ProviderError {
     ProviderError::new(kind, format!("HTTP {status}: {body}"))
 }
 
-/// Runs `f` on a task and exposes what it sends as the provider stream. Dropping the stream
-/// stops the task at its next send.
-pub(crate) fn spawn_stream<F, Fut>(f: F) -> BoxStream<'static, StreamEvent>
+/// Runs `f` on a task and exposes what it sends as the provider stream, its response named as
+/// coming from `provider`. Dropping the stream stops the task at its next send.
+pub(crate) fn spawn_stream<F, Fut>(
+    provider: Option<String>,
+    f: F,
+) -> BoxStream<'static, StreamEvent>
 where
     F: FnOnce(mpsc::Sender<StreamEvent>) -> Fut,
     Fut: Future<Output = ()> + Send + 'static,
@@ -153,6 +156,13 @@ where
     let (tx, rx) = mpsc::channel(64);
     tokio::spawn(f(tx));
     futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (e, rx)) })
+        .map(move |e| match e {
+            StreamEvent::Done(mut r) => {
+                r.provider = provider.clone();
+                StreamEvent::Done(r)
+            }
+            e => e,
+        })
         .boxed()
 }
 

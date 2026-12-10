@@ -39,6 +39,8 @@ pub struct OpenAi {
     compat: Compat,
     headers: Vec<(String, String)>,
     http: http::Http,
+    /// The provider's name in its responses.
+    name: Option<String>,
     /// What the last listing said, by model id.
     listed: Arc<RwLock<HashMap<String, ModelInfo>>>,
 }
@@ -60,6 +62,7 @@ impl OpenAi {
         Self::compatible(DEFAULT_BASE_URL)
             .key(api_key)
             .compat(Compat::openai())
+            .name("openai")
     }
 
     /// OpenRouter, with its [`Compat::openrouter`]. To be credited on OpenRouter, add its
@@ -68,6 +71,7 @@ impl OpenAi {
         Self::compatible(OPENROUTER_BASE_URL)
             .key(api_key)
             .compat(Compat::openrouter())
+            .name("openrouter")
     }
 
     /// A compatible server without authentication, e.g. `http://localhost:8080/v1`.
@@ -78,8 +82,17 @@ impl OpenAi {
             compat: Compat::default(),
             headers: Vec::new(),
             http: http::Http::default(),
+            name: None,
             listed: Arc::default(),
         }
+    }
+
+    /// The provider's name, which its responses carry ([`Response::provider`]): `openai` and
+    /// `openrouter` for [`new`](Self::new) and [`openrouter`](Self::openrouter); none for a
+    /// compatible server until it is set, e.g. to `llamacpp` or `groq`.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
     }
 
     /// Sends `api_key` as a bearer token.
@@ -242,7 +255,9 @@ fn reasoning_of(m: &Value) -> Reasoning {
 impl Provider for OpenAi {
     fn stream(&self, req: ModelRequest, abort: Abort) -> BoxStream<'static, StreamEvent> {
         let this = self.clone();
-        http::spawn_stream(move |tx| async move { this.run(req, abort, tx).await })
+        http::spawn_stream(self.name.clone(), move |tx| async move {
+            this.run(req, abort, tx).await
+        })
     }
 
     fn model_info(&self, model: &str) -> Option<ModelInfo> {

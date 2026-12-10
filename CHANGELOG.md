@@ -11,6 +11,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 #### Breaking
 
+- `Response` and `ModelCall` carry `provider`, the name of the provider that answered (`openai`, `anthropic`, `llamacpp`), as OpenTelemetry's `gen_ai.provider.name` has it; `None` when the provider doesn't say. The loop copies it from the response to the call. Code that builds either with a struct literal needs the field.
 - `Event::MessageAppended`, `Custom` and `Compacted` carry `entry`, the entry they recorded, and `Custom` carries the `call_id` of the tool that wrote it. Code that builds these variants, or matches them without `..`, needs the new fields.
 - A prompt's turn sends `InputPlaced` after `TurnStarted`, and a note or custom record written between turns sends `MessageAppended` or `Custom`. Code that expects an exact sequence of events sees the new ones.
 - `TtySize` has no `Default` (24 × 80) in core: `TtySize::new(rows, cols)` gives a size, and `manifatura-tools` starts its terminals at `exec::DEFAULT_TTY`.
@@ -89,6 +90,7 @@ New: the test helpers, moved out of `manifatura-core`.
 
 #### Added
 
+- Responses name their provider: `anthropic`, `openai` for the Responses API and `OpenAi::new`, `openrouter` for `OpenAi::openrouter`. `OpenAi::name` names a compatible server (`from_env`'s llama.cpp server is `llamacpp`), and `ProviderConfig::provider_name` names a configured one; at OpenAI's or OpenRouter's own URL a config gets their names.
 - `CacheTtl` and `cache_ttl` on `Anthropic`, `Compat` and `ProviderConfig`: how long marked prompts stay cached, sent only when set.
 - `ReasoningSummary` and `Responses::reasoning_summary`.
 

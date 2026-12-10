@@ -23,6 +23,7 @@ impl Provider for Routed {
             "slow" => futures_util::stream::once(async move {
                 abort.aborted().await;
                 StreamEvent::Done(Response {
+                    provider: None,
                     message: Message::new(Role::Assistant, Vec::new()),
                     stop: StopReason::Aborted,
                     usage: Usage::default(),

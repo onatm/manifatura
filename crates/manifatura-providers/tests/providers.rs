@@ -243,6 +243,7 @@ async fn responses_api_key_routes_a_qualified_model_and_streams_a_tool_call() {
             .any(|e| matches!(e, StreamEvent::ToolCallStarted { name, .. } if name == "lookup"))
     );
     assert_eq!(response.stop, StopReason::ToolUse);
+    assert_eq!(response.provider.as_deref(), Some("openai"));
     assert_eq!(
         response.message.content[0],
         Content::ToolCall {
@@ -324,13 +325,14 @@ async fn models_routes_by_prefix() {
     ]);
     let (mock, url) = Mock::start(vec![ok]).await;
     let models = Models::new()
-        .with("llamacpp", OpenAi::compatible(url))
+        .with("llamacpp", OpenAi::compatible(url).name("llamacpp"))
         .with_default("llamacpp/qwen3");
     assert_eq!(models.default_model().as_deref(), Some("llamacpp/qwen3"));
     let mut req = request();
     req.model = "llamacpp/qwen3".into();
     let (_, r) = collect(&models, req).await;
     assert_eq!(r.message.text(), "local");
+    assert_eq!(r.provider.as_deref(), Some("llamacpp"));
     assert_eq!(mock.requests()[0].1["model"], "qwen3");
 
     let mut req = request();
@@ -713,6 +715,36 @@ fn a_config_registers_a_provider_with_its_overrides() {
     assert!(e.to_string().contains("MANIFATURA_TEST_UNSET_KEY"), "{e}");
 }
 
+#[tokio::test]
+async fn a_configured_server_is_named_only_as_its_config_says() {
+    let reply = || {
+        sse(vec![
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n".into(),
+            "data: [DONE]\n\n".into(),
+        ])
+    };
+    let (_mock, url) = Mock::start(vec![reply(), reply()]).await;
+    let m = Models::new();
+    let mut groq = ProviderConfig::new(Api::OpenAi);
+    groq.base_url = Some(url.clone());
+    groq.provider_name = Some("groq".into());
+    m.configure("groq", &groq).unwrap();
+    let mut other = ProviderConfig::new(Api::OpenAi);
+    other.base_url = Some(url);
+    m.configure("other", &other).unwrap();
+    let ask = |model: &str| {
+        let mut req = request();
+        req.model = model.into();
+        req
+    };
+    assert_eq!(
+        collect(&m, ask("groq/x")).await.1.provider.as_deref(),
+        Some("groq")
+    );
+    // Another server at OpenAI's API is not OpenAI: it has no name until the config gives one.
+    assert_eq!(collect(&m, ask("other/x")).await.1.provider, None);
+}
+
 fn json_body(v: Value) -> Canned {
     Canned {
         status: 200,
@@ -882,6 +914,7 @@ mod anthropic {
         let (mock, url) = Mock::start(vec![sse(chunks)]).await;
         let p = Anthropic::new("sk-ant-test").base_url(format!("{url}/v1"));
         let (events, r) = collect(&p, request()).await;
+        assert_eq!(r.provider.as_deref(), Some("anthropic"));
 
         assert_eq!(
             events,

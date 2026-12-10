@@ -420,6 +420,11 @@ pub struct Timing {
 pub struct ModelCall {
     /// The model called, as the request named it.
     pub model: String,
+    /// The provider that answered, as its API is known: `openai`, `anthropic`, or a server's
+    /// own name such as `llamacpp` (OpenTelemetry's `gen_ai.provider.name`); `None` when the
+    /// provider doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     /// What it used.
     pub usage: Usage,
     /// How long it took.
@@ -681,6 +686,10 @@ pub struct Response {
     pub stop: StopReason,
     /// The tokens the call used.
     pub usage: Usage,
+    /// The provider that answered, as its API is known: `openai`, `anthropic`, or a server's
+    /// own name such as `llamacpp` (OpenTelemetry's `gen_ai.provider.name`); `None` when the
+    /// provider doesn't say.
+    pub provider: Option<String>,
 }
 
 impl Response {
@@ -695,6 +704,7 @@ impl Response {
             message: Message::new(Role::Assistant, Vec::new()),
             stop: StopReason::Error(error),
             usage: Usage::default(),
+            provider: None,
         }
     }
 }

@@ -396,6 +396,9 @@ pub struct ProviderConfig {
     pub cache: bool,
     /// How long marked prompts stay cached (`"5m"`, `"1h"`); the API's default when `None`.
     pub cache_ttl: Option<CacheTtl>,
+    /// The provider's name in its responses (`ModelCall::provider`), for a server other than
+    /// the API's own: `llamacpp`, `groq`. At the API's own URL it is `openai` or `openrouter`.
+    pub provider_name: Option<String>,
     /// How the server differs from OpenAI's API; the API's own when `None`.
     #[cfg(feature = "openai")]
     pub compat: Option<Compat>,
@@ -421,6 +424,7 @@ impl ProviderConfig {
             read_timeout_ms: None,
             cache: false,
             cache_ttl: None,
+            provider_name: None,
             #[cfg(feature = "openai")]
             compat: None,
             context_window: None,
@@ -462,6 +466,15 @@ impl Models {
                 }
                 let mut p =
                     OpenAi::compatible(cfg.base_url.as_deref().unwrap_or(url)).compat(compat);
+                // The API's own name at its own URL; another server says its name in the config.
+                let api_name = match (cfg.api, &cfg.base_url) {
+                    (Api::OpenRouter, None) => Some("openrouter"),
+                    (_, None) => Some("openai"),
+                    _ => None,
+                };
+                if let Some(n) = cfg.provider_name.as_deref().or(api_name) {
+                    p = p.name(n);
+                }
                 if let Some(k) = key {
                     p = p.key(k);
                 }
@@ -539,7 +552,7 @@ pub fn from_env() -> Result<Models, ModelsError> {
         let llama = env_or("LLAMACPP_URL", "http://localhost:8080");
         m.set(
             "llamacpp",
-            OpenAi::compatible(format!("{}/v1", llama.trim_end_matches('/'))),
+            OpenAi::compatible(format!("{}/v1", llama.trim_end_matches('/'))).name("llamacpp"),
         );
         if let Some(key) = env_key("OPENAI_API_KEY") {
             m.set("openai", OpenAi::new(key));

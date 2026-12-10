@@ -111,6 +111,7 @@ impl Acc {
             })
             .collect();
         Response {
+            provider: None,
             message: Message::new(Role::Assistant, content),
             stop,
             usage: self.usage,

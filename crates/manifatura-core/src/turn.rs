@@ -223,6 +223,7 @@ async fn body(
                 if resp.usage != Usage::default() {
                     let call = ModelCall {
                         model: model.clone(),
+                        provider: resp.provider.clone(),
                         usage: resp.usage.clone(),
                         timing,
                     };
@@ -267,6 +268,7 @@ async fn body(
                     records.push(Record::ModelCall {
                         call: ModelCall {
                             model: model.clone(),
+                            provider: resp.provider.clone(),
                             usage: resp.usage,
                             timing,
                         },
@@ -291,6 +293,7 @@ async fn body(
             _ => {}
         }
 
+        let provider = resp.provider.clone();
         let resp = shared
             .hooks
             .run(
@@ -306,6 +309,7 @@ async fn body(
         // Kept beside the reply, so the context's size and what the call used survive a reopen.
         let call = ModelCall {
             model: model.clone(),
+            provider,
             usage: resp.usage.clone(),
             timing,
         };

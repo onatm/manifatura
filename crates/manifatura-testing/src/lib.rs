@@ -163,6 +163,7 @@ impl ScriptedProvider {
 /// An assistant response with the given content and stop reason, reporting no usage.
 pub fn reply(content: Vec<Content>, stop: StopReason) -> Response {
     Response {
+        provider: None,
         message: Message::new(Role::Assistant, content),
         stop,
         // Zero usage: the runtime then estimates context size from the messages themselves.

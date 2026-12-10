@@ -1210,6 +1210,7 @@ async fn each_reply_records_its_model_call_and_status_measures_the_context_from_
     let mut first = used("r1", 1_000, 10);
     first.usage.cost = Some(1_500_000);
     first.usage.tier = Some("fast".into());
+    first.provider = Some("anthropic".into());
     let p = ScriptedProvider::new()
         .respond(first)
         .respond(used("r2", 2_000, 20));
@@ -1231,6 +1232,11 @@ async fn each_reply_records_its_model_call_and_status_measures_the_context_from_
     }
     let seen = seen.expect("the reply's call");
     assert_eq!(seen.model, "scripted");
+    assert_eq!(
+        seen.provider.as_deref(),
+        Some("anthropic"),
+        "as the response named it"
+    );
     assert_eq!(seen.usage.cost, Some(1_500_000));
     assert_eq!(seen.usage.tier.as_deref(), Some("fast"));
     s.prompt("b").await.unwrap().wait().await.unwrap();

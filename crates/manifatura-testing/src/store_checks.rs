@@ -244,6 +244,7 @@ async fn every_record_comes_back_unchanged(open: Open) -> Outcome {
         },
         Record::ModelCall {
             call: ModelCall {
+                provider: Some("openai".into()),
                 model: "m".into(),
                 usage: Usage::default(),
                 timing: Timing::default(),
