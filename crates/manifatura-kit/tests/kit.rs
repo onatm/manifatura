@@ -768,3 +768,141 @@ async fn retry_honours_the_wait_the_provider_asked_for_up_to_max() {
     assert!(s.prompt("go").await.unwrap().wait().await.is_err());
     assert_eq!(p.requests().len(), 1);
 }
+
+// --- max_steps ------------------------------------------------------------------------------
+
+/// A tool that answers once `gate` lets it.
+fn gated(gate: Arc<tokio::sync::Notify>) -> Tool {
+    Tool::new("wait", "waits").run_json(json!({"type":"object"}), move |_, _| {
+        let g = gate.clone();
+        async move {
+            g.notified().await;
+            Ok("waited")
+        }
+    })
+}
+
+fn stopped_at(r: &Result<Reply, Error>, limit: usize) -> bool {
+    matches!(r, Err(Error::Stopped(s)) if s.kind == "max_steps" && s.data == json!({ "limit": limit }))
+}
+
+#[tokio::test]
+async fn max_steps_stops_the_turn_before_the_call_past_the_limit() {
+    let p = ScriptedProvider::new()
+        .call("echo", json!({}))
+        .call("echo", json!({}))
+        .text("never");
+    let agent = Agent::new("x").tool(echo("echo")).hooks(kit::max_steps(2));
+    let s = runtime(&p).session(&agent, SessionId::new());
+    let r = s.prompt("go").await.unwrap().wait().await;
+    assert!(stopped_at(&r, 2), "{r:?}");
+    assert_eq!(p.requests().len(), 2);
+
+    // The next prompt starts the count again.
+    let p = ScriptedProvider::new()
+        .call("echo", json!({}))
+        .text("one")
+        .call("echo", json!({}))
+        .text("two");
+    let s = runtime(&p).session(&agent, SessionId::new());
+    for want in ["one", "two"] {
+        let r = s.prompt("go").await.unwrap().wait().await.unwrap();
+        assert_eq!(r.text, want);
+    }
+}
+
+#[tokio::test]
+async fn a_persons_steer_starts_the_step_count_again_and_a_hooks_does_not() {
+    // max_steps 2: the prompt's turn makes two calls, a steer after the second lets it go on.
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let p = ScriptedProvider::new()
+        .call("wait", json!({}))
+        .call("wait", json!({}))
+        .text("done");
+    let agent = Agent::new("x")
+        .tool(gated(gate.clone()))
+        .hooks(kit::max_steps(2));
+    let s = runtime(&p).session(&agent, SessionId::new());
+    let mut turn = s.prompt("go").await.unwrap();
+    let mut started = 0;
+    while let Some(e) = turn.next_event().await {
+        if matches!(e, Event::ActionStarted { .. }) {
+            started += 1;
+            if started == 2 {
+                s.steer("keep going").unwrap();
+            }
+            gate.notify_one();
+        }
+    }
+    assert_eq!(turn.wait().await.unwrap().text, "done");
+
+    // The same through `HookCx::steer`: the turn stops at the limit.
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let p = ScriptedProvider::new()
+        .call("wait", json!({}))
+        .call("wait", json!({}))
+        .text("done");
+    let agent = Agent::new("x")
+        .tool(gated(gate.clone()))
+        .hooks(kit::max_steps(2))
+        .on(|_: hook::StepEnd, cx: HookCx| async move {
+            if cx.step() == Some(2) {
+                cx.steer("keep going");
+            }
+        });
+    let s = runtime(&p).session(&agent, SessionId::new());
+    let mut turn = s.prompt("go").await.unwrap();
+    while let Some(e) = turn.next_event().await {
+        if matches!(e, Event::ActionStarted { .. }) {
+            gate.notify_one();
+        }
+    }
+    let r = turn.wait().await;
+    assert!(stopped_at(&r, 2), "{r:?}");
+}
+
+#[tokio::test]
+async fn max_steps_bounds_a_hook_that_always_retries() {
+    // Each attempt streams some text before it fails; none of it is recorded.
+    let p = ScriptedProvider::new().fallback(|_| {
+        let mut r = Response::error(ErrorKind::Server, "down");
+        r.message = Message::new(Role::Assistant, vec![Content::text("partial")]);
+        r
+    });
+    let agent = Agent::new("x")
+        .hooks(kit::max_steps(9))
+        .on(|_: hook::ModelError, _cx| async { hook::Recover::Retry });
+    let s = runtime(&p).session(&agent, SessionId::new());
+    let r = s.prompt("go").await.unwrap().wait().await;
+    assert!(stopped_at(&r, 9), "{r:?}");
+    assert_eq!(p.requests().len(), 9);
+    let history: Vec<String> = s
+        .history()
+        .await
+        .unwrap()
+        .iter()
+        .map(Message::text)
+        .collect();
+    assert_eq!(history, ["go"]);
+}
+
+#[tokio::test]
+async fn max_steps_counts_each_session_on_its_own_and_forgets_a_finished_turn() {
+    let steps = kit::MaxSteps::new(3);
+    let p = ScriptedProvider::new()
+        .call("echo", json!({}))
+        .text("a")
+        .call("echo", json!({}))
+        .text("b");
+    let agent = Agent::new("x").tool(echo("echo")).hooks(steps.hooks());
+    let rt = runtime(&p);
+    let (one, two) = (
+        rt.session(&agent, SessionId::from("one")),
+        rt.session(&agent, SessionId::from("two")),
+    );
+    one.prompt("go").await.unwrap().wait().await.unwrap();
+    two.prompt("go").await.unwrap().wait().await.unwrap();
+    assert_eq!(steps.count(one.id()), 0);
+    assert_eq!(steps.count(two.id()), 0);
+    assert_eq!(steps.limit(), 3);
+}

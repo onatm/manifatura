@@ -20,7 +20,7 @@ use crate::runtime::{Runtime, Session, open_child};
 use crate::types::{Grammar, TEXT_INPUT, ToolSpec};
 
 /// What a tool hands back to the model (flue's `{output, terminate}` envelope).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ToolResult {
     /// What the model reads.
     pub output: String,
@@ -59,7 +59,8 @@ impl ToolResult {
 /// Why a tool call has no result of its tool's own. The model reads none of it: the agent's
 /// [`ToolResult`](crate::hook::ToolResult) hooks decide what it reads in its place, and a
 /// failure no hook answers reaches the model as an error result with no text.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ToolFailure {
     /// No tool by that name. `known`: every tool the model could call.

@@ -29,7 +29,6 @@ pub struct Agent {
     pub(crate) model: Option<String>,
     pub(crate) max_tokens: Option<u32>,
     pub(crate) reasoning: Option<Effort>,
-    pub(crate) max_steps: Option<usize>,
     pub(crate) abort_grace: Option<std::time::Duration>,
     pub(crate) estimator: Option<Arc<dyn Estimator>>,
     pub(crate) hooks: Hooks,
@@ -47,7 +46,6 @@ impl Agent {
             model: None,
             max_tokens: None,
             reasoning: None,
-            max_steps: None,
             abort_grace: None,
             estimator: None,
             hooks: Hooks::new(),
@@ -128,15 +126,6 @@ impl Agent {
     /// How much the model reasons. Unset, the provider's default; a session's own choice wins.
     pub fn reasoning(mut self, effort: Effort) -> Self {
         self.reasoning = Some(effort);
-        self
-    }
-
-    /// Model calls allowed since the last prompt or [`Session::steer`](crate::Session::steer)
-    /// before the turn fails. Hooks keeping a turn going, and retries, count toward it. Unset,
-    /// there is no limit: a hook that always continues or retries runs until something stops
-    /// it.
-    pub fn max_steps(mut self, n: usize) -> Self {
-        self.max_steps = Some(n.max(1));
         self
     }
 

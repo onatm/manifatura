@@ -134,7 +134,7 @@ What a child may call is decided by its hooks, as for any session. With `manifat
 
 ### Step limits
 
-Every child's model calls are capped, at 50 by default (`DEFAULT_MAX_STEPS`; `Task::default_max_steps` changes it, `Subagent::max_steps(n)` sets one child's), and the last of them is kept for its reply:
+Every child's model calls are capped with `kit::MaxSteps`, at 50 by default (`DEFAULT_MAX_STEPS`; `Task::default_max_steps` changes it, `Subagent::max_steps(n)` sets one child's), and the last of them is kept for its reply:
 
 - From halfway on, each request ends with a note saying which step it is (`Step 11 of 20. Keep the last step for your reply.`).
 - On step `n` the request asks for no tool calls (`ToolChoice::Off`), with the tools still declared, and ends with a note telling the child to write its reply from what it has found and say what it did not get to.

@@ -1,20 +1,9 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
+use crate::error::Error;
+use crate::tool::{ToolOutcome, ToolResult};
 use crate::types::{Message, ModelCall, Usage};
-
-/// How a turn ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum Outcome {
-    /// The model finished.
-    Completed,
-    /// The turn failed; `turn.completed` says why.
-    Failed,
-    /// The turn was aborted.
-    Aborted,
-}
 
 /// Live session events, following eve's vocabulary. Deltas exist only in memory; messages are
 /// also in the session records.
@@ -121,10 +110,10 @@ pub enum Event {
         call_id: String,
         /// The tool's name.
         name: String,
-        /// The result the model gets, after `ToolResult` hooks.
-        output: String,
-        /// Whether the call failed or was denied.
-        is_error: bool,
+        /// What the tool did, before the `ToolResult` hooks: its result, or why there is none.
+        outcome: ToolOutcome,
+        /// What the model got, after them.
+        sent: ToolResult,
         /// Milliseconds the call ran, from [`Event::ActionStarted`] (after any approval) to its
         /// result, less the time the hooks it ran took to answer
         /// ([`ToolCx::run`](crate::ToolCx::run)); `0` for a call denied before it ran.
@@ -150,11 +139,9 @@ pub enum Event {
     TurnCompleted {
         /// The turn's id.
         turn: String,
-        /// How it ended.
-        outcome: Outcome,
-        /// Why it failed; `None` unless the outcome is [`Outcome::Failed`].
-        #[serde(skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
+        /// How it ended: `Ok` when the model finished, or why not; `Err(Error::Aborted)` when
+        /// it was aborted.
+        result: Result<(), Error>,
         /// The tokens every model call of the turn used, added up.
         usage: Usage,
     },

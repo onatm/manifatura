@@ -10,12 +10,14 @@ use tokio::sync::oneshot;
 
 use crate::compact::{CompactCx, CompactPlan, CompactReport, Compactor};
 use crate::context::Live;
-use crate::event::{Event, Outcome};
+use crate::error::{CompactionError, Error};
+use crate::event::Event;
+use crate::hook::InputKind;
 use crate::hook::{self, CompactDecision, Next, Recover, ToolDecision};
 use crate::hooks::HookCx;
 use crate::provider::Abort;
 use crate::record::{Entry, Record, StoreError, new_id};
-use crate::runtime::{Error, Queued, Reply, Runtime, Shared, Source};
+use crate::runtime::{Queued, Reply, Runtime, Shared};
 use crate::tool::{Tool, ToolCx, ToolFailure, ToolOutcome, ToolResult, Writes};
 use crate::types::{
     Content, ErrorKind, Message, ModelCall, ModelRequest, ProviderError, Response, Role,
@@ -35,12 +37,6 @@ pub(crate) struct TurnJob {
 enum Stop {
     Failed(Error),
     Aborted,
-}
-
-impl Stop {
-    fn failed(reason: impl Into<String>) -> Self {
-        Stop::Failed(Error::Failed(reason.into()))
-    }
 }
 
 impl From<StoreError> for Stop {
@@ -69,15 +65,15 @@ pub(crate) async fn run(
         .emit(&cx, Event::TurnStarted { turn: turn.into() })
         .await;
     let mut usage = Usage::default();
-    let (outcome, error, last) = match body(shared, live, job, &mut usage).await {
-        Ok(last) => (Outcome::Completed, None, last),
-        Err(Stop::Failed(e)) => (Outcome::Failed, Some(e), None),
-        // A hook that failed the turn and aborted it, to stop a running call, gave a reason:
-        // the turn fails with it rather than ending as aborted.
-        Err(Stop::Aborted) => match shared.ops.lock().unwrap().fail.take() {
-            Some(reason) => (Outcome::Failed, Some(Error::Failed(reason)), None),
-            None => (Outcome::Aborted, None, None),
-        },
+    let result = match body(shared, live, job, &mut usage).await {
+        Ok(last) => Ok(last),
+        Err(Stop::Failed(e)) => Err(e),
+        // A hook that stopped the turn and aborted it, to cut a running call short, ends it as
+        // stopped rather than aborted.
+        Err(Stop::Aborted) => Err(match shared.ops.lock().unwrap().stop.take() {
+            Some(stopped) => Error::Stopped(stopped),
+            None => Error::Aborted,
+        }),
     };
     let cx = shared.cx(live, Some(turn), None, &job.abort);
     shared
@@ -85,22 +81,17 @@ pub(crate) async fn run(
             &cx,
             Event::TurnCompleted {
                 turn: turn.into(),
-                outcome,
-                error: error.as_ref().map(Error::reason),
+                result: result.as_ref().map(|_| ()).map_err(Error::clone),
                 usage: usage.clone(),
             },
         )
         .await;
-    match (outcome, error) {
-        (_, Some(e)) => Err(e),
-        (Outcome::Aborted, None) => Err(Error::Aborted),
-        _ => Ok(Reply {
-            turn: turn.into(),
-            text: last.as_ref().map(Message::text).unwrap_or_default(),
-            message: last,
-            usage,
-        }),
-    }
+    result.map(|last| Reply {
+        turn: turn.into(),
+        text: last.as_ref().map(Message::text).unwrap_or_default(),
+        message: last,
+        usage,
+    })
 }
 
 async fn body(
@@ -120,21 +111,16 @@ async fn body(
     let prompt = Queued {
         id: job.id.clone(),
         text: job.input.clone(),
-        source: Source::Prompt,
+        kind: InputKind::Prompt,
     };
-    if record_input(shared, live, turn, abort, vec![prompt])
-        .await?
-        .is_empty()
-    {
+    if !record_input(shared, live, turn, abort, vec![prompt]).await? {
         return Ok(None);
     }
     let cx = shared.cx(live, Some(turn), None, abort);
     shared.hooks.run(hook::TurnStart, &cx).await;
 
-    // `step` numbers the turn's model calls for hooks; `since_input` counts them toward
-    // `max_steps`, since the last message that resets it (`Source::resets_steps`).
+    // `step` numbers the turn's model calls for hooks.
     let mut step = 0;
-    let mut since_input = 0;
     let mut failures = 0;
     loop {
         flush(shared, live, Some(turn), abort).await?;
@@ -142,19 +128,9 @@ async fn body(
             return Err(Stop::Aborted);
         }
         let Some(model) = shared.model(live) else {
-            return Err(Stop::failed(
-                "no model configured: use Agent::model or RuntimeBuilder::model",
-            ));
+            return Err(Stop::Failed(Error::NoModel));
         };
-        if let Some(max) = agent.max_steps
-            && since_input >= max
-        {
-            return Err(Stop::failed(format!(
-                "stopped after {max} model calls without finishing"
-            )));
-        }
         step += 1;
-        since_input += 1;
 
         let cx = shared.cx(live, Some(turn), Some(step), abort);
         let s = shared
@@ -249,9 +225,9 @@ async fn body(
                         &cx,
                     )
                     .await;
-                // A retry is a model call like any other, so `max_steps`, when set, bounds a
-                // hook that always retries; at the limit the turn fails with the model's error.
-                if r == Recover::Retry && agent.max_steps.is_none_or(|max| since_input < max) {
+                // A retry goes through the `Step` hooks again, as a model call like any other:
+                // a hook that bounds steps bounds retries too.
+                if r == Recover::Retry {
                     // Hooks see the retried step's number again; compaction a hook asked for
                     // runs first.
                     step -= 1;
@@ -347,10 +323,7 @@ async fn body(
         };
         if !finished {
             let steered = std::mem::take(&mut shared.queue.lock().unwrap().steer);
-            let recorded = record_input(shared, live, turn, abort, steered).await?;
-            if recorded.iter().any(|s| s.resets_steps()) {
-                since_input = 0;
-            }
+            record_input(shared, live, turn, abort, steered).await?;
             continue;
         }
 
@@ -371,7 +344,7 @@ async fn body(
             Next::Continue(text) => vec![Queued {
                 id: new_id(),
                 text,
-                source: Source::Continuation,
+                kind: InputKind::Continuation,
             }],
             Next::Done => Vec::new(),
         };
@@ -389,13 +362,8 @@ async fn body(
                 flush(shared, live, Some(turn), abort).await?;
                 return Ok(Some(message));
             }
-            let recorded =
-                record_input(shared, live, turn, abort, std::mem::take(&mut more)).await?;
-            if recorded.iter().any(|s| s.resets_steps()) {
-                since_input = 0;
-            }
             // Every one dropped by an `Input` hook: end, unless a steer arrived meanwhile.
-            if !recorded.is_empty() {
+            if record_input(shared, live, turn, abort, std::mem::take(&mut more)).await? {
                 break;
             }
         }
@@ -403,25 +371,25 @@ async fn body(
 }
 
 /// Runs the `Input` hooks on each message in order, and records each one they keep, after
-/// what its hooks wrote. Returns where each recorded message came from.
+/// what its hooks wrote. Returns whether any was recorded.
 async fn record_input(
     shared: &Arc<Shared>,
     live: &mut Live,
     turn: &str,
     abort: &Abort,
     inputs: Vec<Queued>,
-) -> Result<Vec<Source>, Stop> {
-    let mut recorded = Vec::new();
+) -> Result<bool, Stop> {
+    let mut recorded = false;
     for input in inputs {
         let cx = shared.cx(live, Some(turn), None, abort);
         let kept = shared
             .hooks
-            .run(hook::Input { text: input.text }, &cx)
+            .run(hook::Input::new(input.text, input.kind), &cx)
             .await;
         flush(shared, live, Some(turn), abort).await?;
         if let Some(kept) = kept {
             push_user(shared, live, vec![kept.text]).await?;
-            recorded.push(input.source);
+            recorded = true;
         }
     }
     Ok(recorded)
@@ -734,6 +702,7 @@ async fn finish(
     result: ToolOutcome,
     ran_ms: u64,
 ) -> ToolResult {
+    let outcome = result.clone();
     let e = hook::ToolResult {
         call: call.clone(),
         result,
@@ -751,8 +720,8 @@ async fn finish(
                 turn: turn.into(),
                 call_id: call.id.clone(),
                 name: call.name.clone(),
-                output: r.output.clone(),
-                is_error: r.is_error,
+                outcome,
+                sent: r.clone(),
                 duration_ms: ran_ms,
             },
         )
@@ -923,10 +892,10 @@ pub(crate) async fn flush(
             let cx = shared.cx(live, turn, None, abort);
             emit_custom(shared, &cx, turn.unwrap_or_default(), ops.custom).await;
         }
-        if let Some(reason) = ops.fail
+        if let Some(stopped) = ops.stop
             && turn.is_some()
         {
-            return Err(Error::Failed(reason));
+            return Err(Error::Stopped(stopped));
         }
         match ops.compact {
             Some((compactor, focus)) if pass == 0 => {
@@ -949,7 +918,7 @@ pub(crate) async fn compact(
     abort: &Abort,
 ) -> Result<CompactReport, Error> {
     let Some(model) = shared.model(live) else {
-        return Err(Error::Failed("no model configured".into()));
+        return Err(Error::NoModel);
     };
     let system = shared.agent.instructions.clone();
     let prompt = shared.prompt_tokens(&system, &[]);
@@ -984,9 +953,8 @@ pub(crate) async fn compact(
                 .iter()
                 .any(|id| !id.is_empty() && *id == plan.first_kept)
             {
-                return Err(Error::Failed(format!(
-                    "compaction: no message {} in the context",
-                    plan.first_kept
+                return Err(Error::Compaction(CompactionError::NoMessage(
+                    plan.first_kept,
                 )));
             }
             let ccx = CompactCx {
@@ -997,7 +965,7 @@ pub(crate) async fn compact(
             let summary = compactor
                 .summarize(&plan, &ccx)
                 .await
-                .map_err(|e| Error::Failed(format!("compaction failed: {e}")))?;
+                .map_err(Error::Compaction)?;
             (plan.first_kept, summary)
         }
     };

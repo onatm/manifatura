@@ -23,6 +23,7 @@ mod agent;
 mod compact;
 mod context;
 mod env;
+mod error;
 mod event;
 pub mod hook;
 mod hooks;
@@ -39,7 +40,8 @@ pub use compact::{CompactCx, CompactPlan, CompactReport, Compactor};
 pub use env::{
     DirEntry, Env, ExecSpec, FileKind, Process, ProcessInput, SpawnSpec, Spawned, Stat, TtySize,
 };
-pub use event::{Event, Outcome};
+pub use error::{CompactionError, Error, Panicked, Stopped};
+pub use event::Event;
 pub use hook::HookEvent;
 pub use hooks::{HookCx, Hooks};
 pub use model::{ModelInfo, ModelRef, ModelRefError, Reasoning};
@@ -48,7 +50,7 @@ pub use record::{
     Entry, Lineage, MemoryStore, Origin, RECORD_VERSION, Record, SessionId, SessionMeta, Store,
     StoreError, lineage, new_id, session_meta,
 };
-pub use runtime::{Error, Reply, Runtime, RuntimeBuilder, Session, SessionStatus, Steered, Turn};
+pub use runtime::{Reply, Runtime, RuntimeBuilder, Session, SessionStatus, Steered, Turn};
 pub use tool::{
     IntoToolResult, Json, Tool, ToolBuilder, ToolCx, ToolError, ToolFailure, ToolHandler,
     ToolOutcome, ToolResult, schema_for,

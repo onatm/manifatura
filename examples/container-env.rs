@@ -735,14 +735,8 @@ mod tests {
     async fn results(mut turn: manifatura::Turn) -> Vec<(String, String, bool)> {
         let mut out = Vec::new();
         while let Some(event) = turn.next_event().await {
-            if let Event::ActionResult {
-                name,
-                output,
-                is_error,
-                ..
-            } = event
-            {
-                out.push((name, output, is_error));
+            if let Event::ActionResult { name, sent, .. } = event {
+                out.push((name, sent.output, sent.is_error));
             }
         }
         // An aborted turn ends with an error; its results are what the tests look at.

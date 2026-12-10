@@ -66,6 +66,7 @@
 //! }
 //! ```
 
+use serde::Serialize;
 use std::ops::ControlFlow;
 
 use crate::compact::CompactPlan;
@@ -149,9 +150,38 @@ pub struct SessionStart {
 ///
 /// What the hooks record (state, custom records, notes) lands just before the message.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Input {
     /// The message's text.
     pub text: String,
+    /// Where it comes from. A hook that changes `text` keeps it.
+    pub kind: InputKind,
+}
+
+impl Input {
+    /// A message of `kind` with `text`.
+    pub fn new(text: impl Into<String>, kind: InputKind) -> Self {
+        Self {
+            text: text.into(),
+            kind,
+        }
+    }
+}
+
+/// Where a user message comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum InputKind {
+    /// [`Session::prompt`](crate::Session::prompt): starts a turn.
+    Prompt,
+    /// [`Session::steer`](crate::Session::steer) or
+    /// [`Session::steer_turn`](crate::Session::steer_turn): from outside the turn.
+    Steer,
+    /// [`HookCx::steer`](crate::HookCx::steer): from a hook.
+    HookSteer,
+    /// A `TurnEnd` hook's [`Next::Continue`].
+    Continuation,
 }
 
 impl HookEvent for Input {
@@ -232,9 +262,9 @@ pub enum Recover {
     /// Fail the turn with the error.
     Fail,
     /// Run the step again, after any compaction a hook asked for
-    /// ([`HookCx::compact`](crate::HookCx::compact)). The retry is a model call toward
-    /// [`Agent::max_steps`](crate::Agent::max_steps); at that limit, when one is set, the turn
-    /// fails with the error instead.
+    /// ([`HookCx::compact`](crate::HookCx::compact)). The retry is a model call like any
+    /// other: it goes through the [`Step`] hooks again, so a hook that bounds steps bounds
+    /// retries too.
     Retry,
 }
 
@@ -358,9 +388,8 @@ pub enum Next {
     /// End the turn.
     Done,
     /// Keep the turn going, with this as a user message: "you're not done". It passes through
-    /// the [`Input`] hooks, and doesn't start the count toward
-    /// [`Agent::max_steps`](crate::Agent::max_steps) again, so a hook that always continues
-    /// still ends at that limit, when one is set.
+    /// the [`Input`] hooks as [`InputKind::Continuation`]. Nothing in core bounds how often a
+    /// hook continues; a step limit such as `kit::max_steps` does.
     Continue(String),
 }
 
