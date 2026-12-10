@@ -11,11 +11,6 @@ keywords.workspace = true
 categories.workspace = true
 documentation = "https://docs.rs/manifatura-core"
 
-[features]
-# `testing`: a scripted provider, a failing store, an in-memory env, misbehaving tools and
-# conformance checks, for tests of apps, hook bundles, envs and stores.
-testing = ["tokio/io-util"]
-
 [dependencies]
 async-trait.workspace = true
 futures-util.workspace = true
@@ -25,7 +20,8 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }
 
 [dev-dependencies]
-manifatura-core = { path = ".", features = ["testing"] }
+# Path-only, so packaging drops it: manifatura-testing depends on core.
+manifatura-testing = { path = "../manifatura-testing" }
 tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }
 
 [package.metadata.docs.rs]

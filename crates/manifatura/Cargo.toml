@@ -29,7 +29,7 @@ fetch = ["tools", "manifatura-tools/fetch"]
 sandbox = ["dep:manifatura-sandbox"]
 policy = ["dep:manifatura-policy", "kit"]
 snapshots = ["dep:manifatura-snapshots"]
-testing = ["manifatura-core/testing"]
+testing = ["dep:manifatura-testing"]
 
 [dependencies]
 manifatura-core.workspace = true
@@ -43,6 +43,7 @@ manifatura-skills = { workspace = true, optional = true }
 manifatura-snapshots = { workspace = true, optional = true }
 manifatura-store = { workspace = true, optional = true }
 manifatura-tools = { workspace = true, optional = true }
+manifatura-testing = { workspace = true, optional = true }
 schemars.workspace = true
 serde_json.workspace = true
 

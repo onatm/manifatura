@@ -27,11 +27,11 @@ When the loop announces something, it runs hooks: every point an app may watch o
 
 ## Unseen until used
 
-An app that doesn't use a feature never sees it. Providers, tools and integrations sit behind features. Data of an app or a tool rides on a session as custom records, not new fields. Test helpers sit behind `testing`.
+An app that doesn't use a feature never sees it. Providers, tools and integrations sit behind features. Data of an app or a tool rides on a session as custom records, not new fields. Test helpers are a crate of their own, `manifatura-testing`, built like kit on the public traits.
 
 ## Contracts you can run
 
-Each trait's docs are its contract, and `testing` checks them: `EnvChecks` and `StoreChecks` run every promise against an implementation, in this repository or in yours. A promise added to a trait gets a check with it.
+Each trait's docs are its contract, and `manifatura-testing` checks them: `EnvChecks` and `StoreChecks` run every promise against an implementation, in this repository or in yours. A promise added to a trait gets a check with it.
 
 ## Compose, don't configure
 

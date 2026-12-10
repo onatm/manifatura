@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use manifatura_core::testing::{EnvChecks, Fresh};
 use manifatura_sandbox::Sandbox;
+use manifatura_testing::{EnvChecks, Fresh};
 use manifatura_tools::Local;
 
 /// A new, empty workspace, removed when dropped.

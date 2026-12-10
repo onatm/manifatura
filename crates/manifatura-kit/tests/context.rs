@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use manifatura_core::testing::MemoryEnv;
 use manifatura_kit::context::ContextFiles;
+use manifatura_testing::MemoryEnv;
 
 /// An env with `entries` by absolute path; a path ending in `/` is an empty directory.
 fn mem_env(cwd: &str, entries: &[(&str, &str)]) -> MemoryEnv {

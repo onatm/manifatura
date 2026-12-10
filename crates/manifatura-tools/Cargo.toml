@@ -39,7 +39,7 @@ tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 url = { version = "2", optional = true }
 
 [dev-dependencies]
-manifatura-core = { workspace = true, features = ["testing"] }
+manifatura-testing.workspace = true
 # Path-only, so packaging drops it: sandbox depends on tools.
 manifatura-sandbox = { path = "../manifatura-sandbox" }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "net", "io-util"] }

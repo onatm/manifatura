@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use manifatura_core::testing::{FailingStore, ScriptedProvider};
 use manifatura_core::*;
+use manifatura_testing::{FailingStore, ScriptedProvider};
 use serde_json::json;
 
 /// A tool whose call writes two state keys, so its batch holds three entries.

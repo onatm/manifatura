@@ -3,8 +3,8 @@
 
 use std::io::ErrorKind as Io;
 
-use manifatura_core::testing::{EnvOp, MemoryEnv, ScriptedProvider};
 use manifatura_core::*;
+use manifatura_testing::{EnvOp, MemoryEnv, ScriptedProvider};
 use manifatura_tools::exec::Exec;
 use manifatura_tools::{apply_patch, read};
 use serde_json::json;

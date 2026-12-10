@@ -12,6 +12,7 @@ members = [
     "crates/manifatura-skills",
     "crates/manifatura-snapshots",
     "crates/manifatura-store",
+    "crates/manifatura-testing",
     "crates/manifatura-tools",
     "examples",
 ]
@@ -38,6 +39,7 @@ manifatura-sandbox = { version = "0.11.0", path = "crates/manifatura-sandbox" }
 manifatura-skills = { version = "0.11.0", path = "crates/manifatura-skills" }
 manifatura-snapshots = { version = "0.11.0", path = "crates/manifatura-snapshots" }
 manifatura-store = { version = "0.11.0", path = "crates/manifatura-store" }
+manifatura-testing = { version = "0.11.0", path = "crates/manifatura-testing" }
 manifatura-tools = { version = "0.11.0", path = "crates/manifatura-tools" }
 async-trait = "0.1.92"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "alloc"] }

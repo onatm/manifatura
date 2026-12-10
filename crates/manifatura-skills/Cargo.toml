@@ -20,7 +20,7 @@ serde_norway.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
-manifatura-core = { workspace = true, features = ["testing"] }
+manifatura-testing.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }
 
 [package.metadata.docs.rs]

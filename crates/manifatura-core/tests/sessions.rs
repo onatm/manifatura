@@ -9,8 +9,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
-use manifatura_core::testing::{FailingStore, reply};
 use manifatura_core::*;
+use manifatura_testing::{FailingStore, reply};
 use tokio::sync::Notify;
 
 /// A provider that does what the conversation's first message says: `hang` answers only when
@@ -192,7 +192,7 @@ async fn dropping_every_handle_mid_turn_finishes_the_turn_then_releases_the_clai
 
 #[tokio::test]
 async fn a_scripted_step_that_panics_fails_only_its_own_call() {
-    let p = manifatura_core::testing::ScriptedProvider::new()
+    let p = manifatura_testing::ScriptedProvider::new()
         .with(|_| panic!("step broke"))
         .text("still scripted");
     let rt = runtime(Arc::new(p.clone()), Arc::new(MemoryStore::new()));

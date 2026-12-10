@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use manifatura_core::testing::StoreChecks;
 use manifatura_core::{MemoryStore, Store};
+use manifatura_testing::StoreChecks;
 
 #[tokio::test]
 async fn memory_store_keeps_the_store_contract() {

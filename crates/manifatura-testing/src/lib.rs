@@ -1,6 +1,15 @@
-//! A scripted provider for tests, examples and evals, which can also fail on purpose: break a
-//! stream, end it early, or never answer; a store that fails when told to; an env whose files
-//! are in memory; tools that misbehave; and conformance checks for an [`Env`](crate::Env) and a [`Store`](crate::Store).
+//! Test helpers for manifatura apps, hook bundles, envs and stores, built on manifatura's public
+//! traits:
+//!
+//! - [`ScriptedProvider`] plays the model from a script, and can fail on purpose: break a
+//!   stream, end it early, or never answer.
+//! - [`FailingStore`] fails a store's writes or sessions when told to.
+//! - [`MemoryEnv`] keeps files in memory, and fails an operation on a path when told to.
+//! - [`tools`] has tools that misbehave.
+//! - [`EnvChecks`] and [`StoreChecks`] check an [`Env`](manifatura_core::Env) or a
+//!   [`Store`](manifatura_core::Store) against everything its docs promise.
+
+#![warn(missing_debug_implementations, missing_docs)]
 
 mod env;
 mod env_checks;
@@ -18,9 +27,9 @@ use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 use serde_json::Value;
 
-use crate::model::ModelInfo;
-use crate::provider::{Abort, Provider};
-use crate::types::{
+use manifatura_core::ModelInfo;
+use manifatura_core::{Abort, Provider};
+use manifatura_core::{
     Content, ErrorKind, Message, ModelRequest, Response, Role, StopReason, StreamEvent, Usage,
 };
 
@@ -209,7 +218,8 @@ impl Provider for ScriptedProvider {
 
     fn models(
         &self,
-    ) -> futures_util::future::BoxFuture<'_, Result<Vec<ModelInfo>, crate::ProviderError>> {
+    ) -> futures_util::future::BoxFuture<'_, Result<Vec<ModelInfo>, manifatura_core::ProviderError>>
+    {
         let models = self.lock().models.clone();
         Box::pin(async move { Ok(models) })
     }
@@ -221,14 +231,14 @@ impl Provider for ScriptedProvider {
 /// ```
 /// use std::sync::Arc;
 /// use manifatura_core::MemoryStore;
-/// use manifatura_core::testing::FailingStore;
+/// use manifatura_testing::FailingStore;
 ///
 /// let store = Arc::new(FailingStore::new(MemoryStore::new()));
 /// // The next batch of two entries or more keeps its first entry, then fails.
 /// store.fail_next_append(2, 1);
 /// ```
 pub struct FailingStore {
-    inner: Arc<dyn crate::Store>,
+    inner: Arc<dyn manifatura_core::Store>,
     plan: Mutex<Plan>,
 }
 
@@ -237,13 +247,13 @@ struct Plan {
     /// The next append of at least `.0` entries keeps `.1` of them, then fails.
     next_append: Option<(usize, usize)>,
     /// Sessions whose appends and loads fail.
-    broken: Vec<crate::SessionId>,
+    broken: Vec<manifatura_core::SessionId>,
     /// Tests on a session's id: one that holds breaks the session.
     broken_where: Vec<IdTest>,
 }
 
 /// A test on a session's id.
-type IdTest = Arc<dyn Fn(&crate::SessionId) -> bool + Send + Sync>;
+type IdTest = Arc<dyn Fn(&manifatura_core::SessionId) -> bool + Send + Sync>;
 
 impl std::fmt::Debug for FailingStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -253,7 +263,7 @@ impl std::fmt::Debug for FailingStore {
 
 impl FailingStore {
     /// Wraps `inner`, failing nothing yet.
-    pub fn new(inner: impl crate::Store + 'static) -> Self {
+    pub fn new(inner: impl manifatura_core::Store + 'static) -> Self {
         Self {
             inner: Arc::new(inner),
             plan: Mutex::default(),
@@ -267,13 +277,16 @@ impl FailingStore {
     }
 
     /// Every append and load of `session` fails, until [`heal`](Self::heal).
-    pub fn break_session(&self, session: &crate::SessionId) {
+    pub fn break_session(&self, session: &manifatura_core::SessionId) {
         self.plan.lock().unwrap().broken.push(session.clone());
     }
 
     /// Every append and load of a session whose id passes `test` fails, until
     /// [`heal`](Self::heal): for sessions whose ids aren't known in advance, such as a child's.
-    pub fn break_where(&self, test: impl Fn(&crate::SessionId) -> bool + Send + Sync + 'static) {
+    pub fn break_where(
+        &self,
+        test: impl Fn(&manifatura_core::SessionId) -> bool + Send + Sync + 'static,
+    ) {
         self.plan.lock().unwrap().broken_where.push(Arc::new(test));
     }
 
@@ -282,22 +295,27 @@ impl FailingStore {
         *self.plan.lock().unwrap() = Plan::default();
     }
 
-    fn broken(&self, session: &crate::SessionId) -> Result<(), crate::StoreError> {
+    fn broken(
+        &self,
+        session: &manifatura_core::SessionId,
+    ) -> Result<(), manifatura_core::StoreError> {
         let plan = self.plan.lock().unwrap();
         if plan.broken.contains(session) || plan.broken_where.iter().any(|test| test(session)) {
-            return Err(crate::StoreError::new(format!("{session} is unreadable")));
+            return Err(manifatura_core::StoreError::new(format!(
+                "{session} is unreadable"
+            )));
         }
         Ok(())
     }
 }
 
 #[async_trait::async_trait]
-impl crate::Store for FailingStore {
+impl manifatura_core::Store for FailingStore {
     async fn append(
         &self,
-        session: &crate::SessionId,
-        entries: &[crate::Entry],
-    ) -> Result<(), crate::StoreError> {
+        session: &manifatura_core::SessionId,
+        entries: &[manifatura_core::Entry],
+    ) -> Result<(), manifatura_core::StoreError> {
         self.broken(session)?;
         let cut = {
             let mut plan = self.plan.lock().unwrap();
@@ -311,27 +329,33 @@ impl crate::Store for FailingStore {
         };
         if let Some(kept) = cut {
             self.inner.append(session, &entries[..kept]).await?;
-            return Err(crate::StoreError::new("disk full"));
+            return Err(manifatura_core::StoreError::new("disk full"));
         }
         self.inner.append(session, entries).await
     }
     async fn load(
         &self,
-        session: &crate::SessionId,
-    ) -> Result<Vec<crate::Entry>, crate::StoreError> {
+        session: &manifatura_core::SessionId,
+    ) -> Result<Vec<manifatura_core::Entry>, manifatura_core::StoreError> {
         self.broken(session)?;
         self.inner.load(session).await
     }
-    async fn list(&self) -> Result<Vec<crate::SessionMeta>, crate::StoreError> {
+    async fn list(&self) -> Result<Vec<manifatura_core::SessionMeta>, manifatura_core::StoreError> {
         self.inner.list().await
     }
-    async fn delete(&self, session: &crate::SessionId) -> Result<bool, crate::StoreError> {
+    async fn delete(
+        &self,
+        session: &manifatura_core::SessionId,
+    ) -> Result<bool, manifatura_core::StoreError> {
         self.inner.delete(session).await
     }
-    async fn claim(&self, session: &crate::SessionId) -> Result<(), crate::StoreError> {
+    async fn claim(
+        &self,
+        session: &manifatura_core::SessionId,
+    ) -> Result<(), manifatura_core::StoreError> {
         self.inner.claim(session).await
     }
-    async fn release(&self, session: &crate::SessionId) {
+    async fn release(&self, session: &manifatura_core::SessionId) {
         self.inner.release(session).await;
     }
 }
@@ -342,7 +366,7 @@ pub mod tools {
 
     use serde_json::json;
 
-    use crate::{Tool, ToolCx};
+    use manifatura_core::{Tool, ToolCx};
 
     /// A tool that panics when called.
     pub fn panics(name: &str) -> Tool {

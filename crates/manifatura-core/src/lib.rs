@@ -30,8 +30,6 @@ mod model;
 mod provider;
 mod record;
 mod runtime;
-#[cfg(feature = "testing")]
-pub mod testing;
 mod tool;
 mod turn;
 mod types;

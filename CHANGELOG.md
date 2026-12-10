@@ -11,6 +11,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 #### Breaking
 
+- The test helpers left core for their own crate, `manifatura-testing`, and core's `testing` feature is gone. `manifatura::testing`, with the umbrella's `testing` feature, works as before; a crate that used `manifatura-core`'s feature depends on `manifatura-testing` instead.
 - `ProviderError` is `#[non_exhaustive]`, built with `ProviderError::new(kind, message)`, and carries `retry_after`, the wait the provider asked for before another try.
 - `Session::follow_up` and `HookCx::follow_up` are removed. A message for after the current work is a `prompt`, which queues the next turn; a hook that keeps the turn going returns `Next::Continue`.
 - `hook::Next::FollowUp` is renamed `Next::Continue`.
@@ -25,20 +26,14 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - A model call a `ModelError` hook retries counts toward `max_steps`, which now bounds a hook that always retries; the fixed cap of 8 retries is gone. At the limit, the turn fails with the model's error.
 - A reply cut off at the output token limit in the middle of a tool call is a failed model call, `ErrorKind::OutputLimit`, which reaches `ModelError` hooks; with none, the turn fails. Before, its calls were answered with a fixed message asking the model to retry with a smaller call. Nothing of the reply is recorded, so a retry, perhaps with a higher `max_tokens`, sends the same request.
 - `Input` hooks run on every user message, steers and continuations included, not only on prompts. A dropped steer is left out and the turn goes on; a dropped continuation ends the turn unless a steer is waiting.
-- The `Env` contract says that dropping a `Process` stops the command and everything it started, as `kill` does, and how links behave: `list` reports one as `FileKind::Symlink`, `stat` and `read` follow it, and `remove` takes the link. An `Env` outside this repository may need to change; `testing::EnvChecks` finds out.
+- The `Env` contract says that dropping a `Process` stops the command and everything it started, as `kill` does, and how links behave: `list` reports one as `FileKind::Symlink`, `stat` and `read` follow it, and `remove` takes the link. An `Env` outside this repository may need to change; `manifatura-testing`'s `EnvChecks` finds out.
 
 #### Added
 
-- `testing::StoreChecks`: checks a `Store` against everything its docs promise, on new storage for each check, opened as often as the check asks to stand for other processes and restarts. `deletes` and `shared` say what the store offers. The `Store` docs now say a store takes every path-safe id and may refuse others.
-- `testing::EnvChecks`: checks an `Env` against everything its docs promise, each check on a fresh env (`Fresh`), and reports each failure by name (`Report`). `without_commands`, `without_tty`, `without_spawn` and `without_symlinks` say what the env doesn't offer.
-- `testing::MemoryEnv`: an env whose files are in memory, for tests of tools, hooks and apps. It runs no commands, and `fail(EnvOp, path, kind)` makes one operation on one path fail.
 - `Response::failed(error)`: a failed call with its `ProviderError` as it is.
 - `ErrorKind::OutputLimit`.
 - What a failed model call used is recorded as a `ModelCall`, as an aborted call's already was, so it counts toward the session's spend.
 - `Session::steer_turn(turn, text)`: steers only the turn it names, so a client that steers what it saw running can't reach a later turn.
-- `testing::ScriptedProvider` can fail on purpose: `breaks_after(text, error)` streams text and then breaks, `ends_after(text)` ends without a final response, and `hangs()` never answers until the call is aborted.
-- `testing::FailingStore` wraps a store and fails when told to: the next append of a batch, after keeping part of it (`fail_next_append`), or every append and load of one session (`break_session`) or of the sessions whose ids pass a test (`break_where`), such as a child's.
-- `testing::tools`: `panics`, `ignores_abort` and `waits_for_abort`, tools that misbehave on purpose.
 - `Agent::abort_grace(wait)`: how long an aborted turn waits for its running tool calls. A call still running then is dropped and ends with `ToolFailure::Interrupted`, so a tool that ignores its abort doesn't hold the turn. Unset, the turn waits for every call, as before.
 - `ToolFailure` and `ToolOutcome`.
 
@@ -47,7 +42,23 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - A turn a hook failed with `HookCx::fail` and then aborted, to stop a running call, ended as aborted and lost the reason. It now fails with the reason.
 - A hook that panicked outside a turn (`SessionStart`, or while compacting) stopped the session's worker, and every call after failed with `Error::Closed`, saying nothing of why. The session now closes with `Error::Failed` naming the hook and its message, for every call after.
 - A hook that panicked in a turn failed it with "internal error: the turn panicked". The reason now names the hook and its message.
-- A `testing::ScriptedProvider` step that panicked poisoned the script, so every later call panicked too, from any session. Only its own call fails now, and its request is recorded.
+
+### manifatura-testing
+
+New: the test helpers, moved out of `manifatura-core`.
+
+#### Added
+
+- `StoreChecks`: checks a `Store` against everything its docs promise, on new storage for each check, opened as often as the check asks to stand for other processes and restarts. `deletes` and `shared` say what the store offers. The `Store` docs now say a store takes every path-safe id and may refuse others.
+- `EnvChecks`: checks an `Env` against everything its docs promise, each check on a fresh env (`Fresh`), and reports each failure by name (`Report`). `without_commands`, `without_tty`, `without_spawn` and `without_symlinks` say what the env doesn't offer.
+- `MemoryEnv`: an env whose files are in memory, for tests of tools, hooks and apps. It runs no commands, and `fail(EnvOp, path, kind)` makes one operation on one path fail.
+- `ScriptedProvider` can fail on purpose: `breaks_after(text, error)` streams text and then breaks, `ends_after(text)` ends without a final response, and `hangs()` never answers until the call is aborted.
+- `FailingStore` wraps a store and fails when told to: the next append of a batch, after keeping part of it (`fail_next_append`), or every append and load of one session (`break_session`) or of the sessions whose ids pass a test (`break_where`), such as a child's.
+- `tools`: `panics`, `ignores_abort` and `waits_for_abort`, tools that misbehave on purpose.
+
+#### Fixed
+
+- A `ScriptedProvider` step that panicked poisoned the script, so every later call panicked too, from any session. Only its own call fails now, and its request is recorded.
 
 ### manifatura-providers
 

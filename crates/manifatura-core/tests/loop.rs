@@ -2,8 +2,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use manifatura_core::testing::{FailingStore, ScriptedProvider, reply};
 use manifatura_core::*;
+use manifatura_testing::{FailingStore, ScriptedProvider, reply};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -2540,7 +2540,7 @@ async fn a_tool_that_panics_gives_an_error_result_and_the_turn_goes_on() {
     let rt = runtime(&p, mem());
     let (seen, failed) = failures();
     let agent = Agent::new("x")
-        .tool(testing::tools::panics("broken"))
+        .tool(manifatura_testing::tools::panics("broken"))
         .hooks(seen);
     let s = rt.session(&agent, SessionId::new());
     let r = s.prompt("go").await.unwrap().wait().await.unwrap();
@@ -2560,7 +2560,7 @@ async fn a_tool_that_ignores_the_abort_doesnt_hold_the_turn() {
     let p = ScriptedProvider::new().call("stuck", json!({}));
     let rt = runtime(&p, mem());
     let agent = Agent::new("x")
-        .tool(testing::tools::ignores_abort(
+        .tool(manifatura_testing::tools::ignores_abort(
             "stuck",
             Duration::from_secs(600),
         ))
@@ -2587,7 +2587,7 @@ async fn a_tool_that_ignores_the_abort_doesnt_hold_the_turn() {
 async fn without_a_grace_period_an_aborted_turn_waits_for_its_tools() {
     let p = ScriptedProvider::new().call("slow", json!({}));
     let rt = runtime(&p, mem());
-    let agent = Agent::new("x").tool(testing::tools::ignores_abort(
+    let agent = Agent::new("x").tool(manifatura_testing::tools::ignores_abort(
         "slow",
         Duration::from_millis(100),
     ));
@@ -2614,8 +2614,8 @@ async fn an_abort_during_a_parallel_batch_keeps_what_finished_and_marks_the_rest
     let rt = runtime(&p, mem());
     let agent = Agent::new("x")
         .tool(quick)
-        .tool(testing::tools::waits_for_abort("polite"))
-        .tool(testing::tools::ignores_abort(
+        .tool(manifatura_testing::tools::waits_for_abort("polite"))
+        .tool(manifatura_testing::tools::ignores_abort(
             "stuck",
             Duration::from_secs(600),
         ))

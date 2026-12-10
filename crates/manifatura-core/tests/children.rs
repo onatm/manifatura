@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use manifatura_core::testing::ScriptedProvider;
 use manifatura_core::*;
+use manifatura_testing::ScriptedProvider;
 use serde_json::json;
 
 /// Routes each request by the agent's instructions: "child" to `child`, "slow" to a model that

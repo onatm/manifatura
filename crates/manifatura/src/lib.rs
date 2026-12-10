@@ -23,7 +23,7 @@
 //! | `snapshots` | [`snapshots`]: the files as each turn found them, in a git repository of their own, to restore later |
 //! | `sandbox` | [`sandbox`]: an env whose commands run in a sandbox (macOS Seatbelt, Linux bubblewrap), writing only to the workspace, without the network |
 //! | `auth` | [`auth`]: signing in to a model vendor, such as OpenAI's Sign in with ChatGPT for the user's plan |
-//! | `testing` | `testing`: a scripted provider for tests |
+//! | `testing` | [`testing`]: a scripted provider, a failing store, an in-memory env, and conformance checks for envs and stores |
 //!
 //! [`prelude`] holds the names most programs use, following the features.
 
@@ -56,6 +56,9 @@ pub use manifatura_skills as skills;
 
 #[cfg(feature = "auth")]
 pub use manifatura_auth as auth;
+
+#[cfg(feature = "testing")]
+pub use manifatura_testing as testing;
 
 #[cfg(feature = "sandbox")]
 pub use manifatura_sandbox as sandbox;
