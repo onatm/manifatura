@@ -22,6 +22,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 - `Outcome` is removed: `Event::TurnCompleted` carries `result: Result<(), Error>`, the same error `Turn::wait` gives.
 - `Event::ActionResult` carries `outcome`, what the tool did (a `ToolOutcome`), and `sent`, the `ToolResult` the model got, in place of `output` and `is_error`. `ToolResult` and `ToolFailure` are `Serialize`.
 - `Compactor::summarize` returns `Result<String, CompactionError>`; a compactor's own failure is `CompactionError::Compactor(message)`.
+- `Compactor::keep_recent_tokens` has no default and takes the context's size in tokens: `keep_recent_tokens(&self, context: u64)`. Core no longer caps what is kept at a quarter of the context; `kit::Summarizer` does, as before.
 - `hook::Input` is `#[non_exhaustive]` and carries `kind`, an `InputKind`: `Prompt`, `Steer`, `HookSteer` or `Continuation`. Build one with `Input::new`.
 - `StoreError` is `PartialEq` and `Serialize`, as its message and whether it is a conflict.
 - Core no longer estimates tokens by itself. Context use (`context_tokens` in events, hooks and `SessionStatus`, and compaction's token counts and cut) is what the provider last reported, plus the count of an `Estimator` the agent supplies with `Agent::estimator`; without one, nothing is added. `estimate_tokens` is gone; `kit::tokens::Chars` is the 3.5-characters-a-token estimate it made.

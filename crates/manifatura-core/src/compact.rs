@@ -70,11 +70,11 @@ impl CompactCx {
 /// Writes the summary for a [`CompactPlan`].
 #[async_trait]
 pub trait Compactor: Send + Sync {
-    /// Recent context kept verbatim. A compaction keeps at most the last quarter of the
-    /// context, so it acts on short sessions too.
-    fn keep_recent_tokens(&self) -> u64 {
-        20_000
-    }
+    /// The recent context to keep verbatim, in tokens, given the size of the context's
+    /// messages now (`context`, by the agent's [`Estimator`](crate::Estimator); 0 without one).
+    /// Everything before it is summarised; keeping `context` or more leaves nothing to
+    /// summarise, and the compaction does nothing.
+    fn keep_recent_tokens(&self, context: u64) -> u64;
 
     /// The summary of `plan.messages`, or why there is none: a compactor's own failure is
     /// [`CompactionError::Compactor`].

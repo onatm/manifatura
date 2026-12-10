@@ -167,7 +167,7 @@ Nothing compacts by itself. When the context grows too long, a compaction summar
 ```rust
 use manifatura::kit::Summarizer;
 
-let summarizer = Arc::new(Summarizer::default()); // keeps the last 20k tokens
+let summarizer = Arc::new(Summarizer::default()); // keeps the last 20k tokens, at most a quarter
 let report = session.compact(summarizer, Some("the refund decision".into())).await?;
 println!("{} → {} tokens", report.tokens_before, report.tokens_after);
 ```
