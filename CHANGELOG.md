@@ -128,6 +128,7 @@ New: the test helpers, moved out of `manifatura-core`.
 
 #### Added
 
+- `Local::inherit_env` chooses which of this process's variables commands start from: `Inherit::Core` (the default, as before), `Inherit::All` or `Inherit::None`. `Local::exclude_env` keeps variables from commands by name or pattern, and `pass_env` now takes patterns too (`UV_INDEX_*`). `TMPDIR` is still the env's scratch directory.
 - `Exec::watch`: the commands kept for every session and the exec events from that moment, taken together, so a client misses and repeats nothing.
 - `ExecEvent::Backgrounded`, sent once when a call returns while its command still runs, and `ProcessInfo::background`. A client no longer reads "Process running with session ID" out of tool output.
 - `ProcessInfo::root`, the top-level session a subagent's command runs for. `ExecEvent` and `ProcessInfo` are `Serialize`.

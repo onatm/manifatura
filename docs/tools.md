@@ -125,13 +125,22 @@ let agent = Agent::new("You review code; you change nothing.")
 
 Tools act through an `Env`: run a command, read, write, list and remove files. The runtime has one (`RuntimeBuilder::env`), and an agent can have its own (`Agent::env`).
 
-`tools::Local` is this machine, with no isolation: commands run as the current user, in the workspace directory. They get only an allowlisted environment (`PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TERM`, and `TMPDIR` set to a private scratch directory), never the process's own secrets unless named:
+`tools::Local` is this machine, with no isolation: commands run as the current user, in the workspace directory. By default they get only the core variables (`PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TERM`), with `TMPDIR` set to a private scratch directory, and none of the process's own secrets unless named:
 
 ```rust
 let env = tools::Local::new("/srv/checkouts/shop")?
     .pass_env("GH_TOKEN")               // from this process's environment
+    .pass_env("UV_INDEX_*")             // `*` matches any run of characters
     .set_env("CI", "true");
 let rt = Runtime::builder().provider(providers::from_env()?).env(env).build();
+```
+
+`inherit_env` chooses what commands start from: `Inherit::Core` (the default), `Inherit::All` (every variable of this process) or `Inherit::None`. `pass_env` adds to it and `exclude_env` takes away, by name or pattern, from both; what `set_env` sets is kept. A command the model runs can print what it gets, so pass only what you would show the model:
+
+```rust
+let env = tools::Local::new(".")?
+    .inherit_env(tools::Inherit::All)   // the user's shell environment, as other coding agents give it
+    .exclude_env("*_API_KEY");
 ```
 
 A sandbox, a container or a remote machine is another `Env` implementation; the tools do not change. Paths the model gives resolve against the env's working directory, and `Local` does not stop them leaving it: isolation belongs to the env. [Environments](environments.md) shows how to write one, with a Docker container as the example.
