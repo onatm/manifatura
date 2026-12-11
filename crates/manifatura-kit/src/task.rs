@@ -448,9 +448,6 @@ impl Task {
         let child_id = child.id().clone();
 
         let setup = async {
-            // Opening the child first makes its status, model included, known from its first
-            // event on.
-            child.state_map().await?;
             for (key, value) in &origin.state {
                 if self.shares(key) {
                     child.set_state(key.clone(), value.clone()).await?;

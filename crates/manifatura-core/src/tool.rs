@@ -148,6 +148,24 @@ impl IntoToolResult for ToolResult {
         Ok(self)
     }
 }
+/// What another tool did, passed on as it is: for a tool that wraps another and returns its
+/// [`ToolOutcome`], failures included.
+///
+/// ```
+/// # use manifatura_core::{Tool, ToolCx, ToolError};
+/// # fn wrap(inner: Tool) -> Tool {
+/// Tool::new("patch", "Applies a patch.").run_text(move |text: String, cx: ToolCx| {
+///     let inner = inner.clone();
+///     async move { Ok::<_, ToolError>(inner.call(text.into(), cx).await) }
+/// })
+/// # }
+/// ```
+impl<T: IntoToolResult> IntoToolResult for Result<T, ToolFailure> {
+    fn into_tool_result(self) -> ToolOutcome {
+        self.and_then(IntoToolResult::into_tool_result)
+    }
+}
+
 impl IntoToolResult for String {
     fn into_tool_result(self) -> ToolOutcome {
         Ok(ToolResult::ok(self))

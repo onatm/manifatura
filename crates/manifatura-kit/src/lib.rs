@@ -14,6 +14,7 @@
 //! | [`catalog`] | Deferred tools behind `find_tools` and `run_tool` |
 //! | [`repair`] | Coerces tool inputs to the schema |
 //! | [`retry`], [`Retry`] | A `ModelError` hook: retries rate limits, server and network failures, with backoff |
+//! | [`tool_failures`] | A `ToolResult` hook: words each failed call for the model |
 //! | [`max_steps`], [`MaxSteps`] | Ends a turn that makes more than `n` model calls since the last prompt or steer |
 //! | [`system_delta`] | Keeps the first system prompt; later changes become notes |
 //! | [`Titler`] | Asks a model for a session's title from its first request, kept as its label |
@@ -43,6 +44,7 @@ mod approve;
 mod catalog;
 pub mod compaction;
 pub mod context;
+mod failures;
 mod repair;
 mod retry;
 mod steps;
@@ -58,6 +60,7 @@ pub use approve::{
 };
 pub use catalog::{CALL_TOOL, SEARCH_TOOL, catalog, catalog_with, unwrap_call};
 pub use compaction::Summarizer;
+pub use failures::tool_failures;
 pub use repair::{repair, repair_input};
 pub use retry::{Retry, retry};
 pub use steps::{MaxSteps, max_steps};
