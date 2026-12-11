@@ -2098,6 +2098,8 @@ dependencies = [
  "ratatui-core",
  "ratatui-crossterm",
  "ratatui-textarea",
+ "reqwest",
+ "rustls",
  "schemars",
  "serde",
  "serde_json",
