@@ -940,7 +940,7 @@ impl Policy {
         {
             return Ok(());
         }
-        let mut request = Request::new(cx.session_id().clone(), action.clone())
+        let mut request = Request::from_hook(cx, action.clone())
             .scope(scope)
             .agent(cx.agent_name());
         if let Some(guard) = &v.guard {

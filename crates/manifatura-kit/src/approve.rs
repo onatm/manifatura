@@ -3,8 +3,9 @@
 //! siblings ask before tool calls through a callback; [`Approvals`] keeps each question as a
 //! pending request with an id, which any client can list and answer.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use manifatura_core::{Abort, Hooks, SessionId, ToolCall, hook};
@@ -217,6 +218,13 @@ pub struct Request {
     pub id: String,
     /// The session the action is in.
     pub session: SessionId,
+    /// The top-level session it comes from: `session` itself, or the root of the subagent
+    /// asking ([`Lineage::root`](manifatura_core::Lineage::root)). A client showing a task
+    /// filters on it.
+    pub root: SessionId,
+    /// When it was asked, in milliseconds since the Unix epoch; set by [`Approvals::ask`].
+    #[serde(default)]
+    pub asked_ms: u64,
     /// What is asked about: a tool call ([`Action::is_call`]) or another action.
     pub action: Action,
     /// What [`Answer::AllowAlways`] allows for the rest of the session; show it to the person.
@@ -244,6 +252,8 @@ impl Request {
         let action = action.into();
         Self {
             id: String::new(),
+            root: session.clone(),
+            asked_ms: 0,
             session,
             scope: format!("{} {}", action.name, action.input),
             action,
@@ -252,6 +262,21 @@ impl Request {
             places: Vec::new(),
             agent: None,
         }
+    }
+
+    /// A request about `action` from the session a hook runs in, with its root.
+    pub fn from_hook(cx: &manifatura_core::HookCx, action: impl Into<Action>) -> Self {
+        let mut r = Self::new(cx.session_id().clone(), action);
+        if let Some(l) = cx.lineage() {
+            r.root = l.root.clone();
+        }
+        r
+    }
+
+    /// The top-level session it comes from, when `session` is a subagent's.
+    pub fn root(mut self, root: SessionId) -> Self {
+        self.root = root;
+        self
     }
 
     /// What "always" allows for the rest of the session.
@@ -303,7 +328,8 @@ pub enum ApprovalEvent {
         /// The answer.
         answer: Answer,
     },
-    /// A request is no longer waiting, unanswered: its turn was aborted.
+    /// A request is no longer waiting, unanswered: its turn was aborted, or whatever asked
+    /// went away.
     Cancelled {
         /// The request's id.
         id: String,
@@ -314,8 +340,7 @@ pub enum ApprovalEvent {
 
 /// Pending approval requests, answerable from anywhere: a terminal prompt, a web page, another
 /// person's client. A hook asks through it and waits; clients see each request through
-/// [`subscribe`](Self::subscribe) or [`pending`](Self::pending) and answer it by id with
-/// [`answer`](Self::answer). Cheap to clone; one is usually shared by a runtime's sessions.
+/// [`watch`](Self::watch) and answer it by id with [`answer`](Self::answer). Cheap to clone; one is usually shared by a runtime's sessions.
 ///
 /// ```no_run
 /// # use manifatura_core::{Agent, ToolCall};
@@ -338,8 +363,19 @@ pub enum ApprovalEvent {
 pub struct Approvals(Arc<Inner>);
 
 struct Inner {
-    pending: Mutex<BTreeMap<String, (Request, oneshot::Sender<Answer>)>>,
+    /// In the order asked. Events are sent under this lock, so [`Approvals::watch`] takes the
+    /// requests and subscribes in one breath.
+    pending: Mutex<Vec<Pending>>,
     events: broadcast::Sender<ApprovalEvent>,
+    /// Numbers each ask, so an asker going away cancels only its own request, not one asked
+    /// again under the same id.
+    asks: AtomicU64,
+}
+
+struct Pending {
+    request: Request,
+    reply: oneshot::Sender<Answer>,
+    ask: u64,
 }
 
 impl std::fmt::Debug for Approvals {
@@ -360,34 +396,40 @@ impl Approvals {
     /// No requests yet.
     pub fn new() -> Self {
         Self(Arc::new(Inner {
-            pending: Mutex::new(BTreeMap::new()),
+            pending: Mutex::new(Vec::new()),
+            asks: AtomicU64::new(0),
             events: broadcast::channel(256).0,
         }))
     }
 
-    /// Requests as they come and go. A client that starts late reads
-    /// [`pending`](Self::pending) first.
+    /// Requests as they come and go. A client that shows them takes [`watch`](Self::watch).
     pub fn subscribe(&self) -> broadcast::Receiver<ApprovalEvent> {
         self.0.events.subscribe()
     }
 
-    /// The requests waiting now, oldest first.
+    /// The requests waiting, in the order they were asked, and the approval events from that
+    /// moment, taken together: no event falls between the two, and none is in both. A client
+    /// that falls behind the events calls this again. A [`ApprovalEvent::Requested`] for an id
+    /// already waiting replaces it.
+    pub fn watch(&self) -> (Vec<Request>, broadcast::Receiver<ApprovalEvent>) {
+        let pending = self.0.pending.lock().unwrap();
+        let events = self.0.events.subscribe();
+        (pending.iter().map(|p| p.request.clone()).collect(), events)
+    }
+
+    /// The requests waiting now, in the order they were asked.
     pub fn pending(&self) -> Vec<Request> {
-        self.0
-            .pending
-            .lock()
-            .unwrap()
-            .values()
-            .map(|(r, _)| r.clone())
-            .collect()
+        self.watch().0
     }
 
     /// Answers the request `id`. `false` when no request by that id waits (answered already,
     /// or cancelled): the first answer wins.
     pub fn answer(&self, id: &str, answer: Answer) -> bool {
-        let Some((request, reply)) = self.0.pending.lock().unwrap().remove(id) else {
+        let mut pending = self.0.pending.lock().unwrap();
+        let Some(i) = pending.iter().position(|p| p.request.id == id) else {
             return false;
         };
+        let Pending { request, reply, .. } = pending.remove(i);
         let _ = self.0.events.send(ApprovalEvent::Answered {
             id: id.to_string(),
             session: request.session,
@@ -396,28 +438,52 @@ impl Approvals {
         reply.send(answer).is_ok()
     }
 
-    /// Asks: adds `request` (given a fresh id) to the pending ones, announces it, and waits
-    /// for an answer. When `abort` fires first, the request is cancelled and the answer is a
-    /// denial.
+    /// Asks: adds `request` (given a fresh id, and the time) to the pending ones, announces it,
+    /// and waits for an answer. When `abort` fires first, the request is cancelled and the
+    /// answer is a denial. A request whose asker goes away unanswered is cancelled too.
     pub async fn ask(&self, mut request: Request, abort: &Abort) -> Answer {
         request.id = manifatura_core::new_id();
-        let id = request.id.clone();
-        let session = request.session.clone();
+        request.asked_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
         let (tx, rx) = oneshot::channel();
-        self.0
-            .pending
-            .lock()
-            .unwrap()
-            .insert(id.clone(), (request.clone(), tx));
-        let _ = self.0.events.send(ApprovalEvent::Requested(request));
+        let ask = self.0.asks.fetch_add(1, Ordering::Relaxed);
+        let waiting = Waiting {
+            approvals: self,
+            ask,
+            session: request.session.clone(),
+        };
+        {
+            let mut pending = self.0.pending.lock().unwrap();
+            let entry = Pending {
+                request: request.clone(),
+                reply: tx,
+                ask,
+            };
+            match pending.iter().position(|p| p.request.id == request.id) {
+                Some(i) => pending[i] = entry,
+                None => pending.push(entry),
+            }
+            let _ = self.0.events.send(ApprovalEvent::Requested(request));
+        }
         tokio::select! {
             a = rx => a.unwrap_or(Answer::Deny(Some("the approval was dropped".into()))),
             _ = abort.aborted() => {
-                if self.0.pending.lock().unwrap().remove(&id).is_some() {
-                    let _ = self.0.events.send(ApprovalEvent::Cancelled { id, session });
-                }
+                drop(waiting);
                 Answer::Deny(Some("aborted while waiting for approval".into()))
             }
+        }
+    }
+
+    /// Takes the request of `ask` off the pending ones, unanswered, and tells clients.
+    fn cancel(&self, ask: u64, session: &SessionId) {
+        let mut pending = self.0.pending.lock().unwrap();
+        if let Some(i) = pending.iter().position(|p| p.ask == ask) {
+            let p = pending.remove(i);
+            let _ = self.0.events.send(ApprovalEvent::Cancelled {
+                id: p.request.id,
+                session: session.clone(),
+            });
         }
     }
 
@@ -444,7 +510,7 @@ impl Approvals {
                 if cx.state::<bool>(&key) == Some(true) {
                     return hook::ToolDecision::Run(e);
                 }
-                let request = Request::new(cx.session_id().clone(), e.call.clone()).scope(scope);
+                let request = Request::from_hook(&cx, e.call.clone()).scope(scope);
                 let answer = approvals.ask(request, cx.abort()).await;
                 record(&cx, &Action::from(&e.call), &answer);
                 match answer {
@@ -459,6 +525,19 @@ impl Approvals {
                 }
             }
         })
+    }
+}
+
+/// A request being asked: cancelled if its asker goes away before an answer.
+struct Waiting<'a> {
+    approvals: &'a Approvals,
+    ask: u64,
+    session: SessionId,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.approvals.cancel(self.ask, &self.session);
     }
 }
 

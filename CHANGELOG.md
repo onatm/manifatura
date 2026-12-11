@@ -96,14 +96,22 @@ New: the test helpers, moved out of `manifatura-core`.
 
 #### Breaking
 
+- `Request` carries `root`, the top-level session a subagent's request comes from, and `asked_ms`, when it was asked. Code that builds a `Request` with a struct literal needs both; `Request::new` sets `root` to the session.
+- `Approvals::pending` lists requests in the order they were asked, as its documentation said; it sorted them by id.
 - `denial` is removed. `approve` denies with the answer's reason as given (`ToolFailure::Denied { reason }`), and the agent's `ToolResult` hook words it.
 
 #### Added
 
+- `Approvals::watch`: the requests waiting and the approval events from that moment, taken together, so a client misses and repeats nothing.
+- `Request::from_hook(cx, action)`, which names the session and its root; `approve_by` and `manifatura-policy` use it.
 - `kit::retry()` and `kit::Retry`: a `ModelError` hook that retries rate limits, the provider failing on its side and network failures, whether the request failed or the stream broke mid-reply (three retries from about 2 s by default). Waits are jittered, honour the provider's `retry_after` up to the longest wait, and an abort during one ends the turn.
 - `compaction::SUMMARY_PREFIX`: `Summarizer` starts its summaries with it, the framing core used to add.
 - `tokens::Chars`: a token `Estimator` that counts about 3.5 characters a token, for `Agent::estimator`. `compaction` counts with it.
 - `kit::max_steps(n)` and `kit::MaxSteps`: ends a turn that makes more than `n` model calls since the last prompt or a person's steer, as `Error::Stopped` with kind `"max_steps"` and data `{"limit": n}`. A hook's steer or continuation doesn't start the count again, and a retried call counts. `MaxSteps::count` gives a session's count to other hooks. `Task` applies it to each child, and its last-step note reads the same count.
+
+#### Fixed
+
+- A request whose asker goes away unanswered (its session closed, its call dropped) is cancelled, with `ApprovalEvent::Cancelled`, rather than waiting forever.
 
 ### manifatura-policy
 
@@ -115,10 +123,14 @@ New: the test helpers, moved out of `manifatura-core`.
 
 #### Breaking
 
+- `ExecEvent::Started` carries `info`, the command's whole `ProcessInfo`, in place of `id` and `command`.
 - `Exec::types_into_escalated` takes the tool's name and input (`types_into_escalated(&call.name, &call.input, session)`) in place of a `ToolCall`, as `is_escalation` does, so a policy can ask it about an action.
 
 #### Added
 
+- `Exec::watch`: the commands kept for every session and the exec events from that moment, taken together, so a client misses and repeats nothing.
+- `ExecEvent::Backgrounded`, sent once when a call returns while its command still runs, and `ProcessInfo::background`. A client no longer reads "Process running with session ID" out of tool output.
+- `ProcessInfo::root`, the top-level session a subagent's command runs for. `ExecEvent` and `ProcessInfo` are `Serialize`.
 - `web_fetch` (the `fetch` feature, `tools::fetch::WebFetch`): a web page by URL, as Markdown, a part at a time with `offset`. It upgrades `http` to HTTPS, reads 10 MB at most, and never connects to a loopback, private or link-local address, checking the addresses it connects to (`WebFetch::private_hosts(true)` allows them). It follows redirects itself and asks the hooks before one to another host, as `Authorize<Redirect>`, so a policy decides it as a fetch of where it goes.
 
 #### Fixed

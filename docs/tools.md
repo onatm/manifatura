@@ -202,7 +202,7 @@ let agent = Agent::new("…")
 
 A sandboxed command that fails the way a sandbox makes commands fail ("Operation not permitted", no route to a host) ends with a hint saying how to ask.
 
-For an app, `Exec::subscribe` streams every start and exit, `Exec::processes(session)` lists what a session keeps, and `Exec::kill(session, id)` stops one.
+For an app, `Exec::watch()` gives the commands kept for every session and the events from that moment, taken together, with nothing missed or seen twice: `Started` carries the whole `ProcessInfo`, `Backgrounded` says a call returned while its command still runs (`ProcessInfo::background`), and `Exited` ends every command, a killed one too. A command's `root` is the top-level session, so a client showing a task and its [subagents](child-agents.md) filters on it. A command the model has read to its exit is no longer listed; a client keeps finished ones for as long as it shows them. Output stays in the file `ProcessInfo::output` names, in the env. `Exec::processes(session)` lists what one session keeps, and `Exec::kill(session, id)` stops one.
 
 ## Web pages
 

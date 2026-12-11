@@ -30,7 +30,7 @@ use manifatura_core::{
     Env, ExecSpec, Hooks, ProcessInput, SessionId, Tool, ToolCx, ToolError, TtySize, hook,
 };
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, watch};
 
 /// The tool that starts a command.
@@ -54,19 +54,27 @@ const BYTES_PER_TOKEN: usize = 4;
 const PROTECTED: usize = 8;
 
 /// What happens to commands, for an app that shows them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ExecEvent {
-    /// A command started.
+    /// A command started: all a client keeps of it.
     Started {
         /// The session it runs for.
         session: SessionId,
-        /// Its session ID, as the model knows it.
-        id: u32,
-        /// The command line.
-        command: String,
+        /// The command.
+        info: ProcessInfo,
     },
-    /// A command exited.
+    /// A call returned while its command still runs: the model polls it, or hears when it
+    /// exits. Sent once per command.
+    Backgrounded {
+        /// The session it runs for.
+        session: SessionId,
+        /// Its session ID.
+        id: u32,
+    },
+    /// A command exited: the end of every command, a killed or dropped one included, as
+    /// dropping it kills it.
     Exited {
         /// The session it ran for.
         session: SessionId,
@@ -78,11 +86,14 @@ pub enum ExecEvent {
 }
 
 /// A command an [`Exec`] keeps, running or finished but not yet read to the end.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct ProcessInfo {
     /// Its session ID, as the model knows it.
     pub id: u32,
+    /// The top-level session it runs for: its own, or the root of the subagent that started
+    /// it. A client showing a task filters on it.
+    pub root: SessionId,
     /// The command line.
     pub command: String,
     /// Whether it runs in a terminal.
@@ -95,6 +106,8 @@ pub struct ProcessInfo {
     pub exit: Option<i32>,
     /// The file its output goes to, in the env.
     pub output: PathBuf,
+    /// Whether a call returned while it still ran.
+    pub background: bool,
 }
 
 /// Commands started with `exec_command`, per session. Cheap to clone; give its
@@ -139,6 +152,9 @@ struct Table {
 struct Proc {
     id: u32,
     session: SessionId,
+    root: SessionId,
+    /// Set under the tables' lock, with [`ExecEvent::Backgrounded`].
+    background: std::sync::atomic::AtomicBool,
     command: String,
     tty: bool,
     escalated: bool,
@@ -162,6 +178,20 @@ struct ProcState {
 impl Proc {
     fn exit_code(&self) -> Option<i32> {
         *self.exit.borrow()
+    }
+
+    fn info(&self) -> ProcessInfo {
+        ProcessInfo {
+            id: self.id,
+            root: self.root.clone(),
+            command: self.command.clone(),
+            tty: self.tty,
+            escalated: self.escalated,
+            started: self.started,
+            exit: self.exit_code(),
+            output: self.output.clone(),
+            background: self.background.load(std::sync::atomic::Ordering::Relaxed),
+        }
     }
 
     fn touch(&self) {
@@ -296,9 +326,30 @@ impl Exec {
             .is_some_and(|p| p.escalated)
     }
 
-    /// Every command's start and exit, as they happen.
+    /// Every command's start, backgrounding and exit, as they happen. A client that shows
+    /// commands takes [`watch`](Self::watch).
     pub fn subscribe(&self) -> broadcast::Receiver<ExecEvent> {
         self.0.events.subscribe()
+    }
+
+    /// The commands kept for every session, oldest first, and the exec events from that
+    /// moment, taken together: no event falls between the two, and none is in both. A command
+    /// exec has forgotten (the model read its exit, it was killed or dropped to make room) is
+    /// not listed; it sent [`ExecEvent::Exited`] first, or will, and ids are never reused.
+    pub fn watch(
+        &self,
+    ) -> (
+        Vec<(SessionId, ProcessInfo)>,
+        broadcast::Receiver<ExecEvent>,
+    ) {
+        let tables = self.0.tables.lock().unwrap();
+        let events = self.0.events.subscribe();
+        let mut all: Vec<(SessionId, ProcessInfo)> = tables
+            .iter()
+            .flat_map(|(s, t)| t.procs.values().map(|p| (s.clone(), p.info())))
+            .collect();
+        all.sort_by_key(|(_, p)| p.started);
+        (all, events)
     }
 
     /// The commands a session keeps, by session ID.
@@ -307,18 +358,7 @@ impl Exec {
         let Some(t) = tables.get(session) else {
             return Vec::new();
         };
-        t.procs
-            .values()
-            .map(|p| ProcessInfo {
-                id: p.id,
-                command: p.command.clone(),
-                tty: p.tty,
-                escalated: p.escalated,
-                started: p.started,
-                exit: p.exit_code(),
-                output: p.output.clone(),
-            })
-            .collect()
+        t.procs.values().map(|p| p.info()).collect()
     }
 
     /// Kills one of a session's commands and forgets it. `false` when there is none by that ID.
@@ -357,6 +397,20 @@ impl Exec {
             .get_mut(session)
             .and_then(|t| t.procs.remove(&id));
         drop(removed);
+    }
+
+    /// Marks a command a call returned from while it runs, telling clients the first time.
+    fn backgrounded(&self, proc: &Proc) {
+        let _tables = self.0.tables.lock().unwrap();
+        if !proc
+            .background
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            let _ = self.0.events.send(ExecEvent::Backgrounded {
+                session: proc.session.clone(),
+                id: proc.id,
+            });
+        }
     }
 
     /// The next session ID, making room for it first.
@@ -436,6 +490,7 @@ impl Exec {
         let id = self.reserve(&session);
         let (exit_tx, exit_rx) = watch::channel(None);
         let (control, mut control_rx) = mpsc::unbounded_channel();
+        let inner = Arc::downgrade(&self.0);
         let events = self.0.events.clone();
         let (exit_env, exit_file, exit_session) = (env.clone(), job.join("exit"), session.clone());
         tokio::spawn(async move {
@@ -455,6 +510,10 @@ impl Exec {
             let _ = exit_env
                 .write(&exit_file, code.to_string().as_bytes())
                 .await;
+            // The exit and its event under the tables' lock, so a watch has both or neither. With
+            // the `Exec` gone, nothing can watch, but subscribers still hear of the exit.
+            let inner = inner.upgrade();
+            let _tables = inner.as_ref().map(|i| i.tables.lock().unwrap());
             let _ = exit_tx.send(Some(code));
             let _ = events.send(ExecEvent::Exited {
                 session: exit_session,
@@ -465,6 +524,10 @@ impl Exec {
         let proc = Arc::new(Proc {
             id,
             session: session.clone(),
+            root: cx
+                .lineage()
+                .map_or_else(|| session.clone(), |l| l.root.clone()),
+            background: Default::default(),
             command: i.cmd.clone(),
             tty,
             escalated,
@@ -480,19 +543,13 @@ impl Exec {
                 exit_reported: false,
             }),
         });
-        self.0
-            .tables
-            .lock()
-            .unwrap()
-            .entry(session.clone())
-            .or_default()
-            .procs
-            .insert(id, proc.clone());
-        let _ = self.0.events.send(ExecEvent::Started {
-            session,
-            id,
-            command: i.cmd,
-        });
+        {
+            let mut tables = self.0.tables.lock().unwrap();
+            let t = tables.entry(session.clone()).or_default();
+            t.procs.insert(id, proc.clone());
+            let info = proc.info();
+            let _ = self.0.events.send(ExecEvent::Started { session, info });
+        }
 
         let wait = clamp(
             i.yield_time_ms.unwrap_or(DEFAULT_YIELD_MS),
@@ -599,7 +656,10 @@ impl Exec {
                 out.push_str(&format!("Process exited with code {code}\n"));
                 self.forget(&proc.session, proc.id);
             }
-            None => out.push_str(&format!("Process running with session ID {}\n", proc.id)),
+            None => {
+                self.backgrounded(proc);
+                out.push_str(&format!("Process running with session ID {}\n", proc.id));
+            }
         }
         if let Some(tokens) = original {
             out.push_str(&format!("Original token count: {tokens}\n"));
