@@ -97,12 +97,16 @@ New: the test helpers, moved out of `manifatura-core`.
 
 #### Breaking
 
+- `Subagent::new(name, description)` is the one way to make a subagent, and runs the calling session's own agent, a fork. `Subagent::agent(|parent| …)` builds its agent from that one when each task starts (its env, hooks and tools, on its current model and effort): starting from the parent keeps its env and hooks, and `move |_| agent.clone()` runs an agent of its own. `like_parent`, `shaped`, `shape`, `model`, `effort`, `with` and `max_steps` are removed: each is a line of `agent`. A subagent given an agent directly no longer falls back to the runtime's env unseen.
+- A subagent has no step limit unless it is given one: `Task::default_max_steps` and `DEFAULT_MAX_STEPS` are removed. `task::budget(n)`, added in `agent`, caps it and keeps the last step for its report; a definition's `max_steps` adds it.
+- No `subagent` custom record at the start of every child, and no `task::CUSTOM_KIND` or `task::parent`: the child's lineage holds its parent and the task call (`manifatura::lineage`).
 - `Request` carries `root`, the top-level session a subagent's request comes from, and `asked_ms`, when it was asked. Code that builds a `Request` with a struct literal needs both; `Request::new` sets `root` to the session.
 - `Approvals::pending` lists requests in the order they were asked, as its documentation said; it sorted them by id.
 - `denial` is removed. `approve` denies with the answer's reason as given (`ToolFailure::Denied { reason }`), and the agent's `ToolResult` hook words it.
 
 #### Added
 
+- `Definition::agent(parent)`: the agent a definition describes, built from the parent's, for a host that builds more of a subagent itself.
 - `ContextFiles::nested(paths)`: hooks that find `AGENTS.md` files in the directories the agent reaches after the session starts, below the working directory or in another repository, and send each new one to the model once, as a note. The app names the paths each tool call touched, as a `Touch::Read` or a `Touch::Change`; a session started inside a repository sends another repository's files only after a change there, and after a read points at them in one line. Paths are compared without `.` and `..`. What was searched is kept in session state and forgotten after a compaction.
 - `catalog_with(describe)`: `catalog()` with a line about what each namespace of deferred tools reaches, such as an MCP server's systems and hosts, in what `find_tools` says the catalog holds. `describe` is asked at each step, so it can follow what is connected.
 - `Approvals::watch`: the requests waiting and the approval events from that moment, taken together, so a client misses and repeats nothing.

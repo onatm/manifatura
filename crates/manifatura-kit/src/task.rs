@@ -9,14 +9,15 @@
 //! context: only its final reply comes back, as the tool's result. Aborting the parent's turn
 //! aborts the child.
 //!
-//! A [`Subagent`] is an agent of its own ([`Subagent::new`]), one built from the calling
-//! session's agent when the task starts ([`Subagent::shaped`]: its hooks and current tools,
-//! with instructions of its own and fewer tools), or a fork, the calling session's own agent
-//! ([`Subagent::like_parent`]): the same instructions, tools and hooks, with a
-//! [`brief`](Subagent::brief) before the task saying what its role is. A fork sends the same
-//! system prompt and tool declarations, so a provider that caches processed prompts reuses
-//! the parent's for it; a child with a prompt or tools of its own does not. A subagent can also
-//! be written as Markdown ([`agents::Definition`](crate::agents::Definition)).
+//! A [`Subagent`] runs the calling session's own agent, a fork, unless [`agent`](Subagent::agent)
+//! says how to build its agent from that one when each task starts. Starting from the parent
+//! keeps what it has: its env, hooks and current tools, on the model and effort the session
+//! runs on now. The function changes what the child needs, such as its instructions or fewer
+//! tools, or returns an agent of its own. Give a fork a [`brief`](Subagent::brief) before the
+//! task saying what its role is. A fork sends the same system prompt and tool declarations, so
+//! a provider that caches processed prompts reuses the parent's for it; a child with a prompt
+//! or tools of its own does not. A subagent can also be written as Markdown
+//! ([`agents::Definition`](crate::agents::Definition)).
 //!
 //! ```no_run
 //! # fn demo(mut tools: Vec<manifatura_core::Tool>) {
@@ -24,7 +25,7 @@
 //! use manifatura_kit::context::SystemPrompt;
 //! use manifatura_kit::task::{Subagent, Task};
 //!
-//! let explore = Subagent::like_parent(
+//! let explore = Subagent::new(
 //!     "explore",
 //!     "Answers one question about the code by searching and reading it.",
 //! )
@@ -39,188 +40,110 @@
 //! A child's tool calls go through its agent's hooks, so approvals ask as they do for the parent;
 //! "always" answers are shared both ways ([`Task::share_state`]). Each call appears in the
 //! parent's events as an `action.log` line, and [`Task::on_event`] sees every child event.
-//! Subagents nest only as deep as [`Task::max_depth`], one level by default: a child's depth is
-//! in its [`Lineage`](manifatura_core::Lineage).
+//! Subagents nest only as deep as [`Task::max_depth`], one level by default. A child's
+//! [`Lineage`](manifatura_core::Lineage) names its parent, the task call that started it and
+//! its depth.
+//!
+//! A child has no step limit of its own, as any session: add [`budget`] to its agent to bound it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use manifatura_core::{
-    Abort, Agent, Effort, Entry, Error, Event, Hooks, Message, Record, Role, Session, SessionId,
-    SessionStatus, Tool, ToolChoice, ToolCx, ToolHandler, ToolOutcome, ToolResult, ToolSpec, hook,
-    new_id,
+    Abort, Agent, Effort, Error, Event, Hooks, Message, Role, Session, SessionId, SessionStatus,
+    Tool, ToolChoice, ToolCx, ToolHandler, ToolOutcome, ToolResult, ToolSpec, hook, new_id,
 };
 use serde_json::{Value, json};
 
-use crate::agents::{Definition, keep_tools};
+use crate::agents::Definition;
 
 /// The name of the tool that starts a subagent.
 pub const TASK_TOOL: &str = "task";
 
-/// The kind of the custom record that opens every child session the task tool starts: the
-/// parent's id, the task call's id and the subagent's name.
-pub const CUSTOM_KIND: &str = "subagent";
-
-/// The most model calls a subagent makes when it sets no limit of its own: enough for a
-/// thorough search or a focused change, and a bound on a child that loses its way.
-pub const DEFAULT_MAX_STEPS: usize = 50;
-
 /// The default limit for a subagent's report, in bytes.
 pub const DEFAULT_MAX_RESULT_BYTES: usize = 16 * 1024;
 
-/// Builds a child's agent from its parent's, as the parent session runs it when the task starts.
-type Shape = Arc<dyn Fn(Agent) -> Result<Agent, String> + Send + Sync>;
-
-/// Where a child's agent comes from.
-#[derive(Clone)]
-enum Source {
-    /// The calling session's own agent.
-    Parent,
-    /// An agent of its own.
-    Own(Agent),
-    /// Built from the calling session's agent when the task starts.
-    Shaped(Shape),
-}
-
-impl std::fmt::Debug for Source {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Source::Parent => f.write_str("Parent"),
-            Source::Own(agent) => f.debug_tuple("Own").field(agent).finish(),
-            Source::Shaped(_) => f.write_str("Shaped"),
-        }
-    }
-}
+/// Builds a child's agent from the calling session's agent when a task starts.
+type Build = Arc<dyn Fn(Agent) -> Agent + Send + Sync>;
 
 /// An agent offered through the [`TASK_TOOL`] tool.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Subagent {
     name: String,
     description: String,
-    agent: Source,
+    build: Build,
     brief: Option<String>,
-    max_steps: Option<usize>,
-    model: Option<String>,
-    effort: Option<Effort>,
+}
+
+impl std::fmt::Debug for Subagent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Subagent")
+            .field("name", &self.name)
+            .field("description", &self.description)
+            .field("brief", &self.brief)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Subagent {
-    /// A subagent that runs `agent`, whose instructions say what it does. It is recorded under
-    /// `name`.
-    pub fn new(name: impl Into<String>, description: impl Into<String>, agent: Agent) -> Self {
-        Self {
-            agent: Source::Own(agent),
-            ..Self::like_parent(name, description)
-        }
-    }
-
-    /// A subagent whose agent `shape` builds from the calling session's agent when the task
-    /// starts: that agent's tools as they are then (servers connected since included), its
-    /// hooks, and the session's model and effort. `shape` gives it instructions of its own,
-    /// fewer tools, and so on; an error stops the task with that message.
-    pub fn shaped(
-        name: impl Into<String>,
-        description: impl Into<String>,
-        shape: impl Fn(Agent) -> Result<Agent, String> + Send + Sync + 'static,
-    ) -> Self {
-        Self {
-            agent: Source::Shaped(Arc::new(shape)),
-            ..Self::like_parent(name, description)
-        }
-    }
-
-    /// The same subagent built by `shape` instead, as [`shaped`](Self::shaped) describes: for a
-    /// host that builds a definition's agent itself, keeping the definition's other settings.
-    pub fn shape(
-        mut self,
-        shape: impl Fn(Agent) -> Result<Agent, String> + Send + Sync + 'static,
-    ) -> Self {
-        self.agent = Source::Shaped(Arc::new(shape));
-        self
-    }
-
-    /// A subagent that runs the calling session's own agent: its instructions, tools, model
-    /// settings and hooks. Give it a [`brief`](Self::brief) saying what its role is.
-    pub fn like_parent(name: impl Into<String>, description: impl Into<String>) -> Self {
+    /// A subagent that runs the calling session's own agent, a fork, as the session runs it when
+    /// the task starts: its instructions, tools, hooks and env, on the model and effort it uses
+    /// now. Give it a [`brief`](Self::brief) saying what its role is, or another agent with
+    /// [`agent`](Self::agent).
+    pub fn new(name: impl Into<String>, description: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             description: description.into(),
-            agent: Source::Parent,
+            build: Arc::new(|parent| parent),
             brief: None,
-            max_steps: None,
-            model: None,
-            effort: None,
         }
     }
 
-    /// The model the child runs on. Unset, a child like its parent runs on the model its
-    /// parent session uses now.
-    pub fn model(mut self, model: impl Into<String>) -> Self {
-        self.model = Some(model.into());
+    /// Builds the child's agent from the calling session's agent, which `build` gets as
+    /// [`new`](Self::new) describes, when each task starts. The child runs what it returns,
+    /// named after the subagent.
+    ///
+    /// ```
+    /// use manifatura_core::Agent;
+    /// use manifatura_kit::agents::keep_tools;
+    /// use manifatura_kit::task::{Subagent, budget};
+    ///
+    /// // The parent's env and hooks, with a prompt, fewer tools and a step limit of its own.
+    /// let researcher = Subagent::new("researcher", "Gathers evidence.").agent(|parent| {
+    ///     keep_tools(parent, Some(&["read".into()]))
+    ///         .with_instructions("You research for another agent.")
+    ///         .hooks(budget(30))
+    /// });
+    ///
+    /// // An agent of its own: its env, or the runtime's when it sets none, and its hooks only.
+    /// // Hooks every session must get belong on the runtime.
+    /// let own = Agent::new("You review code.");
+    /// let reviewer = Subagent::new("reviewer", "Reviews code.").agent(move |_| own.clone());
+    /// ```
+    pub fn agent(mut self, build: impl Fn(Agent) -> Agent + Send + Sync + 'static) -> Self {
+        self.build = Arc::new(build);
         self
     }
 
-    /// The reasoning effort the child runs at. Unset, a child like its parent reasons as its
-    /// parent session does now.
-    pub fn effort(mut self, effort: Effort) -> Self {
-        self.effort = Some(effort);
-        self
-    }
-
-    /// Text sent before the task in the child's first prompt: its role, how to work, what to
-    /// report.
+    /// Text sent before the task in the child's first message, such as what its role is.
     pub fn brief(mut self, text: impl Into<String>) -> Self {
         let text = text.into();
         self.brief = (!text.trim().is_empty()).then(|| text.trim().to_string());
         self
     }
 
-    /// The most model calls the child makes (default [`DEFAULT_MAX_STEPS`], or
-    /// [`Task::default_max_steps`]; applied with [`MaxSteps`](crate::MaxSteps)), the last of them for its
-    /// report: from halfway on, each request tells the child which step it is on, and on the
-    /// last one it may not call tools ([`ToolChoice::Off`]) and is asked to write its reply
-    /// from what it has found.
-    pub fn max_steps(mut self, n: usize) -> Self {
-        self.max_steps = Some(n.max(1));
-        self
-    }
-
-    /// A subagent from a [`Definition`]. By default it is an agent of its own, built from the
-    /// calling session's when the task starts: the body is its instructions, and it keeps only
-    /// the tools its `tools` patterns name ([`tool_matches`](crate::tool_matches)), or all of them without `tools`.
-    /// With `fork`, it runs the calling session's own agent, and the body becomes the brief.
-    /// Its `max_steps`, `model` and `effort` apply either way. Its `rules` and
-    /// `agents_md` are the host's to apply; a host that builds the instructions itself replaces
-    /// this agent with [`shape`](Self::shape).
+    /// A subagent written as Markdown: its agent is [`Definition::agent`], and a fork's body is
+    /// its brief. A host that builds more of the agent itself, such as its own instructions,
+    /// replaces it with [`agent`](Self::agent), starting from `def.agent(parent)`.
     pub fn from_definition(def: Definition) -> Self {
-        let mut sub = match def.fork {
-            true => Self::like_parent(def.name, def.description).brief(def.body),
-            false => {
-                let (body, tools) = (def.body, def.tools);
-                Self::shaped(def.name, def.description, move |parent| {
-                    Ok(keep_tools(parent, tools.as_deref()).with_instructions(body.clone()))
-                })
-            }
-        };
-        if let Some(n) = def.max_steps {
-            sub = sub.max_steps(n);
+        let brief = def.fork.then(|| def.body.clone());
+        let sub = Self::new(def.name.clone(), def.description.clone());
+        let sub = sub.agent(move |parent| def.agent(parent));
+        match brief {
+            Some(brief) => sub.brief(brief),
+            None => sub,
         }
-        sub.model = def.model;
-        sub.effort = def.effort;
-        sub
-    }
-
-    /// The same subagent with this model or effort, where they are given: for settings kept
-    /// apart from the definition, such as an app's config.
-    pub fn with(mut self, model: Option<String>, effort: Option<Effort>) -> Self {
-        if model.is_some() {
-            self.model = model;
-        }
-        if effort.is_some() {
-            self.effort = effort;
-        }
-        self
     }
 
     /// The name the parent calls it by.
@@ -263,7 +186,6 @@ pub struct Task {
     share: Vec<String>,
     sequential: bool,
     observer: Option<Observer>,
-    default_max_steps: usize,
 }
 
 impl std::fmt::Debug for Task {
@@ -288,14 +210,7 @@ impl Task {
             share: vec![crate::approval_key("")],
             sequential: false,
             observer: None,
-            default_max_steps: DEFAULT_MAX_STEPS,
         }
-    }
-
-    /// The most model calls of a subagent that sets no limit (default [`DEFAULT_MAX_STEPS`]).
-    pub fn default_max_steps(mut self, n: usize) -> Self {
-        self.default_max_steps = n.max(1);
-        self
     }
 
     /// The subagents, in order.
@@ -379,21 +294,6 @@ impl Task {
                  links, instead of reducing them to a phrase like \"several services\".",
             )
     }
-}
-
-/// The session that started `entries`' session: from its [`Lineage`](manifatura_core::Lineage),
-/// or, for a session written before sessions had one, from its [`CUSTOM_KIND`] record. `None`
-/// for a top-level session.
-pub fn parent(entries: &[Entry]) -> Option<SessionId> {
-    if let Some(lineage) = manifatura_core::lineage(entries) {
-        return Some(lineage.parent.clone());
-    }
-    entries.iter().find_map(|e| match &e.record {
-        Record::Custom { kind, data } if kind == CUSTOM_KIND => {
-            data["parent"].as_str().map(SessionId::from)
-        }
-        _ => None,
-    })
 }
 
 struct TaskCall(Arc<Task>);
@@ -528,34 +428,15 @@ impl Task {
             );
         }
 
-        // A child like its parent, or built from it, runs on what its parent session runs on now.
-        let parent_agent = || {
-            let mut agent = origin.agent.clone();
-            if let Some(model) = &origin.model {
-                agent = agent.model(model.clone());
-            }
-            if let Some(effort) = origin.effort {
-                agent = agent.reasoning(effort);
-            }
-            agent
-        };
-        let mut agent = match &sub.agent {
-            Source::Own(agent) => agent.clone(),
-            Source::Parent => parent_agent(),
-            Source::Shaped(shape) => match shape(parent_agent()) {
-                Ok(agent) => agent,
-                Err(error) => return fail(format!("cannot start subagent `{name}`: {error}")),
-            },
-        };
-        agent = agent.name(sub.name.clone());
-        if let Some(model) = &sub.model {
-            agent = agent.model(model.clone());
+        // The child is built from the parent's agent as the session runs it now.
+        let mut parent_agent = origin.agent.clone();
+        if let Some(model) = &origin.model {
+            parent_agent = parent_agent.model(model.clone());
         }
-        if let Some(effort) = sub.effort {
-            agent = agent.reasoning(effort);
+        if let Some(effort) = origin.effort {
+            parent_agent = parent_agent.reasoning(effort);
         }
-        let steps = crate::MaxSteps::new(sub.max_steps.unwrap_or(self.default_max_steps));
-        agent = agent.hooks(steps.hooks()).hooks(budget(steps));
+        let agent = (sub.build)(parent_agent).name(sub.name.clone());
         let parent = origin.session;
         let child = match origin.spawn {
             Spawn::Call(cx) => cx.child(&agent),
@@ -567,12 +448,9 @@ impl Task {
         let child_id = child.id().clone();
 
         let setup = async {
-            child
-                .append_custom(
-                    CUSTOM_KIND,
-                    json!({ "parent": parent.as_str(), "call_id": origin.call_id, "agent": sub.name }),
-                )
-                .await?;
+            // Opening the child first makes its status, model included, known from its first
+            // event on.
+            child.state_map().await?;
             for (key, value) in &origin.state {
                 if self.shares(key) {
                     child.set_state(key.clone(), value.clone()).await?;
@@ -668,12 +546,22 @@ impl Task {
 const LAST_STEP: &str = "This is your last step, and tools are off for it. Write your final reply now \
                          from what you have found, and say what you did not get to.";
 
-/// Tells the child which step it is on from halfway through its limit, and makes the last one
-/// a reply without tool calls. Only this request carries the note; the session keeps none.
-fn budget(steps: crate::MaxSteps) -> Hooks {
+/// A step limit for a child that ends with a report: at most `n` model calls per turn
+/// ([`MaxSteps`](crate::MaxSteps)). From halfway, each request tells the model which step it is
+/// on, and the last one is a reply with tools off. Only that request carries the note; the
+/// session keeps none.
+///
+/// ```
+/// use manifatura_kit::task::{Subagent, budget};
+///
+/// let explore = Subagent::new("explore", "Reads code.").agent(|parent| parent.hooks(budget(30)));
+/// ```
+pub fn budget(n: usize) -> Hooks {
+    let steps = crate::MaxSteps::new(n);
     let n = steps.limit();
+    let counting = steps.hooks();
     let at_request = steps.clone();
-    Hooks::new()
+    let warn = Hooks::new()
         .on(move |mut e: hook::Context, cx| {
             let step = steps.count(cx.session_id());
             async move {
@@ -695,7 +583,8 @@ fn budget(steps: crate::MaxSteps) -> Hooks {
                 }
                 e
             }
-        })
+        });
+    counting.and(warn)
 }
 
 /// A child's tool call as one line: the tool and its input, cut to 200 characters.

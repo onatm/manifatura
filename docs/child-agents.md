@@ -44,38 +44,42 @@ A subagent is an agent that another agent's model hands a self-contained task to
 
 ### Defining subagents
 
-A `Subagent` has a name, a description the caller's model chooses by, and the agent it runs:
+A `Subagent` has a name and a description the caller's model chooses by. It runs the calling session's own agent, a fork, unless `agent` gives a function that builds its agent from that one when each task starts:
 
 ```rust
-use manifatura::kit::task::{Subagent, Task};
-
-// An agent of its own: its instructions say what it does, and it has only its own tools.
-let reviewer = Subagent::new(
-    "reviewer",
-    "Reviews a change for bugs and reports them with path:line.",
-    Agent::new(REVIEWER).tools(manifatura::tools::by_name(&["read", "grep", "glob"])?),
-);
-
-// Built from the calling session's agent when the task starts: its hooks and current tools,
-// with instructions of its own and only the tools it needs.
-let researcher = Subagent::shaped("researcher", "Gathers evidence for one question.", |parent| {
-    let parent = manifatura::kit::agents::keep_tools(parent, Some(&["read".into(), "mcp__docs__*".into()]));
-    Ok(parent.with_instructions(RESEARCHER))
-});
+use manifatura::kit::agents::keep_tools;
+use manifatura::kit::task::{Subagent, Task, budget};
 
 // A fork: the calling session's own agent, with a brief before the task.
-let worker = Subagent::like_parent("worker", "Carries out one well-defined part of a change.")
-    .brief("You are doing one part of a larger change for another agent. Do only your part, then say what you changed.")
-    .max_steps(40);
+let worker = Subagent::new("worker", "Carries out one well-defined part of a change.")
+    .agent(|parent| parent.hooks(budget(40)))
+    .brief("You are doing one part of a larger change for another agent. Do only your part, then say what you changed.");
+
+// The parent's env and hooks, with instructions of its own, only the tools it needs and a
+// smaller model.
+let researcher = Subagent::new("researcher", "Gathers evidence for one question.").agent(|parent| {
+    keep_tools(parent, Some(&["read".into(), "mcp__docs__*".into()]))
+        .with_instructions(RESEARCHER)
+        .model("anthropic/claude-haiku-5-5")
+});
+
+// An agent of its own, which ignores the parent: its own tools, hooks and env.
+let reviewer_agent = Agent::new(REVIEWER).tools(review_tools).env(review_sandbox);
+let reviewer = Subagent::new("reviewer", "Reviews a change for bugs and reports them with path:line.")
+    .agent(move |_| reviewer_agent.clone());
 
 tools.push(Task::new([reviewer, researcher, worker]).tool());
 ```
 
-`Subagent::shaped` builds the child's agent from the calling session's agent when each task starts, so it has the hooks the parent has (approvals and all) and the tools it has then, including tools added since the subagent was defined; the closure gives it instructions of its own and leaves out tools. A pattern names a tool by the name the model calls it or, for a tool from an MCP server, as `mcp__<server>__<tool>`, with `*` matching any run of characters (`kit::tool_matches`; `keep_tools` keeps the tools some pattern names). A tool left out is never offered to the child, not refused when called.
+The function gets the calling session's agent as the session runs it at that moment: its instructions, its tools (servers connected since included), its hooks and its env, on the model and effort the session uses now, including a change made with `Session::set_model` or `set_reasoning`. What it returns is the child, named after the subagent. So the child takes what the function starts from:
 
-`Subagent::like_parent` runs the session's own agent, a fork: the same instructions, tools, model settings and hooks. Its requests then start with the same system prompt and tool declarations as the parent's, so a provider that caches processed prompts serves the child from the parent's cache, and the child's approvals, compaction and other hooks work as they do for the parent. The brief tells it what its role is; it goes before the task in the child's first message.
+- **Without `agent`** it runs the parent's own agent, a fork. Its requests start with the same system prompt and tool declarations as the parent's, so a provider that caches processed prompts serves the child from the parent's cache. The brief tells it its role; it goes before the task in the child's first message.
+- **Starting from `parent`** keeps the parent's env and hooks (approvals and all), and changes what the child needs with `Agent`'s own builders: `with_instructions`, `model`, `reasoning`, `hooks`, `without_tool`, or `keep_tools`, which keeps the tools some pattern names. A pattern names a tool by the name the model calls it or, for a tool from an MCP server, as `mcp__<server>__<tool>`, with `*` matching any run of characters (`kit::tool_matches`). A tool left out is never offered to the child, not refused when called.
+- **Ignoring it** (`move |_| agent.clone()`) runs an agent of its own, in its own env, or the runtime's when it sets none, under its own hooks only. Hooks that every session must get, such as a policy, limits or telemetry, belong on the runtime (`Runtime::builder().hooks(…)`), so they reach every child whatever its function does.
 
-A subagent can also be written as Markdown, the same way as a [skill](skills.md), as a `kit::agents::Definition`: frontmatter with a `name`, a `description` and optionally `tools`, `fork`, `agents_md`, `model`, `effort`, `max_steps` and `rules`, then the body; any other key is an error. `Subagent::from_definition` makes it an agent built from the calling session's, with the body as its instructions and, given `tools`, only the tools those patterns name. With `fork: true` it runs the calling session's own agent instead, and the body becomes the brief; `tools` and `agents_md` are errors with `fork`, since a fork has its parent's prompt and tools. `agents_md` (default `true`) is for a host that builds the instructions itself with `Subagent::shape`, saying whether to include its project instructions.
+A session that moves, such as from a laptop to a server, gets subagents that follow it: each task builds its child from the agent the session runs where it is then.
+
+A subagent can also be written as Markdown, the same way as a [skill](skills.md), as a `kit::agents::Definition`: frontmatter with a `name`, a `description` and optionally `tools`, `fork`, `agents_md`, `model`, `effort`, `max_steps` and `rules`, then the body; any other key is an error. `Definition::agent(parent)` builds the agent it describes from the parent's: the body as its instructions and, given `tools`, only the tools those patterns name; with `fork: true`, the parent's own agent. `model`, `effort` and `max_steps` (as `budget`) apply either way. `tools` and `agents_md` are errors with `fork`, since a fork has its parent's prompt and tools. `Subagent::from_definition` makes it a subagent, with a fork's body as its brief. `agents_md` (default `true`) is for a host that builds the instructions itself, saying whether to include its project instructions: it replaces the agent with `.agent(…)`, starting from `def.agent(parent)`.
 
 ```markdown
 ---
@@ -87,11 +91,11 @@ rules:
 You are exploring the code for another agent. Report what you found with path:line.
 ```
 
-`rules` is passed through as written (`Definition::rules`) for the host to apply to that subagent, such as with `manifatura-policy`'s agent rules, which apply in sessions whose agent has the subagent's name. `model` and `effort` choose what the child runs on; without them, a child like its parent runs on the model and effort its parent session uses at the time, including a change made with `Session::set_model` or `set_reasoning`. `Subagent::with` applies such settings kept elsewhere, such as an app's config.
+`rules` is passed through as written (`Definition::rules`) for the host to apply to that subagent, such as with `manifatura-policy`'s agent rules, which apply in sessions whose agent has the subagent's name.
 
 ```rust
 let def = manifatura::kit::agents::Definition::parse(include_str!("agents/explore.md"))?;
-let explore = Subagent::from_definition(def); // like its parent, with the body as its brief
+let explore = Subagent::from_definition(def);
 ```
 
 ### The task tool
@@ -110,7 +114,7 @@ The result is the child's last reply, cut at 16 KB (`max_result_bytes`). A child
 
 ### A subagent's session
 
-Each call opens a child session (`ToolCx::child`), named after the subagent, with `Origin::Tool` and the call's id in its lineage. Its first entry is a custom record of kind `subagent` (`task::CUSTOM_KIND`) holding the parent's id, the call's id and the subagent's name. `kit::task::parent(&entries)` names the parent, from the lineage or, for a session written before sessions had one, from that record.
+Each call opens a child session (`ToolCx::child`), named after the subagent, with `Origin::Tool` and the call's id in its lineage, which `manifatura::lineage(&entries)` reads.
 
 Aborting the caller's turn aborts the child.
 
@@ -126,15 +130,15 @@ let report = task.run(&session, "explore", question, &abort, |line| show(line)).
 
 ### Nesting
 
-A child of `like_parent` has the `task` tool too. `Task::max_depth(n)` says how deep subagents nest: at depth `n` a task call is refused with "do this task yourself". The default, 1, lets only top-level sessions start subagents. The depth is the child's lineage's; a hook in the child reads its subagent's name with `cx.agent_name()` and the top-level session with `cx.root()`, for hooks that treat a whole tree of sessions alike.
+A child built from its parent has the `task` tool too. `Task::max_depth(n)` says how deep subagents nest: at depth `n` a task call is refused with "do this task yourself". The default, 1, lets only top-level sessions start subagents. The depth is the child's lineage's; a hook in the child reads its subagent's name with `cx.agent_name()` and the top-level session with `cx.root()`, for hooks that treat a whole tree of sessions alike.
 
 ### Limiting what a child may do
 
-What a child may call is decided by its hooks, as for any session. With `manifatura-policy`, rules under `[agents.<name>]` apply only in that subagent's sessions, so a `deny` there refuses a tool to the child alone, and the policy's `session_tree(|cx| cx.root().to_string())` lets children share "always" answers with their parent and siblings. The child is still offered its agent's tools; to keep some out of its prompt, give it only the tools it needs (`tools` patterns, `Subagent::shaped`, or an agent of its own with `Subagent::new`), and to keep what it runs contained, an environment of its own, such as a read-only sandbox.
+What a child may call is decided by its hooks, as for any session. With `manifatura-policy`, rules under `[agents.<name>]` apply only in that subagent's sessions, so a `deny` there refuses a tool to the child alone, and the policy's `session_tree(|cx| cx.root().to_string())` lets children share "always" answers with their parent and siblings. The child is still offered its agent's tools; to keep some out of its prompt, give it only the tools it needs (`tools` patterns, `keep_tools` or `without_tool` in `agent`, or an agent of its own), and to keep what it runs contained, an environment of its own, such as a read-only sandbox.
 
 ### Step limits
 
-Every child's model calls are capped with `kit::MaxSteps`, at 50 by default (`DEFAULT_MAX_STEPS`; `Task::default_max_steps` changes it, `Subagent::max_steps(n)` sets one child's), and the last of them is kept for its reply:
+A child has no step limit of its own, as for any session: it runs until the model finishes, a hook stops it, or it is aborted. `task::budget(n)`, added to its agent (`.agent(|parent| parent.hooks(budget(40)))`) or by a definition's `max_steps`, caps it at `n` model calls (`kit::MaxSteps`) and keeps the last of them for its reply:
 
 - From halfway on, each request ends with a note saying which step it is (`Step 11 of 20. Keep the last step for your reply.`).
 - On step `n` the request asks for no tool calls (`ToolChoice::Off`), with the tools still declared, and ends with a note telling the child to write its reply from what it has found and say what it did not get to.

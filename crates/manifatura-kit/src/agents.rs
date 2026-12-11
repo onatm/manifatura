@@ -40,9 +40,9 @@ pub fn split_frontmatter(text: &str) -> Result<(&str, &str), &'static str> {
 /// `model`, `effort` and `rules`, then the body: the agent's instructions, or a fork's
 /// brief. Any other key is an error, and so are `tools` or `agents_md` with `fork`.
 ///
-/// It describes an agent built from another when it starts, as the [`task`](crate::task) tool
-/// does with [`Subagent::from_definition`](crate::task::Subagent::from_definition); an app can
-/// build any agent from one.
+/// It describes an agent built from another when it starts ([`agent`](Self::agent)), as the
+/// [`task`](crate::task) tool does with
+/// [`Subagent::from_definition`](crate::task::Subagent::from_definition).
 ///
 /// ```
 /// let def = manifatura_kit::agents::Definition::parse(
@@ -140,6 +140,30 @@ impl Definition {
             effort,
             body: body.to_string(),
         })
+    }
+}
+
+impl Definition {
+    /// The agent this definition describes, built from `parent`. Without `fork`, its body is the
+    /// instructions and it keeps only the tools `tools` names; a fork is `parent` itself, and
+    /// its body is the brief, which [`Subagent::from_definition`](crate::task::Subagent::from_definition)
+    /// sends. Either way, `model` and `effort` apply where given, and `max_steps` adds
+    /// [`task::budget`](crate::task::budget). `rules` and `agents_md` are the host's to apply.
+    pub fn agent(&self, parent: Agent) -> Agent {
+        let mut agent = match self.fork {
+            true => parent,
+            false => keep_tools(parent, self.tools.as_deref()).with_instructions(self.body.clone()),
+        };
+        if let Some(model) = &self.model {
+            agent = agent.model(model.clone());
+        }
+        if let Some(effort) = self.effort {
+            agent = agent.reasoning(effort);
+        }
+        if let Some(n) = self.max_steps {
+            agent = agent.hooks(crate::task::budget(n));
+        }
+        agent
     }
 }
 
