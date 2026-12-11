@@ -34,6 +34,7 @@ mod runtime;
 mod tool;
 mod turn;
 mod types;
+mod watch;
 
 pub use agent::{Agent, Estimator};
 pub use compact::{CompactCx, CompactPlan, CompactReport, Compactor};
@@ -60,6 +61,7 @@ pub use types::{
     Phase, ProviderError, Response, Role, StopReason, StreamEvent, TEXT_INPUT, Timing, ToolCall,
     ToolChoice, ToolFormat, ToolSpec, Usage, system_note_text, text_input_schema,
 };
+pub use watch::{CallInFlight, CallResult, CustomInFlight, InFlight, QueuedInput, TurnInFlight};
 
 pub use async_trait::async_trait;
 pub use futures_util::stream::BoxStream;

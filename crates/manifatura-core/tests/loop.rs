@@ -1670,6 +1670,7 @@ async fn event_hooks_see_every_event_in_order() {
         *seen.lock().unwrap(),
         [
             "turn.started",
+            "input.placed",
             "step.started",
             "message.appended",
             "action.started",
@@ -1755,7 +1756,9 @@ async fn tool_custom_records_come_with_the_result_and_follow_it_in_the_tree() {
             let s2 = s2.clone();
             async move {
                 let seen = match e {
-                    Event::Custom { turn, kind, data } => (turn.is_empty(), kind, data),
+                    Event::Custom {
+                        turn, kind, data, ..
+                    } => (turn.is_empty(), kind, data),
                     e => {
                         let v = serde_json::to_value(&e).unwrap();
                         (false, v["type"].as_str().unwrap().into(), Value::Null)
@@ -1795,6 +1798,7 @@ async fn tool_custom_records_come_with_the_result_and_follow_it_in_the_tree() {
         *seen.lock().unwrap(),
         [
             (false, "turn.started".into(), Value::Null),
+            (false, "input.placed".into(), Value::Null),
             (false, "step.started".into(), Value::Null),
             (false, "message.appended".into(), Value::Null),
             (false, "action.started".into(), Value::Null),

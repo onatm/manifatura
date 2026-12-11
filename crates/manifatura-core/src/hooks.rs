@@ -367,11 +367,14 @@ impl HookCx {
     /// To keep a turn going from a `TurnEnd` hook, return
     /// [`Next::Continue`](crate::hook::Next::Continue).
     pub fn steer(&self, text: impl Into<String>) {
-        self.shared.queue.lock().unwrap().steer.push(Queued {
+        let mut queue = self.shared.queue.lock().unwrap();
+        let q = Queued {
             id: new_id(),
             text: text.into(),
             kind: InputKind::HookSteer,
-        });
+        };
+        self.shared.queued(queue.running.as_deref(), &q);
+        queue.steer.push(q);
     }
 
     /// Compacts at the next safe point: before the next model call (so a

@@ -11,6 +11,8 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 #### Breaking
 
+- `Event::MessageAppended`, `Custom` and `Compacted` carry `entry`, the entry they recorded, and `Custom` carries the `call_id` of the tool that wrote it. Code that builds these variants, or matches them without `..`, needs the new fields.
+- A prompt's turn sends `InputPlaced` after `TurnStarted`, and a note or custom record written between turns sends `MessageAppended` or `Custom`. Code that expects an exact sequence of events sees the new ones.
 - `TtySize` has no `Default` (24 × 80) in core: `TtySize::new(rows, cols)` gives a size, and `manifatura-tools` starts its terminals at `exec::DEFAULT_TTY`.
 - `ModelInfo::context_window` and `max_output` are `Option<u32>`: `None` when nobody said. `ModelInfo::new(id)` takes the id alone; `.context_window(n)` and `.max_output(n)` set what is known.
 - The test helpers left core for their own crate, `manifatura-testing`, and core's `testing` feature is gone. `manifatura::testing`, with the umbrella's `testing` feature, works as before; a crate that used `manifatura-core`'s feature depends on `manifatura-testing` instead.
@@ -39,6 +41,9 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 #### Added
 
+- `Session::watch`: what the session has that isn't recorded yet (`InFlight`: the leaf, status, the running turn's streamed text and open tool batch, queued input, why it closed), and its events from that moment, taken together, so a client misses and repeats nothing.
+- Events for every change a client shows: `InputQueued`, `InputPlaced` and `InputDropped` for prompts and steers, `MessageDropped` when a failed call's streamed text won't be recorded, `StatusChanged`, `BranchChanged` and `SessionClosed`.
+- `Event::entry`, the entry an event names. `SessionStatus` is `Serialize`.
 - `Response::failed(error)`: a failed call with its `ProviderError` as it is.
 - `ErrorKind::OutputLimit`.
 - What a failed model call used is recorded as a `ModelCall`, as an aborted call's already was, so it counts toward the session's spend.

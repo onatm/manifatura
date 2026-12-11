@@ -1,7 +1,9 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::error::Error;
+use crate::error::{Error, Panicked};
+use crate::hook::InputKind;
+use crate::runtime::SessionStatus;
 use crate::tool::{ToolOutcome, ToolResult};
 use crate::types::{Message, ModelCall, Usage};
 
@@ -35,6 +37,8 @@ pub enum Event {
     Compacted {
         /// The turn's id, or empty.
         turn: String,
+        /// The compaction's entry.
+        entry: String,
         /// Estimated context tokens before the compaction.
         tokens_before: u64,
         /// Estimated context tokens after it.
@@ -71,6 +75,8 @@ pub enum Event {
     MessageAppended {
         /// The turn's id.
         turn: String,
+        /// The message's entry.
+        entry: String,
         /// The message, as recorded.
         message: Message,
         /// The model call that wrote it, for a reply: its model, usage and timing; `None` for
@@ -129,10 +135,78 @@ pub enum Event {
     Custom {
         /// The turn's id, or empty.
         turn: String,
+        /// The custom record's entry. A tool's is sent before its batch is stored, under the
+        /// id it is stored with.
+        entry: String,
+        /// The call that wrote it, for a tool's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
         /// What the data is, chosen by whoever wrote it.
         kind: String,
         /// The data.
         data: Value,
+    },
+    /// A prompt or steer is waiting for its turn's next safe point (a prompt, for its turn to
+    /// start). Sent to subscribers only, not to `Event` hooks.
+    #[serde(rename = "input.queued")]
+    InputQueued {
+        /// The turn it is for: a prompt's own, or the turn a steer is for.
+        turn: String,
+        /// The input's id: a prompt's turn id, or a steer's
+        /// [`Steered::input`](crate::Steered::input).
+        id: String,
+        /// Where it comes from.
+        kind: InputKind,
+        /// Its text, before `Input` hooks.
+        text: String,
+    },
+    /// A user message was recorded, after its `Input` hooks: a queued input, or a
+    /// continuation, which is placed without being queued.
+    #[serde(rename = "input.placed")]
+    InputPlaced {
+        /// The turn's id.
+        turn: String,
+        /// The input's id, as `input.queued` gave it; a continuation's own.
+        id: String,
+        /// Where it comes from.
+        kind: InputKind,
+        /// The message's entry.
+        entry: String,
+    },
+    /// A queued input was not recorded: an `Input` hook dropped it, or its turn ended or never
+    /// ran first.
+    #[serde(rename = "input.dropped")]
+    InputDropped {
+        /// The turn it was for.
+        turn: String,
+        /// The input's id.
+        id: String,
+    },
+    /// A model call failed, and what it streamed won't be recorded. Sent before the
+    /// `ModelError` hooks run, so before any retry.
+    #[serde(rename = "message.dropped")]
+    MessageDropped {
+        /// The turn's id.
+        turn: String,
+    },
+    /// The session's model, effort or label changed.
+    #[serde(rename = "status.changed")]
+    StatusChanged {
+        /// The session's status now.
+        status: SessionStatus,
+    },
+    /// The session moved to another branch ([`Session::branch`](crate::Session::branch)).
+    #[serde(rename = "branch.changed")]
+    BranchChanged {
+        /// The entry the next message follows; `None` for an empty branch.
+        leaf: Option<String>,
+    },
+    /// The session takes no more jobs: something panicked outside a turn. Sent to subscribers
+    /// only, not to `Event` hooks.
+    #[serde(rename = "session.closed")]
+    SessionClosed {
+        /// What panicked.
+        reason: Panicked,
     },
     /// A turn ended: the last event of every turn.
     #[serde(rename = "turn.completed")]
@@ -148,10 +222,25 @@ pub enum Event {
 }
 
 impl Event {
+    /// The entry the event says was recorded, if it names one: a message, custom record,
+    /// placed input or compaction.
+    pub fn entry(&self) -> Option<&str> {
+        match self {
+            Event::MessageAppended { entry, .. }
+            | Event::Custom { entry, .. }
+            | Event::InputPlaced { entry, .. }
+            | Event::Compacted { entry, .. } => Some(entry),
+            _ => None,
+        }
+    }
+
     /// The id of the turn the event belongs to; empty for a compaction or custom record outside
-    /// turns.
+    /// turns, and for a change to the session itself (status, branch, closing).
     pub fn turn(&self) -> &str {
         match self {
+            Event::StatusChanged { .. }
+            | Event::BranchChanged { .. }
+            | Event::SessionClosed { .. } => "",
             Event::TurnStarted { turn }
             | Event::StepStarted { turn, .. }
             | Event::Compacted { turn, .. }
@@ -163,6 +252,10 @@ impl Event {
             | Event::ActionLog { turn, .. }
             | Event::ActionResult { turn, .. }
             | Event::Custom { turn, .. }
+            | Event::InputQueued { turn, .. }
+            | Event::InputPlaced { turn, .. }
+            | Event::InputDropped { turn, .. }
+            | Event::MessageDropped { turn }
             | Event::TurnCompleted { turn, .. } => turn,
         }
     }

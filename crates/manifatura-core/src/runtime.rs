@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use futures_util::{FutureExt, StreamExt};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::{OnceCell, broadcast, mpsc, oneshot};
@@ -28,6 +29,7 @@ use crate::turn::{self, TurnJob};
 use crate::types::{
     Effort, ErrorKind, Message, ModelRequest, Response, StreamEvent, ToolSpec, Usage,
 };
+use crate::watch::InFlight;
 
 /// The final result of a completed turn.
 #[derive(Clone, Debug)]
@@ -208,6 +210,7 @@ fn open(rt: &Arc<RtInner>, agent: &Agent, id: SessionId, lineage: Option<Lineage
         agent: agent.clone(),
         hooks,
         events: broadcast::channel(512).0,
+        watch: Mutex::default(),
         init: OnceCell::new(),
         initial: Mutex::new(None),
         queue: Mutex::default(),
@@ -290,7 +293,7 @@ impl Provider for NoProvider {
 }
 
 /// A snapshot of a session for status lines.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct SessionStatus {
     /// The model in use, after the session's own changes.
@@ -325,6 +328,9 @@ pub(crate) struct Shared {
     pub(crate) agent: Agent,
     pub(crate) hooks: Hooks,
     pub(crate) events: broadcast::Sender<Event>,
+    /// What the session has that isn't recorded, as of the last event sent: events are sent
+    /// under this lock, so [`Session::watch`] takes it and subscribes in one breath.
+    watch: Mutex<InFlight>,
     init: OnceCell<Result<(), StoreError>>,
     /// The entries loaded at init, and whether the session existed before.
     initial: Mutex<Option<(Vec<Entry>, bool)>>,
@@ -356,8 +362,7 @@ pub(crate) struct Queue {
 
 /// A user message waiting for the running turn's next safe point.
 pub(crate) struct Queued {
-    /// The id [`Session::steer`] returned. The input events will carry it.
-    #[expect(dead_code, reason = "read once events report placed input")]
+    /// The id [`Session::steer`] returned, which the input events carry.
     pub(crate) id: String,
     pub(crate) text: String,
     pub(crate) kind: InputKind,
@@ -584,7 +589,57 @@ impl Shared {
         if self.hooks.has::<Event>() {
             self.hooks.run(event.clone(), cx).await;
         }
+        self.send(event, None);
+    }
+
+    /// As [`emit`](Self::emit), for the event of something just recorded: the watched leaf
+    /// moves to `leaf` as it is sent, not before, so a watcher never has an entry in its leaf
+    /// and then its event.
+    pub(crate) async fn emit_at(&self, cx: &HookCx, event: Event, leaf: Option<String>) {
+        if self.hooks.has::<Event>() {
+            self.hooks.run(event.clone(), cx).await;
+        }
+        self.send(event, Some(leaf));
+    }
+
+    /// Sends an event to subscribers only, following it in what [`Session::watch`] gives.
+    pub(crate) fn send(&self, event: Event, leaf: Option<Option<String>>) {
+        let mut w = self.watch.lock().unwrap();
+        w.apply(&event);
+        if let Some(leaf) = leaf {
+            w.leaf = leaf;
+        }
         let _ = self.events.send(event);
+    }
+
+    /// Tells watchers a queued input won't be placed.
+    pub(crate) fn dropped(&self, turn: &str, id: &str) {
+        self.send(
+            Event::InputDropped {
+                turn: turn.into(),
+                id: id.into(),
+            },
+            None,
+        );
+    }
+
+    /// Sets the watched leaf where no event is pending: as the session is first projected.
+    pub(crate) fn set_watched_leaf(&self, leaf: Option<String>) {
+        self.watch.lock().unwrap().leaf = leaf;
+    }
+
+    /// Tells watchers an input is waiting. Called under the queue's lock, so the input can't
+    /// be placed before this is sent.
+    pub(crate) fn queued(&self, turn: Option<&str>, q: &Queued) {
+        self.send(
+            Event::InputQueued {
+                turn: turn.unwrap_or_default().into(),
+                id: q.id.clone(),
+                kind: q.kind,
+                text: q.text.clone(),
+            },
+            None,
+        );
     }
 }
 
@@ -655,18 +710,30 @@ impl Session {
     pub async fn prompt(&self, input: impl Into<String>) -> Result<Turn, Error> {
         self.shared.init().await?;
         let id = new_id();
+        let input = input.into();
         let events = self.shared.events.subscribe();
         let abort = Abort::new();
         let (done, done_rx) = oneshot::channel();
-        self.tx
-            .send(Job::Turn(TurnJob {
+        // Sent before the job, so the worker can't place it first.
+        self.shared.queued(
+            Some(&id),
+            &Queued {
                 id: id.clone(),
-                input: input.into(),
-                abort: abort.clone(),
-                link: self.link.clone(),
-                done,
-            }))
-            .map_err(|_| Error::Closed(None))?;
+                text: input.clone(),
+                kind: InputKind::Prompt,
+            },
+        );
+        let sent = self.tx.send(Job::Turn(TurnJob {
+            id: id.clone(),
+            input,
+            abort: abort.clone(),
+            link: self.link.clone(),
+            done,
+        }));
+        if sent.is_err() {
+            self.shared.dropped(&id, &id);
+            return Err(Error::Closed(None));
+        }
         Ok(Turn {
             id,
             done: done_rx,
@@ -701,11 +768,13 @@ impl Session {
             return None;
         }
         let input = new_id();
-        queue.steer.push(Queued {
+        let q = Queued {
             id: input.clone(),
             text,
             kind: InputKind::Steer,
-        });
+        };
+        self.shared.queued(Some(&turn), &q);
+        queue.steer.push(q);
         Some(Steered { input, turn })
     }
 
@@ -868,6 +937,19 @@ impl Session {
         self.shared.events.subscribe()
     }
 
+    /// What the session has that isn't recorded yet, and its events from that moment, taken
+    /// together: no event falls between the two, and none is in both. The records up to
+    /// [`InFlight::leaf`] are in the store ([`path`](Self::path) reads them, and may read
+    /// further: the events of entries it read name them, to skip). A client that falls behind
+    /// the events calls this again.
+    pub fn watch(&self) -> (InFlight, broadcast::Receiver<Event>) {
+        let w = self.shared.watch.lock().unwrap();
+        let events = self.shared.events.subscribe();
+        let mut in_flight = w.clone();
+        in_flight.status = self.shared.status();
+        (in_flight, events)
+    }
+
     /// The current branch's messages as recorded so far, without waiting for queued work or a
     /// turn in progress: for showing a session while it runs (its latest message may still be
     /// streaming, and [`subscribe`](Self::subscribe) follows it from here).
@@ -1011,17 +1093,18 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
     let mut closed: Option<Panicked> = None;
     while let Some(job) = rx.recv().await {
         if let Some(why) = &closed {
-            job.fail(Error::Closed(Some(why.clone())));
+            job.fail(&shared, Error::Closed(Some(why.clone())));
             continue;
         }
         if let Err(e) = shared.init().await {
-            job.fail(e);
+            job.fail(&shared, e);
             continue;
         }
         if live.is_none() {
             let (entries, resumed) = shared.initial.lock().unwrap().take().unwrap_or_default();
             let mut l = Live::project(&entries);
             shared.publish_status(&l);
+            shared.set_watched_leaf(l.leaf.clone());
             let abort = Abort::new();
             let cx = shared.cx(&l, None, None, &abort);
             let started = AssertUnwindSafe(async {
@@ -1033,7 +1116,13 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
             .await;
             if let Err(payload) = started {
                 let why = panicked(payload.as_ref());
-                job.fail(Error::Closed(Some(why.clone())));
+                job.fail(&shared, Error::Closed(Some(why.clone())));
+                shared.send(
+                    Event::SessionClosed {
+                        reason: why.clone(),
+                    },
+                    None,
+                );
                 closed = Some(why);
                 continue;
             }
@@ -1041,7 +1130,7 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
         }
         let live = live.as_mut().unwrap();
         if let Err(e) = shared.reconcile(live).await {
-            job.fail(e.into());
+            job.fail(&shared, e.into());
             continue;
         }
         match job {
@@ -1055,16 +1144,32 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
                         abort.abort();
                     })
                 });
-                let result = AssertUnwindSafe(turn::run(&shared, live, &job))
+                let result = match AssertUnwindSafe(turn::run(&shared, live, &job))
                     .catch_unwind()
                     .await
-                    .unwrap_or_else(|payload| Err(Error::Panicked(panicked(payload.as_ref()))));
+                {
+                    Ok(r) => r,
+                    // The loop itself panicked: its turn still ends for watchers, with no hooks,
+                    // which may be what panicked.
+                    Err(payload) => {
+                        let e = Error::Panicked(panicked(payload.as_ref()));
+                        turn::drop_queued(&shared, &job.id);
+                        shared.send(
+                            Event::TurnCompleted {
+                                turn: job.id.clone(),
+                                result: Err(e.clone()),
+                                usage: Default::default(),
+                            },
+                            None,
+                        );
+                        Err(e)
+                    }
+                };
                 if let Some(linked) = linked {
                     linked.abort();
                 }
-                // A turn that ends normally has already stopped running with its queue empty;
-                // one that failed or was aborted drops what was queued for it.
-                *shared.queue.lock().unwrap() = Queue::default();
+                // Steers a hook queued as the turn ended, outside it.
+                turn::drop_queued(&shared, "");
                 let _ = job.done.send(result);
             }
             Job::Compact {
@@ -1091,6 +1196,12 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
                     Err(payload) => {
                         let why = panicked(payload.as_ref());
                         let _ = done.send(Err(Error::Closed(Some(why.clone()))));
+                        shared.send(
+                            Event::SessionClosed {
+                                reason: why.clone(),
+                            },
+                            None,
+                        );
                         closed = Some(why);
                     }
                 }
@@ -1106,11 +1217,7 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
                 }));
             }
             Job::Record { record, done } => {
-                let _ = done.send(
-                    turn::append(&shared, live, vec![record])
-                        .await
-                        .map_err(Error::from),
-                );
+                let _ = done.send(record_one(&shared, live, record).await);
             }
         }
     }
@@ -1120,9 +1227,43 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
     }
 }
 
-/// The reason a session closes after a panic outside a turn.
+/// Records what the app asked for between turns, and tells watchers.
+async fn record_one(shared: &Arc<Shared>, live: &mut Live, record: Record) -> Result<(), Error> {
+    let ids = turn::append(shared, live, vec![record.clone()]).await?;
+    let entry = ids.into_iter().next().unwrap_or_default();
+    let cx = shared.cx(live, None, None, &Abort::new());
+    let leaf = live.leaf.clone();
+    match record {
+        Record::Message { message } => {
+            let event = Event::MessageAppended {
+                turn: String::new(),
+                entry,
+                message,
+                call: None,
+            };
+            shared.emit_at(&cx, event, leaf).await;
+        }
+        Record::Custom { kind, data } => {
+            let event = Event::Custom {
+                turn: String::new(),
+                entry,
+                call_id: None,
+                kind,
+                data,
+            };
+            shared.emit_at(&cx, event, leaf).await;
+        }
+        Record::Label { .. } | Record::ModelChange { .. } => {
+            let status = shared.status();
+            shared.emit(&cx, Event::StatusChanged { status }).await;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Moves the session to `leaf`, recorded so that reopening it goes on from there too.
-async fn branch(shared: &Shared, live: &mut Live, leaf: Option<String>) -> Result<(), Error> {
+async fn branch(shared: &Arc<Shared>, live: &mut Live, leaf: Option<String>) -> Result<(), Error> {
     let mut entries = shared.rt.store.load(&shared.id).await?;
     let known = leaf
         .as_deref()
@@ -1138,13 +1279,18 @@ async fn branch(shared: &Shared, live: &mut Live, leaf: Option<String>) -> Resul
     entries.push(e);
     *live = Live::project_at(&entries, leaf.as_deref());
     shared.publish_status(live);
+    let cx = shared.cx(live, None, None, &Abort::new());
+    let leaf = live.leaf.clone();
+    let event = Event::BranchChanged { leaf: leaf.clone() };
+    shared.emit_at(&cx, event, leaf).await;
     Ok(())
 }
 
 impl Job {
-    fn fail(self, e: Error) {
+    fn fail(self, shared: &Shared, e: Error) {
         match self {
             Job::Turn(j) => {
+                shared.dropped(&j.id, &j.id);
                 let _ = j.done.send(Err(e));
             }
             Job::Compact { done, .. } => {

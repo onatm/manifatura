@@ -28,15 +28,49 @@ Context use (`context_tokens` in events, hooks and `SessionStatus`) is what the 
 
 | Event | When |
 | --- | --- |
+| `InputQueued` | A prompt or steer is waiting, with its id: a prompt's turn id, or `Steered::input`. |
 | `TurnStarted` | The turn began. |
+| `InputPlaced`, `InputDropped` | A user message was recorded after its `Input` hooks, or a queued one won't be: a hook dropped it, or its turn ended first. |
 | `StepStarted` | A model call is about to be made, with the context size. |
 | `ReasoningDelta`, `TextDelta` | Reasoning and answer text as they stream. |
-| `MessageAppended` | A reply (with its model call: model, usage, timing) or a batch of tool results was recorded. |
+| `MessageAppended` | A reply (with its model call: model, usage, timing), a batch of tool results, or a note was recorded. |
+| `MessageDropped` | A model call failed, and what it streamed won't be recorded; sent before any retry. |
 | `ActionStarted`, `ActionLog`, `ActionResult` | A tool call started, logged a line, finished: what the tool did (`outcome`, its result or a `ToolFailure`), what the model got (`sent`), and how long it ran. |
+| `Custom` | A hook or a tool recorded custom data; a tool's names its `call_id`, and comes before its result. |
 | `Compacted` | A compaction was written. |
 | `TurnCompleted` | The turn ended, with its `result`: `Ok(())`, or the same `Error` `turn.wait()` gives. |
 
+Between turns, `StatusChanged` follows `set_model`, `set_reasoning` and `set_label`, `BranchChanged` follows `branch`, and `SessionClosed` says something panicked outside a turn, so the session takes no more work. Every event of something recorded names its `entry`. State writes send no event: read `state` when you show it.
+
 `turn.next_event()` yields only that turn's events. `session.subscribe()` gives every event of the session, for a UI that outlives single turns. `turn.abort()` stops a turn at the next safe point: a streaming reply is cut off, running tools see their abort signal, and what finished is kept. The turn waits for running tools to return; with `Agent::abort_grace(wait)` set, a tool still running after `wait` is recorded as interrupted, and the turn ends without it.
+
+### Watching a session
+
+A client that shows a session needs it as it is now, then every change, with nothing missed and nothing repeated. `session.watch()` gives both at once: an `InFlight`, what the session has that its records don't show yet, and the events from that moment. No event falls between the two, and none is in both.
+
+```rust
+let (now, mut events) = session.watch();
+let entries = session.path().await?;         // recorded, up to `now.leaf` at least
+show(&entries);
+if let Some(turn) = &now.turn {
+    show_streaming(&turn.text, &turn.calls);  // the reply being written, the open tool batch
+}
+show_queue(&now.queued);                       // prompts and steers waiting
+while let Ok(event) = events.recv().await {
+    // `path` may have read past `now.leaf`: skip events for entries already shown.
+    if event.entry().is_some_and(|e| shown(e)) { continue; }
+    apply(event);
+}
+```
+
+`InFlight` holds:
+
+- `leaf`: the last entry whose event was sent before the watch. Everything up to it is in the store, and no later event names it.
+- `status`, and `closed` when the session takes no more work.
+- `turn`: the running turn's id and step, the text and reasoning streamed so far, and the calls of its open tool batch, each with its custom records and its result once it has one. These are recorded when the batch is.
+- `queued`: the prompts and steers waiting, in order.
+
+A client that falls behind the events (`RecvError::Lagged`) calls `watch` again and redraws. Opening a session is the same call, so there is one path, not two.
 
 `turn.wait()` returns a `Reply` (the final text, message and usage) or an `Error`:
 
