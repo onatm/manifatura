@@ -18,6 +18,27 @@ The event comes by value and the hook returns what the loop uses next, so a hook
 
 ## Points in the loop
 
+A turn runs these points in this order:
+
+```text
+prompt(text)
+  Input            → the text, changed, or dropped
+  TurnStart
+  loop:
+    Step           → instructions and tools for this model call
+    Context        → the messages sent (not persisted)
+    Request        → the final request
+    the model streams its reply
+    ModelError     → Retry | Fail
+    Response       → the reply, then recorded
+    StepEnd        (usage, context size)
+    no tool calls  → leave the loop
+    ToolCall       → Run | Deny | Result, for each call
+    the calls run, in parallel unless a tool is sequential
+    ToolResult     → each result, then recorded
+  TurnEnd          → Done | Continue
+```
+
 | Event | Gets | Returns | With several hooks |
 | --- | --- | --- | --- |
 | `SessionStart` | whether the session existed | `()` | all run |
