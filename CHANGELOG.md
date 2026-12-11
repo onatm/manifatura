@@ -102,6 +102,7 @@ New: the test helpers, moved out of `manifatura-core`.
 
 #### Added
 
+- `catalog_with(describe)`: `catalog()` with a line about what each namespace of deferred tools reaches, such as an MCP server's systems and hosts, in what `find_tools` says the catalog holds. `describe` is asked at each step, so it can follow what is connected.
 - `Approvals::watch`: the requests waiting and the approval events from that moment, taken together, so a client misses and repeats nothing.
 - `Request::from_hook(cx, action)`, which names the session and its root; `approve_by` and `manifatura-policy` use it.
 - `kit::retry()` and `kit::Retry`: a `ModelError` hook that retries rate limits, the provider failing on its side and network failures, whether the request failed or the stream broke mid-reply (three retries from about 2 s by default). Waits are jittered, honour the provider's `retry_after` up to the longest wait, and an abort during one ends the turn.

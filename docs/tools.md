@@ -329,3 +329,13 @@ An MCP server can bring dozens of tools, and every tool offered costs prompt tok
 - `run_tool`, which runs one by name.
 
 A `run_tool` call is turned into a call of the real tool before later hooks see it, so approvals and events name the real tool. Add `kit::catalog()` before hooks that look at tool names. Any tool can be deferred with `.deferred()` or `tool.with_deferred(true)`.
+
+`find_tools` tells the model what the catalog holds by namespace: the part of each name before `__`, such as `github (12 tools)`. That says nothing about what a namespace reaches, so a model holding a link may not know which tools own it. `kit::catalog_with(describe)` adds a line for each namespace `describe` knows, asked at every step:
+
+```rust
+let agent = agent.hooks(kit::catalog_with(|ns| match ns {
+    "tracker" => Some("Issues and docs at tracker.example.com".into()),
+    _ => None,
+}));
+// find_tools: "… Catalog: calendar (3 tools); tracker (8 tools): Issues and docs at tracker.example.com."
+```

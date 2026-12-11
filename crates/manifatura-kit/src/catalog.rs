@@ -22,12 +22,23 @@ const RESULTS: usize = 5;
 /// Offers `find_tools` and `run_tool` whenever a step has deferred tools, and turns `run_tool`
 /// into a call of the tool it names. Adding it twice does no harm.
 pub fn catalog() -> Hooks {
-    // `find_tools` and `run_tool` for the last set of deferred tools, by name: steps usually
-    // defer the same tools, and the search index is worth building once.
-    let built: Arc<Mutex<(Vec<String>, Vec<Tool>)>> = Arc::default();
+    catalog_with(|_| None)
+}
+
+/// [`catalog`], with a line about each namespace of deferred tools (the part of their names
+/// before `__`, such as an MCP server's name) in what `find_tools` says the catalog holds:
+/// what it reaches, so the model can tell which tools own a resource before it searches.
+/// `describe` is asked at each step, so descriptions can follow what is connected.
+pub fn catalog_with(describe: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> Hooks {
+    // `find_tools` and `run_tool` for the last set of deferred tools and descriptions: steps
+    // usually defer the same tools, and the search index is worth building once.
+    type Built = (Vec<String>, Vec<(String, Option<String>)>, Vec<Tool>);
+    let built: Arc<Mutex<Built>> = Arc::default();
+    let describe = Arc::new(describe);
     Hooks::new()
         .on(move |e: hook::Step, _cx| {
             let built = built.clone();
+            let describe = describe.clone();
             async move {
                 let mut e = e.without_tool(SEARCH_TOOL).without_tool(CALL_TOOL);
                 let deferred: Vec<&Tool> = e.tools.iter().filter(|t| t.is_deferred()).collect();
@@ -35,11 +46,19 @@ pub fn catalog() -> Hooks {
                     return e;
                 }
                 let names: Vec<String> = deferred.iter().map(|t| t.name().to_owned()).collect();
+                let mut spaces: Vec<&str> = names.iter().map(|n| namespace(n)).collect();
+                spaces.sort_unstable();
+                spaces.dedup();
+                let described: Vec<(String, Option<String>)> = spaces
+                    .into_iter()
+                    .map(|ns| (ns.to_owned(), describe(ns).filter(|d| !d.trim().is_empty())))
+                    .collect();
                 let mut built = built.lock().unwrap();
-                if built.0 != names {
-                    *built = (names, tools(&deferred));
+                if built.0 != names || built.1 != described {
+                    let tools = tools(&deferred, &described);
+                    *built = (names, described, tools);
                 }
-                let catalog = built.1.clone();
+                let catalog = built.2.clone();
                 drop(built);
                 e.tools.extend(catalog);
                 e
@@ -60,8 +79,8 @@ pub fn catalog() -> Hooks {
         })
 }
 
-/// `find_tools` and `run_tool` for these deferred tools.
-fn tools(deferred: &[&Tool]) -> Vec<Tool> {
+/// `find_tools` and `run_tool` for these deferred tools, with each namespace's description.
+fn tools(deferred: &[&Tool], described: &[(String, Option<String>)]) -> Vec<Tool> {
     let specs: Vec<ToolSpec> = deferred.iter().map(|t| t.spec().clone()).collect();
     let mut namespaces: BTreeMap<&str, usize> = BTreeMap::new();
     for s in &specs {
@@ -69,15 +88,30 @@ fn tools(deferred: &[&Tool]) -> Vec<Tool> {
     }
     let listing: Vec<String> = namespaces
         .iter()
-        .map(|(ns, n)| format!("{ns} ({n} tool{})", if *n == 1 { "" } else { "s" }))
+        .map(|(ns, n)| {
+            let count = format!("{ns} ({n} tool{})", if *n == 1 { "" } else { "s" });
+            match described
+                .iter()
+                .find(|(d, _)| d == ns)
+                .and_then(|(_, d)| d.as_deref())
+            {
+                Some(description) => format!("{count}: {}", description.trim()),
+                None => count,
+            }
+        })
         .collect();
+    let separator = if described.iter().any(|(_, d)| d.is_some()) {
+        "; "
+    } else {
+        ", "
+    };
     let search = Tool::from_handler(
         ToolSpec::new(
             SEARCH_TOOL,
             format!(
                 "Search the catalog of additional tools by keywords. Returns matching tool names, \
                  descriptions and input schemas; run one with {CALL_TOOL}. Catalog: {}.",
-                listing.join(", ")
+                listing.join(separator)
             ),
             json!({
                 "type": "object",

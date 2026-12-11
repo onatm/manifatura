@@ -544,6 +544,48 @@ async fn catalog_searches_and_unwraps_calls_so_approvals_see_the_real_tool() {
 }
 
 #[tokio::test]
+async fn the_catalog_says_what_each_described_namespace_reaches() {
+    let connected = Arc::new(Mutex::new(true));
+    let live = connected.clone();
+    let agent = Agent::new("x")
+        .tool(echo("tracker__get_issue").with_deferred(true))
+        .tool(echo("tracker__search").with_deferred(true))
+        .tool(echo("calendar__add_event").with_deferred(true))
+        .hooks(kit::catalog_with(move |ns| {
+            (ns == "tracker" && *live.lock().unwrap())
+                .then(|| "Issues and docs at tracker.example.com".to_owned())
+        }));
+    let p = ScriptedProvider::new().text("one").text("two");
+    let rt = runtime(&p);
+    let session = rt.session(&agent, SessionId::new());
+    session.prompt("go").await.unwrap().wait().await.unwrap();
+    *connected.lock().unwrap() = false;
+    session.prompt("again").await.unwrap().wait().await.unwrap();
+    let reqs = p.requests();
+    let search = |i: usize| {
+        reqs[i]
+            .tools
+            .iter()
+            .find(|t| t.name == kit::SEARCH_TOOL)
+            .unwrap()
+            .description
+            .clone()
+    };
+    assert!(
+        search(0).contains(
+            "Catalog: calendar (1 tool); tracker (2 tools): Issues and docs at tracker.example.com."
+        ),
+        "{}",
+        search(0)
+    );
+    assert!(
+        search(1).contains("Catalog: calendar (1 tool), tracker (2 tools)."),
+        "descriptions follow what describe says now: {}",
+        search(1)
+    );
+}
+
+#[tokio::test]
 async fn without_deferred_tools_the_catalog_adds_nothing() {
     let p = ScriptedProvider::new().text("ok");
     let agent = Agent::new("x")
