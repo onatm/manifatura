@@ -63,6 +63,7 @@ New: the test helpers, moved out of `manifatura-core`.
 
 #### Added
 
+- `MemoryEnv::yielding()`: every file operation yields to the runtime first, so calls made together interleave as on a real filesystem, and a race between them shows in a test.
 - `StoreChecks`: checks a `Store` against everything its docs promise, on new storage for each check, opened as often as the check asks to stand for other processes and restarts. `deletes` and `shared` say what the store offers. The `Store` docs now say a store takes every path-safe id and may refuse others.
 - `EnvChecks`: checks an `Env` against everything its docs promise, each check on a fresh env (`Fresh`), and reports each failure by name (`Report`). `without_commands`, `without_tty`, `without_spawn` and `without_symlinks` say what the env doesn't offer.
 - `MemoryEnv`: an env whose files are in memory, for tests of tools, hooks and apps. It runs no commands, and `fail(EnvOp, path, kind)` makes one operation on one path fail.
@@ -102,6 +103,7 @@ New: the test helpers, moved out of `manifatura-core`.
 
 #### Added
 
+- `ContextFiles::nested(paths)`: hooks that find `AGENTS.md` files in the directories the agent reaches after the session starts, below the working directory or in another repository, and send each new one to the model once, as a note. The app names the paths each tool call touched, as a `Touch::Read` or a `Touch::Change`; a session started inside a repository sends another repository's files only after a change there, and after a read points at them in one line. Paths are compared without `.` and `..`. What was searched is kept in session state and forgotten after a compaction.
 - `catalog_with(describe)`: `catalog()` with a line about what each namespace of deferred tools reaches, such as an MCP server's systems and hosts, in what `find_tools` says the catalog holds. `describe` is asked at each step, so it can follow what is connected.
 - `Approvals::watch`: the requests waiting and the approval events from that moment, taken together, so a client misses and repeats nothing.
 - `Request::from_hook(cx, action)`, which names the session and its root; `approve_by` and `manifatura-policy` use it.

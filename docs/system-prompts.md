@@ -23,6 +23,26 @@ It reads, in order:
 
 Outside a repository the search starts at the home directory the app gives, when the working directory is under it, and otherwise looks in the working directory alone. Files are read through the env, so discovery works wherever the env points; empty files and repeats are skipped, and each file is capped at 64 KiB (`max_bytes`). `names([...])` changes the file names looked for.
 
+### Files further down
+
+A working directory's files are not the only ones that apply. A repository can keep an `AGENTS.md` in a subdirectory, and an agent started in a folder of repositories works in repositories whose files it never loaded. `nested` returns hooks that find those as the agent reaches them:
+
+```rust
+let hooks = ContextFiles::new()
+    .home(&home)
+    .nested(|call| {
+        let path = call.input["path"].as_str().map(PathBuf::from);
+        match call.name.as_str() {
+            "read" => path.map(Touch::Read).into_iter().collect(),
+            "edit" => path.map(Touch::Change).into_iter().collect(),
+            _ => Vec::new(),
+        }
+    });
+let agent = Agent::new(instructions).hooks(hooks);
+```
+
+After each successful tool call, the function names the paths it touched, each a `Touch::Read` or a `Touch::Change`; only the app knows which inputs are paths and which tools change things. From each, the directories up to one already searched are searched, stopping after a repository root and before the home directory. When the session started inside a repository, another repository's files are sent only after a change there: reading its code for reference is not the work its instructions govern. A read there sends a one-line pointer to the file instead, once, so the agent can read it before planning changes in that repository; no pointer is sent when the agent is reading that file itself. Paths are compared without `.` and `..`. Each new file reaches the model once, as a note headed with its path, so the system prompt and its cache stay as they were. The directories searched are kept in session state; a compaction forgets them, and files are sent again as they are reached.
+
 ## Building the prompt
 
 ```rust

@@ -1,6 +1,9 @@
 //! The `AGENTS.md` convention: instruction files found from the repository root down to the
 //! working directory, and a system prompt built around them.
 //!
+//! Files further down, in the directories the agent reaches as it works, can follow as notes:
+//! see [`ContextFiles::nested`].
+//!
 //! Everything is read through the session's [`Env`], so discovery works wherever the env
 //! points. What only the app knows (the user's own file, the home directory, today's date) it
 //! passes in.
@@ -31,9 +34,12 @@
 //! # }
 //! ```
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 
-use manifatura_core::{Env, Tool};
+use manifatura_core::{Env, Hooks, Tool, ToolCall, hook};
+use serde::{Deserialize, Serialize};
 
 /// The file names looked for in each directory, in order; the first that exists is used.
 pub const DEFAULT_NAMES: &[&str] = &["AGENTS.md", "CLAUDE.md"];
@@ -152,6 +158,276 @@ impl ContextFiles {
         }
         out
     }
+}
+
+const NESTED_KEY: &str = "kit.context.nested";
+
+/// What [`ContextFiles::nested`] has looked at in a session.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Reached {
+    /// Directories already searched, including those searched when the session started.
+    searched: BTreeSet<PathBuf>,
+    /// The repository the session started in, when it did.
+    #[serde(default)]
+    repository: Option<PathBuf>,
+    /// Directories in other repositories looked at for a pointer only, after a read there.
+    #[serde(default)]
+    glanced: BTreeSet<PathBuf>,
+}
+
+/// What [`ContextFiles::nested`] found after a call: files to send, and files only to point at.
+#[derive(Debug, Default)]
+struct Found {
+    files: Vec<ContextFile>,
+    /// Instruction files in other repositories the agent only read, with their line counts.
+    pointers: Vec<(PathBuf, usize)>,
+}
+
+/// A path a tool call touched, as [`ContextFiles::nested`] is told it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Touch {
+    /// Looked at: read, searched or listed.
+    Read(PathBuf),
+    /// Changed, or where a command ran.
+    Change(PathBuf),
+}
+
+impl Touch {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Read(path) | Self::Change(path) => path,
+        }
+    }
+}
+
+/// One lock per session that has calls finishing now.
+#[derive(Default)]
+struct SessionLocks(
+    std::sync::Mutex<
+        std::collections::HashMap<manifatura_core::SessionId, Weak<tokio::sync::Mutex<()>>>,
+    >,
+);
+
+impl SessionLocks {
+    fn get(&self, session: &manifatura_core::SessionId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.0.lock().unwrap();
+        locks.retain(|_, l| l.strong_count() > 0);
+        if let Some(l) = locks.get(session).and_then(Weak::upgrade) {
+            return l;
+        }
+        let l = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(session.clone(), Arc::downgrade(&l));
+        l
+    }
+}
+
+/// `path` without `.` and `..` components, without touching the file system.
+fn normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+impl ContextFiles {
+    /// Hooks that load instruction files from the directories the agent reaches as it works,
+    /// beyond those searched when the session started, and send each new one to the model as a
+    /// note the first time.
+    ///
+    /// After each successful tool call, `paths` names the files or directories the call touched,
+    /// relative to the working directory or absolute, as a [`Touch::Read`] or a
+    /// [`Touch::Change`]; an app knows which of its tools' inputs are paths, and which tools
+    /// change things. From each, the directories up to one already searched are searched,
+    /// stopping after a repository root (a `.git`) and before [`home`](Self::home). So with the
+    /// working directory at the root of a repository, reading `apps/web/src/main.rs` finds
+    /// `apps/web/AGENTS.md`; working from a folder of repositories, reading
+    /// `shop/src/main.rs` finds `shop/AGENTS.md`.
+    ///
+    /// When the session started inside a repository, another repository's files are sent only
+    /// after a change there: code read there for reference is not the work that its
+    /// instructions govern. A read there sends a one-line pointer to the file instead, once, so
+    /// the agent can read it before it plans changes there. Paths are compared without `.` and
+    /// `..` components.
+    ///
+    /// The same file names, limit and repeat rules apply as for [`load`](Self::load). The
+    /// directories searched are kept in session state, so a reopened session does not send a
+    /// file again; after a compaction they are forgotten, and files are sent again as they are
+    /// reached.
+    pub fn nested(self, paths: impl Fn(&ToolCall) -> Vec<Touch> + Send + Sync + 'static) -> Hooks {
+        let files = Arc::new(self);
+        let paths = Arc::new(paths);
+        // Calls in one batch finish together: each hook reads, searches and writes its session's
+        // state in turn, so none overwrites what another found. Sessions don't wait on each
+        // other; a session's lock lives while its calls hold it.
+        let locks: Arc<SessionLocks> = Arc::default();
+        Hooks::new()
+            .on(move |e: hook::ToolResult, cx| {
+                let files = files.clone();
+                let paths = paths.clone();
+                let lock = locks.get(cx.session_id());
+                async move {
+                    // Only what a tool did: a failed or refused call reached nothing.
+                    if !matches!(&e.result, Ok(r) if !r.is_error) {
+                        return e;
+                    }
+                    let targets = paths(&e.call);
+                    if targets.is_empty() {
+                        return e;
+                    }
+                    let env = cx.env().clone();
+                    let _turn = lock.lock().await;
+                    let mut reached = match cx.state::<Reached>(NESTED_KEY) {
+                        Some(reached) => reached,
+                        None => {
+                            let dirs = files.dirs(&*env).await;
+                            let mut repository = None;
+                            if let Some(root) = dirs.first()
+                                && exists(&*env, &root.join(".git")).await
+                            {
+                                repository = Some(root.clone());
+                            }
+                            Reached {
+                                searched: dirs.into_iter().collect(),
+                                repository,
+                                glanced: BTreeSet::new(),
+                            }
+                        }
+                    };
+                    let found = files.reach(&*env, &targets, &mut reached).await;
+                    cx.set_state(NESTED_KEY, &reached);
+                    if !found.files.is_empty() || !found.pointers.is_empty() {
+                        cx.note(nested_section(&found));
+                    }
+                    e
+                }
+            })
+            .on(|_: hook::Compacted, cx| async move { cx.clear_state(NESTED_KEY) })
+    }
+
+    /// The new files under `targets`, marking what was searched in `reached`.
+    async fn reach(&self, env: &dyn Env, targets: &[Touch], reached: &mut Reached) -> Found {
+        let mut candidates = Vec::new();
+        let mut glimpsed = Vec::new();
+        // Files read by these calls, so no pointer names a file the agent is reading.
+        let mut read = BTreeSet::new();
+        for touch in targets {
+            let target = normalize(&env.cwd().join(touch.path()));
+            if matches!(touch, Touch::Read(_)) {
+                read.insert(target.clone());
+            }
+            // A read in another repository only points at its files.
+            let glance = matches!(touch, Touch::Read(_))
+                && reached
+                    .repository
+                    .as_ref()
+                    .is_some_and(|repository| !target.starts_with(repository));
+            let start = match env.stat(&target).await {
+                Ok(Some(stat)) if stat.kind == manifatura_core::FileKind::Dir => target.as_path(),
+                _ => target.parent().unwrap_or(&target),
+            };
+            let mut fresh = Vec::new();
+            for dir in start.ancestors() {
+                if reached.searched.contains(dir)
+                    || (glance && reached.glanced.contains(dir))
+                    || self.home.as_deref() == Some(dir)
+                {
+                    break;
+                }
+                fresh.push(dir.to_path_buf());
+                if exists(env, &dir.join(".git")).await {
+                    break;
+                }
+            }
+            for dir in fresh.into_iter().rev() {
+                for name in &self.names {
+                    let path = dir.join(name);
+                    if is_file(env, &path).await {
+                        if glance {
+                            glimpsed.push(path);
+                        } else {
+                            candidates.push(path);
+                        }
+                        break;
+                    }
+                }
+                if glance {
+                    reached.glanced.insert(dir);
+                } else {
+                    reached.searched.insert(dir);
+                }
+            }
+        }
+        if candidates.is_empty() && glimpsed.is_empty() {
+            return Found::default();
+        }
+        // The files in the system prompt, so the same text is not sent twice.
+        let loaded = self.load(env).await;
+        let mut found = Found::default();
+        for path in candidates {
+            let Ok(bytes) = env.read(&path).await else {
+                continue;
+            };
+            let text = truncate(String::from_utf8_lossy(&bytes).into_owned(), self.max_bytes);
+            if text.trim().is_empty()
+                || loaded
+                    .iter()
+                    .chain(&found.files)
+                    .any(|f| f.path == path || f.text == text)
+            {
+                continue;
+            }
+            found.files.push(ContextFile { path, text });
+        }
+        for path in glimpsed {
+            let Ok(bytes) = env.read(&path).await else {
+                continue;
+            };
+            let text = String::from_utf8_lossy(&bytes);
+            if read.contains(&path)
+                || text.trim().is_empty()
+                || loaded.iter().any(|f| f.text.trim() == text.trim())
+            {
+                continue;
+            }
+            found.pointers.push((path, text.lines().count()));
+        }
+        found
+    }
+}
+
+/// Files found by [`ContextFiles::nested`] as a note: each applies to the files under its
+/// directory. Files in repositories the agent only read are pointed at, one line each.
+fn nested_section(found: &Found) -> String {
+    let mut out = String::from("# Project context\n");
+    if !found.files.is_empty() {
+        out.push_str(
+            "\nInstructions from context files in the directories you are working in. Follow \
+             each for the files under its directory, together with the earlier project context; \
+             more specific (deeper) files take precedence.\n",
+        );
+        for f in &found.files {
+            out.push_str(&format!("\n## {}\n\n{}\n", f.path.display(), f.text.trim()));
+        }
+    }
+    if !found.pointers.is_empty() {
+        out.push_str(
+            "\nOther repositories you are reading have instructions of their own. Read them \
+             before you plan or make changes there:\n",
+        );
+        for (path, lines) in &found.pointers {
+            let s = if *lines == 1 { "" } else { "s" };
+            out.push_str(&format!("- {} ({lines} line{s})\n", path.display()));
+        }
+    }
+    out
 }
 
 async fn exists(env: &dyn Env, path: &Path) -> bool {
