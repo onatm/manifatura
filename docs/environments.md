@@ -195,7 +195,7 @@ The pid is the container's, so `Process::id` returns `None`.
 
 ## The environment of a command
 
-`Local` gives commands an allowlist of this process's variables, never its secrets unless named. A container or remote host has an environment of its own, and its commands get that, plus `ExecSpec::env`. The container also sets `TMPDIR` to its scratch directory.
+`Local` gives commands the core variables of this process by default, never its secrets unless named; `Local::inherit_env` and `exclude_env` widen or narrow that. A container or remote host has an environment of its own, and its commands get that, plus `ExecSpec::env`. The container also sets `TMPDIR` to its scratch directory.
 
 The container passes variables as `docker exec --env NAME=value`, so their values show in this machine's process list while the command starts. A secret belongs in the container's own environment (`docker run --env`), not in `ExecSpec::env`.
 

@@ -46,6 +46,7 @@ pub struct MemoryEnv {
     cwd: PathBuf,
     temp: PathBuf,
     state: Arc<Mutex<State>>,
+    yields: bool,
 }
 
 #[derive(Default)]
@@ -114,6 +115,21 @@ impl MemoryEnv {
             cwd,
             temp,
             state: Arc::new(Mutex::new(state)),
+            yields: false,
+        }
+    }
+
+    /// Makes every file operation yield to the runtime before it runs, as a real filesystem's
+    /// await does, so calls made together interleave. Without it, each operation finishes
+    /// when first polled, and a race between concurrent calls never shows.
+    pub fn yielding(mut self) -> Self {
+        self.yields = true;
+        self
+    }
+
+    async fn pause(&self) {
+        if self.yields {
+            tokio::task::yield_now().await;
         }
     }
 
@@ -203,6 +219,7 @@ impl Env for MemoryEnv {
     }
 
     async fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        self.pause().await;
         let path = self.path(path);
         let state = self.lock();
         state.failure(EnvOp::Read, &path)?;
@@ -214,6 +231,7 @@ impl Env for MemoryEnv {
     }
 
     async fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.pause().await;
         let path = self.path(path);
         let mut state = self.lock();
         state.failure(EnvOp::Write, &path)?;
@@ -230,6 +248,7 @@ impl Env for MemoryEnv {
     }
 
     async fn stat(&self, path: &Path) -> io::Result<Option<Stat>> {
+        self.pause().await;
         let path = self.path(path);
         let state = self.lock();
         state.failure(EnvOp::Stat, &path)?;
@@ -249,6 +268,7 @@ impl Env for MemoryEnv {
     }
 
     async fn list(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        self.pause().await;
         let path = self.path(path);
         let state = self.lock();
         state.failure(EnvOp::List, &path)?;
@@ -272,6 +292,7 @@ impl Env for MemoryEnv {
     }
 
     async fn remove(&self, path: &Path, recursive: bool) -> io::Result<()> {
+        self.pause().await;
         let path = self.path(path);
         let mut state = self.lock();
         state.failure(EnvOp::Remove, &path)?;

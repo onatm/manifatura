@@ -1,6 +1,6 @@
-//! [`Local`], the environment on this machine: no isolation; commands run as the current user. Child processes get only an
-//! allowlisted environment: `PATH HOME USER LANG LC_ALL TERM`, `TMPDIR` set to the env's
-//! scratch directory, and variables named explicitly.
+//! [`Local`], the environment on this machine: no isolation; commands run as the current user. By default child
+//! processes get only the core variables (`PATH HOME USER LANG LC_ALL TERM`), `TMPDIR` set to the env's scratch
+//! directory, and variables named explicitly; [`Inherit`] widens or narrows what they start from.
 //!
 //! Other environments (a sandbox, a remote machine, a Wasm host) implement
 //! [`Env`] themselves.
@@ -13,13 +13,29 @@ use async_trait::async_trait;
 use manifatura_core::{DirEntry, Env, ExecSpec, FileKind, Process, SpawnSpec, Spawned, Stat};
 use tokio::io::AsyncWriteExt;
 
-const ALLOWED_VARS: &[&str] = &["PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM"];
+const CORE_VARS: &[&str] = &["PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM"];
+
+/// Which of this process's variables commands start from, before [`Local::pass_env`] adds to them and
+/// [`Local::exclude_env`] takes away.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Inherit {
+    /// All of them.
+    All,
+    /// `PATH HOME USER LANG LC_ALL TERM`.
+    #[default]
+    Core,
+    /// None.
+    None,
+}
 
 /// An env without isolation.
 pub struct Local {
     cwd: PathBuf,
     temp: PathBuf,
+    inherit: Inherit,
     pass: Vec<String>,
+    exclude: Vec<String>,
     set: Vec<(String, String)>,
 }
 
@@ -29,7 +45,9 @@ impl std::fmt::Debug for Local {
         let set: Vec<&str> = self.set.iter().map(|(k, _)| k.as_str()).collect();
         f.debug_struct("Local")
             .field("cwd", &self.cwd)
+            .field("inherit", &self.inherit)
             .field("pass", &self.pass)
+            .field("exclude", &self.exclude)
             .field("set", &set)
             .finish_non_exhaustive()
     }
@@ -49,14 +67,30 @@ impl Local {
         Ok(Self {
             cwd,
             temp: std::fs::canonicalize(temp)?,
+            inherit: Inherit::default(),
             pass: Vec::new(),
+            exclude: Vec::new(),
             set: Vec::new(),
         })
     }
 
-    /// Passes an extra variable from this process's environment to commands.
-    pub fn pass_env(mut self, name: impl Into<String>) -> Self {
-        self.pass.push(name.into());
+    /// Which of this process's variables commands start from: [`Inherit::Core`] unless set.
+    pub fn inherit_env(mut self, inherit: Inherit) -> Self {
+        self.inherit = inherit;
+        self
+    }
+
+    /// Passes more of this process's variables to commands: a name, or a pattern where `*` matches any run of
+    /// characters (`UV_INDEX_*`).
+    pub fn pass_env(mut self, pattern: impl Into<String>) -> Self {
+        self.pass.push(pattern.into());
+        self
+    }
+
+    /// Keeps this process's variables that match `pattern` (a name, or `*` for any run of characters) from
+    /// commands, whether inherited or passed. What [`Local::set_env`] sets is not affected.
+    pub fn exclude_env(mut self, pattern: impl Into<String>) -> Self {
+        self.exclude.push(pattern.into());
         self
     }
 
@@ -80,22 +114,30 @@ impl Local {
         self.environment(&spec.env)
     }
 
-    /// A program's whole environment: the allowlist, the scratch `TMPDIR`, then what the env and
-    /// the program set.
+    /// A program's whole environment: what it inherits and is passed, less what is excluded, then the scratch
+    /// `TMPDIR`, then what the env and the program set.
     fn environment(
         &self,
         extra: &[(String, String)],
     ) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-        let mut vars = Vec::new();
-        for k in ALLOWED_VARS
-            .iter()
-            .copied()
-            .chain(self.pass.iter().map(String::as_str))
-        {
-            if let Some(v) = std::env::var_os(k) {
-                vars.push((k.into(), v));
-            }
-        }
+        let any = |patterns: &[String], name: &str| patterns.iter().any(|p| matches(p, name));
+        let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
+            .filter(|(k, _)| {
+                // A name that is not UTF-8 cannot match a pattern; only `All` passes it on.
+                let Some(name) = k.to_str() else {
+                    return self.inherit == Inherit::All && self.exclude.is_empty();
+                };
+                let inherited = match self.inherit {
+                    Inherit::All => true,
+                    Inherit::Core => CORE_VARS.contains(&name),
+                    Inherit::None => false,
+                };
+                // The env's scratch directory takes the place of this process's.
+                name != "TMPDIR"
+                    && (inherited || any(&self.pass, name))
+                    && !any(&self.exclude, name)
+            })
+            .collect();
         vars.push(("TMPDIR".into(), self.temp.clone().into()));
         for (k, v) in self.set.iter().chain(extra) {
             vars.push((k.into(), v.into()));
@@ -149,6 +191,26 @@ impl Local {
         let pgid = child.id();
         Ok(Box::new(LocalProcess { child, pgid }))
     }
+}
+
+/// Whether `name` matches `pattern`, where `*` matches any run of characters.
+fn matches(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = name.strip_prefix(first) else {
+        return false;
+    };
+    let mut parts: Vec<&str> = parts.collect();
+    let Some(last) = parts.pop() else {
+        return rest.is_empty();
+    };
+    for part in parts {
+        match rest.find(part) {
+            Some(at) => rest = &rest[at + part.len()..],
+            None => return false,
+        }
+    }
+    rest.ends_with(last)
 }
 
 struct LocalProcess {
@@ -372,6 +434,72 @@ fn split_argv(spec: &ExecSpec) -> io::Result<(String, Vec<std::ffi::OsString>)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `sh` prints for `script` in `env`.
+    async fn output(env: &Local, script: &str) -> String {
+        let out = env.temp_dir().join("vars");
+        let mut p = env
+            .exec(ExecSpec {
+                argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
+                stdout: out.clone(),
+                stderr: env.temp_dir().join("vars.err"),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(p.wait().await.unwrap(), 0);
+        std::fs::read_to_string(out).unwrap()
+    }
+
+    #[test]
+    fn a_star_matches_any_run_of_characters() {
+        assert!(matches("GH_TOKEN", "GH_TOKEN"));
+        assert!(!matches("GH_TOKEN", "GH_TOKENS"));
+        assert!(matches("UV_INDEX_*", "UV_INDEX_A_PASSWORD"));
+        assert!(matches("*KEY*", "OPENAI_API_KEY"));
+        assert!(matches("*_KEY", "OPENAI_API_KEY"));
+        assert!(matches("A*B*C", "AxxBxxC"));
+        assert!(!matches("AB*BC", "ABC"));
+        assert!(matches("*", "ANY"));
+    }
+
+    #[tokio::test]
+    async fn inheriting_all_keeps_out_what_is_excluded() {
+        // SAFETY: test-only; these names are this test's own.
+        unsafe {
+            std::env::set_var("MF_ALL_KEPT", "kept");
+            std::env::set_var("MF_ALL_API_KEY", "secret");
+        }
+        let env = Local::new(".")
+            .unwrap()
+            .inherit_env(Inherit::All)
+            .exclude_env("*_API_KEY")
+            .set_env("MF_ALL_API_KEY", "set");
+        // The scratch directory replaces this process's TMPDIR, which macOS always sets.
+        let text = output(&env, "echo $MF_ALL_KEPT $MF_ALL_API_KEY $TMPDIR").await;
+        assert_eq!(text, format!("kept set {}\n", env.temp_dir().display()));
+    }
+
+    #[tokio::test]
+    async fn passed_patterns_add_to_what_is_inherited() {
+        // SAFETY: test-only; these names are this test's own.
+        unsafe {
+            std::env::set_var("MF_PASS_INDEX_USER", "u");
+            std::env::set_var("MF_PASS_INDEX_PASSWORD", "p");
+            std::env::set_var("MF_PASS_OTHER", "o");
+        }
+        let env = Local::new(".")
+            .unwrap()
+            .inherit_env(Inherit::None)
+            .pass_env("MF_PASS_INDEX_*")
+            .exclude_env("*PASSWORD");
+        let text = output(
+            &env,
+            "echo $MF_PASS_INDEX_USER ${MF_PASS_INDEX_PASSWORD:-unset} ${MF_PASS_OTHER:-unset} ${USER:-nouser}",
+        )
+        .await;
+        assert_eq!(text, "u unset unset nouser\n");
+    }
 
     #[tokio::test]
     async fn local_exec_uses_allowlisted_env_and_files() {

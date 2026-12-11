@@ -125,13 +125,22 @@ let agent = Agent::new("You review code; you change nothing.")
 
 Tools act through an `Env`: run a command, read, write, list and remove files. The runtime has one (`RuntimeBuilder::env`), and an agent can have its own (`Agent::env`).
 
-`tools::Local` is this machine, with no isolation: commands run as the current user, in the workspace directory. They get only an allowlisted environment (`PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TERM`, and `TMPDIR` set to a private scratch directory), never the process's own secrets unless named:
+`tools::Local` is this machine, with no isolation: commands run as the current user, in the workspace directory. By default they get only the core variables (`PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TERM`), with `TMPDIR` set to a private scratch directory, and none of the process's own secrets unless named:
 
 ```rust
 let env = tools::Local::new("/srv/checkouts/shop")?
     .pass_env("GH_TOKEN")               // from this process's environment
+    .pass_env("UV_INDEX_*")             // `*` matches any run of characters
     .set_env("CI", "true");
 let rt = Runtime::builder().provider(providers::from_env()?).env(env).build();
+```
+
+`inherit_env` chooses what commands start from: `Inherit::Core` (the default), `Inherit::All` (every variable of this process) or `Inherit::None`. `pass_env` adds to it and `exclude_env` takes away, by name or pattern, from both; what `set_env` sets is kept. A command the model runs can print what it gets, so pass only what you would show the model:
+
+```rust
+let env = tools::Local::new(".")?
+    .inherit_env(tools::Inherit::All)   // the user's shell environment, as other coding agents give it
+    .exclude_env("*_API_KEY");
 ```
 
 A sandbox, a container or a remote machine is another `Env` implementation; the tools do not change. Paths the model gives resolve against the env's working directory, and `Local` does not stop them leaving it: isolation belongs to the env. [Environments](environments.md) shows how to write one, with a Docker container as the example.
@@ -219,7 +228,7 @@ let agent = Agent::new("You are a coding agent.")
 - It fetches over HTTPS: an `http` URL is upgraded, except on a loopback host. It sends GET only, with `Accept` preferring Markdown, and refuses URLs over 2,000 characters or with a user name or password.
 - A page served as Markdown, plain text or JSON comes back as it is. HTML is converted, without scripts, styles, navigation and forms. Binary content, such as an image or a PDF, is named with its type and size, not shown.
 - It reads 10 MB at most, waits 30 s at most for data, and gives up after 2 minutes. An error status comes back as an error, with the start of the body.
-- It never connects to a loopback, private, link-local or other non-public address. A name is resolved first and only its public addresses are connected to, so a name that points at the local network is refused too. `WebFetch::private_hosts(true)` allows them, for a server on this machine. It uses no proxy.
+- It never connects to a loopback, private, link-local or other non-public address. A name is resolved first and only its public addresses are connected to, so a name that points at the local network is refused too. `WebFetch::private_hosts(true)` allows them, for a server on this machine or the local network, and the tool's description then tells the model they are reached. It uses no proxy.
 - It follows up to 10 redirects itself. One within the host (or between it and its `www.` name) is followed. One to another host is asked about first, as a `tools::fetch::Redirect { from, to }` to [`Authorize`](hooks.md#asking-hooks-from-a-tool): any hook's deny stops it, and the reason comes back to the model. With no hooks, it is followed.
 
 With [`manifatura-policy`](approvals.md#rules), rules decide fetches by host, and a redirect as a fetch of where it goes:
@@ -320,3 +329,13 @@ An MCP server can bring dozens of tools, and every tool offered costs prompt tok
 - `run_tool`, which runs one by name.
 
 A `run_tool` call is turned into a call of the real tool before later hooks see it, so approvals and events name the real tool. Add `kit::catalog()` before hooks that look at tool names. Any tool can be deferred with `.deferred()` or `tool.with_deferred(true)`.
+
+`find_tools` tells the model what the catalog holds by namespace: the part of each name before `__`, such as `github (12 tools)`. That says nothing about what a namespace reaches, so a model holding a link may not know which tools own it. `kit::catalog_with(describe)` adds a line for each namespace `describe` knows, asked at every step:
+
+```rust
+let agent = agent.hooks(kit::catalog_with(|ns| match ns {
+    "tracker" => Some("Issues and docs at tracker.example.com".into()),
+    _ => None,
+}));
+// find_tools: "… Catalog: calendar (3 tools); tracker (8 tools): Issues and docs at tracker.example.com."
+```

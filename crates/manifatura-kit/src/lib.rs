@@ -8,7 +8,7 @@
 //! | [`compaction::trim_results`] | A `Context` hook: stubs old, long tool results in what is sent |
 //! | [`compaction::on_overflow`] | A `ModelError` hook: compacts once and retries |
 //! | [`compaction::auto`] | A `StepEnd` hook: compacts past a share of the window |
-//! | [`context`] | `AGENTS.md` files from the repository root down, and a system prompt around them |
+//! | [`context`] | `AGENTS.md` files from the repository root down, a system prompt around them, and [`ContextFiles::nested`](context::ContextFiles::nested): those in directories reached later, as notes |
 //! | [`approve`], [`approve_when`], [`approve_by`] | A `ToolCall` hook that asks someone first |
 //! | [`Approvals`] | Pending approval requests with ids, answerable from any client |
 //! | [`catalog`] | Deferred tools behind `find_tools` and `run_tool` |
@@ -56,7 +56,7 @@ pub use approve::{
     Action, Answer, ApprovalEvent, Approvals, Request, approval_key, approve, approve_by,
     approve_when, call_scope, record,
 };
-pub use catalog::{CALL_TOOL, SEARCH_TOOL, catalog, unwrap_call};
+pub use catalog::{CALL_TOOL, SEARCH_TOOL, catalog, catalog_with, unwrap_call};
 pub use compaction::Summarizer;
 pub use repair::{repair, repair_input};
 pub use retry::{Retry, retry};

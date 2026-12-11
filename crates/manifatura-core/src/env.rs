@@ -15,7 +15,7 @@ pub struct ExecSpec {
     pub argv: Vec<String>,
     /// Defaults to the env's working directory.
     pub cwd: Option<PathBuf>,
-    /// Variables added to the env's allowlisted environment.
+    /// Variables added to the environment the env gives commands.
     pub env: Vec<(String, String)>,
     /// Bytes written to the command's standard input, which is then closed. `None`: no input.
     pub stdin: Option<Vec<u8>>,
@@ -44,12 +44,12 @@ pub struct SpawnSpec {
     pub argv: Vec<String>,
     /// Defaults to the env's working directory.
     pub cwd: Option<PathBuf>,
-    /// Variables added to the env's allowlisted environment.
+    /// Variables added to the environment the env gives commands.
     pub env: Vec<(String, String)>,
 }
 
 impl SpawnSpec {
-    /// Runs `argv`, in the env's working directory, with its allowlisted environment.
+    /// Runs `argv`, in the env's working directory, with the environment it gives commands.
     pub fn new<S: Into<String>>(argv: impl IntoIterator<Item = S>) -> Self {
         Self {
             argv: argv.into_iter().map(Into::into).collect(),

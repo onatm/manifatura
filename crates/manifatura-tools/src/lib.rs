@@ -37,7 +37,7 @@ use manifatura_core::{Env, Tool};
 pub use fetch::web_fetch;
 pub use files::read;
 #[cfg(feature = "local")]
-pub use local::Local;
+pub use local::{Inherit, Local};
 pub use patch::{GRAMMAR as PATCH_GRAMMAR, apply_patch};
 pub use script::ScriptTool;
 pub use search::{glob, grep};
