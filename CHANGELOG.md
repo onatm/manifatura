@@ -41,6 +41,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 #### Added
 
+- `IntoToolResult` for `Result<T, ToolFailure>`: a tool that wraps another returns the `ToolOutcome` it got, and the other's failures pass on as they are.
 - `Session::watch`: what the session has that isn't recorded yet (`InFlight`: the leaf, status, the running turn's streamed text and open tool batch, queued input, why it closed), and its events from that moment, taken together, so a client misses and repeats nothing.
 - Events for every change a client shows: `InputQueued`, `InputPlaced` and `InputDropped` for prompts and steers, `MessageDropped` when a failed call's streamed text won't be recorded, `StatusChanged`, `BranchChanged` and `SessionClosed`.
 - `Event::entry`, the entry an event names. `SessionStatus` is `Serialize`.
@@ -53,6 +54,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 #### Fixed
 
+- `Session::status` was empty until the session's first job ran, so a client saw no model on the first events of a turn, such as `InputQueued`. It is known from the moment the session is read, as its first prompt or query does.
 - A turn a hook ended and then aborted, to stop a running call, ended as aborted and lost why. It now ends as `Error::Stopped`.
 - A hook that panicked outside a turn (`SessionStart`, or while compacting) stopped the session's worker, and every call after failed with `Error::Closed`, saying nothing of why. The session now closes with `Error::Closed(Some(panicked))`, naming the hook and its message, for every call after.
 - A hook that panicked in a turn failed it with "internal error: the turn panicked". It now fails with `Error::Panicked`, naming the hook.
@@ -106,6 +108,7 @@ New: the test helpers, moved out of `manifatura-core`.
 
 #### Added
 
+- `tool_failures()`: a `ToolResult` hook that words each `ToolFailure` for the model (an unknown tool lists the tools, invalid input gives the parser's message, a denial its reason). A hook added before it can word some failures its own way.
 - `Definition::agent(parent)`: the agent a definition describes, built from the parent's, for a host that builds more of a subagent itself.
 - `ContextFiles::nested(paths)`: hooks that find `AGENTS.md` files in the directories the agent reaches after the session starts, below the working directory or in another repository, and send each new one to the model once, as a note. The app names the paths each tool call touched, as a `Touch::Read` or a `Touch::Change`; a session started inside a repository sends another repository's files only after a change there, and after a read points at them in one line. Paths are compared without `.` and `..`. What was searched is kept in session state and forgotten after a compaction.
 - `catalog_with(describe)`: `catalog()` with a line about what each namespace of deferred tools reaches, such as an MCP server's systems and hosts, in what `find_tools` says the catalog holds. `describe` is asked at each step, so it can follow what is connected.

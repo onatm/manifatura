@@ -953,3 +953,57 @@ async fn max_steps_counts_each_session_on_its_own_and_forgets_a_finished_turn() 
     assert_eq!(steps.count(two.id()), 0);
     assert_eq!(steps.limit(), 3);
 }
+
+#[tokio::test]
+async fn failed_calls_are_worded_and_a_tools_own_results_pass() {
+    let p = ScriptedProvider::new()
+        .respond(reply(
+            vec![
+                Content::ToolCall {
+                    id: "1".into(),
+                    name: "missing".into(),
+                    input: json!({}),
+                },
+                Content::ToolCall {
+                    id: "2".into(),
+                    name: "denied".into(),
+                    input: json!({}),
+                },
+                Content::ToolCall {
+                    id: "3".into(),
+                    name: "denied".into(),
+                    input: json!({"x": "why"}),
+                },
+                Content::ToolCall {
+                    id: "4".into(),
+                    name: "fine".into(),
+                    input: json!({}),
+                },
+            ],
+            StopReason::ToolUse,
+        ))
+        .text("Done.");
+    let agent = Agent::new("x")
+        .tools([echo("denied"), echo("fine")])
+        .on(|e: hook::ToolCall, _| async move {
+            match (e.call.name.as_str(), e.call.input["x"].as_str()) {
+                ("denied", reason) => hook::ToolDecision::Deny(reason.unwrap_or("").into()),
+                _ => hook::ToolDecision::Run(e),
+            }
+        })
+        .hooks(kit::tool_failures());
+    let s = runtime(&p).session(&agent, SessionId::from("s"));
+    s.prompt("Go").await.unwrap().wait().await.unwrap();
+    assert_eq!(
+        results(&p.requests()[1]),
+        [
+            (
+                true,
+                "unknown tool `missing`; the tools are: denied, fine".into()
+            ),
+            (true, "this call was denied".into()),
+            (true, "why".into()),
+            (false, "fine: {}".into()),
+        ]
+    );
+}

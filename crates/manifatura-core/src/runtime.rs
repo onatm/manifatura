@@ -333,7 +333,7 @@ pub(crate) struct Shared {
     watch: Mutex<InFlight>,
     init: OnceCell<Result<(), StoreError>>,
     /// The entries loaded at init, and whether the session existed before.
-    initial: Mutex<Option<(Vec<Entry>, bool)>>,
+    initial: Mutex<Option<(Live, bool)>>,
     /// Steers, under one lock with the running turn, so a steer is either taken by the turn
     /// or refused, never accepted and then lost.
     pub(crate) queue: Mutex<Queue>,
@@ -501,7 +501,10 @@ impl Shared {
                     self.new_lineage.clone()
                 };
                 let _ = self.lineage.set(lineage);
-                *self.initial.lock().unwrap() = Some((entries, resumed));
+                // The status is known from the moment the session is read, before its first job.
+                let live = Live::project(&entries);
+                self.publish_status(&live);
+                *self.initial.lock().unwrap() = Some((live, resumed));
                 Ok(())
             })
             .await;
@@ -911,7 +914,8 @@ impl Session {
         self.shared.queue.lock().unwrap().running.is_some()
     }
 
-    /// Model, context use and label, as of the last change.
+    /// Model, context use and label, as of the last change. Empty until the session is first
+    /// read, as its first prompt, query or [`lineage`](Self::lineage) does.
     pub fn status(&self) -> SessionStatus {
         self.shared.status()
     }
@@ -1101,8 +1105,12 @@ async fn worker(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Job>) {
             continue;
         }
         if live.is_none() {
-            let (entries, resumed) = shared.initial.lock().unwrap().take().unwrap_or_default();
-            let mut l = Live::project(&entries);
+            let (mut l, resumed) = shared
+                .initial
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(|| (Live::project(&[]), false));
             shared.publish_status(&l);
             shared.set_watched_leaf(l.leaf.clone());
             let abort = Abort::new();

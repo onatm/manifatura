@@ -932,6 +932,27 @@ async fn model_and_reasoning_changes_persist() {
 }
 
 #[tokio::test]
+async fn the_status_is_known_once_the_session_is_read() {
+    let store = mem();
+    let p = ScriptedProvider::new().text("1");
+    let rt = runtime(&p, store.clone());
+    let agent = Agent::new("x").model("a/one");
+    let s = rt.session(&agent, SessionId::from("m"));
+    // Not read yet: nothing is known.
+    assert_eq!(s.status().model, None);
+    s.lineage().await.unwrap();
+    assert_eq!(s.status().model.as_deref(), Some("a/one"));
+    s.prompt("x").await.unwrap().wait().await.unwrap();
+    s.set_model("b/two").await.unwrap();
+
+    // Opened again elsewhere: what the session recorded, from its first read, before any prompt.
+    let rt2 = runtime(&ScriptedProvider::new(), store.clone());
+    let s2 = rt2.session(&agent, SessionId::from("m"));
+    s2.lineage().await.unwrap();
+    assert_eq!(s2.status().model.as_deref(), Some("b/two"));
+}
+
+#[tokio::test]
 async fn a_panicking_provider_fails_the_turn_instead_of_hanging() {
     let p = ScriptedProvider::new().with(|_| panic!("provider bug"));
     let rt = runtime(&p, mem());
@@ -2690,4 +2711,31 @@ async fn a_hook_that_panics_outside_a_turn_closes_the_session_with_why() {
     let r = s.set_label("x").await;
     assert!(closed(&r), "{r:?}");
     assert!(p.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_tool_that_wraps_another_passes_its_failure_on() {
+    #[derive(Deserialize, JsonSchema)]
+    struct Path {
+        #[allow(dead_code)]
+        path: String,
+    }
+    let inner = Tool::new("read", "Reads.").run(|_: Path, _| async { Ok("read") });
+    let wrapper = Tool::new("logged", "Reads, logged.").run_json(
+        json!({"type": "object"}),
+        move |input: Value, cx: ToolCx| {
+            let inner = inner.clone();
+            async move { Ok::<_, ToolError>(inner.call(input, cx).await) }
+        },
+    );
+    let failed = wrapper.call(json!({}), ToolCx::detached("c")).await;
+    assert!(
+        matches!(failed, Err(ToolFailure::InvalidInput { .. })),
+        "{failed:?}"
+    );
+    let read = wrapper
+        .call(json!({"path": "a"}), ToolCx::detached("c"))
+        .await
+        .unwrap();
+    assert_eq!(read.output, "read");
 }

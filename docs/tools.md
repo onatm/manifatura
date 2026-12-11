@@ -35,7 +35,7 @@ let lookup = Tool::new("lookup_order", "Look up one order by id.")
 
 - The input schema comes from `JsonSchema`, with subschemas inlined, which small models handle better than references. Doc comments on fields become their descriptions.
 - The input is deserialised before the closure runs. A mismatch goes back to the model as an error it can fix.
-- The closure returns `Result<T, ToolError>`, where `T` is a `String`, `&str`, `()`, a `serde_json::Value`, `Json(anything Serialize)` or a `ToolResult`. `?` works on any error type.
+- The closure returns `Result<T, ToolError>`, where `T` is a `String`, `&str`, `()`, a `serde_json::Value`, `Json(anything Serialize)` or a `ToolResult`. `?` works on any error type. A tool that wraps another returns what `inner.call(input, cx).await` gave, a `ToolOutcome`: its failures pass on as they are.
 - `run_json(schema, closure)` takes a hand-written JSON Schema and a `serde_json::Value` input instead.
 
 A finished `Tool` is a cheap handle: clone it into several agents.
