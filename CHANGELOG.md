@@ -132,7 +132,7 @@ New: the test helpers, moved out of `manifatura-core`.
 - `Exec::watch`: the commands kept for every session and the exec events from that moment, taken together, so a client misses and repeats nothing.
 - `ExecEvent::Backgrounded`, sent once when a call returns while its command still runs, and `ProcessInfo::background`. A client no longer reads "Process running with session ID" out of tool output.
 - `ProcessInfo::root`, the top-level session a subagent's command runs for. `ExecEvent` and `ProcessInfo` are `Serialize`.
-- `web_fetch` (the `fetch` feature, `tools::fetch::WebFetch`): a web page by URL, as Markdown, a part at a time with `offset`. It upgrades `http` to HTTPS, reads 10 MB at most, and never connects to a loopback, private or link-local address, checking the addresses it connects to (`WebFetch::private_hosts(true)` allows them). It follows redirects itself and asks the hooks before one to another host, as `Authorize<Redirect>`, so a policy decides it as a fetch of where it goes.
+- `web_fetch` (the `fetch` feature, `tools::fetch::WebFetch`): a web page by URL, as Markdown, a part at a time with `offset`. It upgrades `http` to HTTPS, reads 10 MB at most, and never connects to a loopback, private or link-local address, checking the addresses it connects to (`WebFetch::private_hosts(true)` allows them, and its description then says so). It follows redirects itself and asks the hooks before one to another host, as `Authorize<Redirect>`, so a policy decides it as a fetch of where it goes.
 
 #### Fixed
 
