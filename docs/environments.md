@@ -199,6 +199,26 @@ The pid is the container's, so `Process::id` returns `None`.
 
 The container passes variables as `docker exec --env NAME=value`, so their values show in this machine's process list while the command starts. A secret belongs in the container's own environment (`docker run --env`), not in `ExecSpec::env`.
 
+## Many sessions, one runtime
+
+One runtime can run many sessions, each acting in an env of its own: a VM per task, a worktree per worker, a container per user. A session's tools act in its agent's env, or in the runtime's when the agent has none.
+
+```rust
+let rt = Runtime::builder().provider(models).store(store).build(); // no env
+let base = Agent::new(INSTRUCTIONS).tools(tools).hooks(policy);
+
+let agent = base.clone().env(VsockEnv::connect(task.vm).await?);
+let session = rt.session(&agent, task.session_id());
+```
+
+- **An agent per session.** Agents are cheap to clone, and `.env(…)` on a clone leaves the original alone.
+- **Leave the runtime's env unset in a server.** It is then `NoEnv`, which refuses every file and command operation, so an agent built without an env is refused instead of working on the host.
+- **Subagents** work where the function that builds them says ([child agents](child-agents.md#defining-subagents)): in the parent's env when it starts from the parent's agent, as a fork or a definition does; in its own agent's otherwise.
+- **A session opened again keeps its first agent.** `Runtime::session` on an id already open returns that session, with the agent and env it was opened with. To change a session's env, close every handle to it and open it again.
+- **MCP servers** started with `McpServer::start_in` run through the env given (`Env::spawn`): give the session's, so they run where its tools do.
+- **`web_fetch` runs in the app's process,** not in the env: leave it out, or ask about its hosts with `Authorize` hooks.
+- **`Exec` and `Approvals`** are shared by sessions and keep their state per session; an approval request names the top-level session its subagent came from (`root`), so a client can show a task's questions together.
+
 ## Testing an env
 
 Test the env directly, then the tools through it, with a scripted model.
