@@ -150,7 +150,8 @@ New: the test helpers, moved out of `manifatura-core`.
 
 ### rho
 
-- rho builds on manifatura 0.11. The session format started again in 0.9: sessions saved by a rho before that no longer open.
+- rho builds on manifatura 0.12. The session format started again in 0.9: sessions saved by a rho before that no longer open.
+- Stopping a turn no longer waits on a tool that ignores it: after 5 seconds the call is left behind and the model is told it was interrupted.
 - The agent's commands get your whole environment, in or out of the sandbox, as other coding agents' do, so a tool that reads credentials from it (`uv` with a private index, `gh`, `npm`) works. Before, they got only `PATH HOME USER LANG LC_ALL TERM`. `[commands.env]` in `config.toml` changes it: `inherit = "core"` or `"none"`, `pass` for more variables and `exclude` for ones they never get, by name or pattern (`*_API_KEY`).
 - `AGENTS.md` files in directories rho reaches as it works, through `read`, `grep`, `glob`, `apply_patch` or a command's `workdir`, now reach the model the first time, as a note: a repository's subdirectory rules, or a repository's own rules when rho was started in the folder above it. Started inside a repository, rho loads another repository's file only once it patches files or runs a command there, and when it only reads code there, points at the file in one line. Skill and config directories are left out.
 - `find_tools` says what each connected server reaches: `description` under `[mcp.<name>]`, else the description or title the server gives when it connects. A model holding a link can tell which server's tools own it before it searches.
