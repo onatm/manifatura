@@ -34,12 +34,14 @@ policy = ["dep:manifatura-policy", "kit"]
 snapshots = ["dep:manifatura-snapshots"]
 durable = ["dep:manifatura-durable"]
 flow = ["dep:manifatura-flow"]
+otel = ["dep:manifatura-otel"]
 testing = ["dep:manifatura-testing"]
 
 [dependencies]
 manifatura-core.workspace = true
 manifatura-durable = { workspace = true, optional = true }
 manifatura-flow = { workspace = true, optional = true }
+manifatura-otel = { workspace = true, optional = true }
 manifatura-auth = { workspace = true, optional = true }
 manifatura-kit = { workspace = true, optional = true }
 manifatura-mcp = { workspace = true, optional = true }
