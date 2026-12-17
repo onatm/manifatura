@@ -25,6 +25,7 @@
 //! | `policy` | [`policy`]: allow, ask and deny rules for actions and the resources they act on (commands, paths, hosts), asking through [`kit::Approvals`] |
 //! | `snapshots` | [`snapshots`]: the files as each turn found them, in a git repository of their own, to restore later |
 //! | `durable` | [`durable`]: crash-resumable turns, write-ahead tool journaling, idempotency policies and process-surviving approvals |
+//! | `flow` | [`flow`]: deterministic typed state-machine workflows with agent steps, parallel branches, wait gates and session-tree rewind |
 //! | `sandbox` | [`sandbox`]: an env whose commands run in a sandbox (macOS Seatbelt, Linux bubblewrap), writing only to the workspace, without the network |
 //! | `auth` | [`auth`]: signing in to a model vendor, such as OpenAI's Sign in with ChatGPT for the user's plan |
 //! | `testing` | [`testing`]: a scripted provider, a failing store, an in-memory env, and conformance checks for envs and stores |
@@ -77,6 +78,9 @@ pub use manifatura_snapshots as snapshots;
 
 #[cfg(feature = "durable")]
 pub use manifatura_durable as durable;
+
+#[cfg(feature = "flow")]
+pub use manifatura_flow as flow;
 
 pub use schemars;
 pub use serde_json;

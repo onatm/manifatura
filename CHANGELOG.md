@@ -9,7 +9,7 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 
 ### manifatura
 
-- New features: `durable`, `providers-vertex`, `providers-gemini`, and `auth-google` (off by default).
+- New features: `durable`, `flow`, `providers-vertex`, `providers-gemini`, and `auth-google` (off by default).
 
 ### manifatura-auth
 
@@ -36,6 +36,10 @@ Each release lists its changes by crate, with breaking changes first under **Bre
 ### manifatura-durable
 
 - New, as `manifatura::durable` behind the `durable` feature (off by default): `Journal` trait (`MemoryJournal`, atomic fsync-backed `FileJournal`), `Durable` hooks bundle (`hooks()` and `wrap(inner)` for composing with `manifatura-policy`/`kit::Approvals`) with `CrashRecovery` / `idempotent_tools` / `Gate`, `DurableApprovals` for process-surviving human approvals, and `testing::JournalChecks` conformance suite (feature `testing`).
+
+### manifatura-flow
+
+- New, as `manifatura::flow` behind the `flow` feature (off by default): typed `Graph<S>` state machine, `FlowRunner` (`run`/`resume`, optional `max_transitions`), `node`, `agent_node` (deterministic child session reattachment + `manifatura-durable` suspension bubbling), `model_node` (single-shot structured routing), `wait_node`, `parallel` fan-out/fan-in, and free `Session::branch` step-level rewind.
 
 ### manifatura-kit
 
