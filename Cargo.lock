@@ -2429,7 +2429,6 @@ dependencies = [
  "nucleo-matcher",
  "ratatui",
  "ratatui-core",
- "ratatui-crossterm",
  "ratatui-textarea",
  "reqwest",
  "rustls",
